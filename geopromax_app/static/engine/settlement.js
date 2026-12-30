@@ -5,9 +5,12 @@
 // Units: m, kPa, years; settlement in m. Loads can be applied in stages: each
 // load has the time it goes on (t0, years). The final settlement of each stage
 // is worked out from the stresses of every load on by then; the increase it
-// brings consolidates from that stage's time.
+// brings consolidates from that stage's time. When a stage takes stress off (a
+// preload removed, the water rising), each sub-layer goes on from where it had
+// got to by then: it swells along Cr, and it remembers the most it has carried.
 
 import { buildRects, deltaSigma, checkPoints, foundingDepth, outline, insidePolygon } from "./stress.js";
+import { columnFactor, janbuStrain, janbuModulus, collapseStrain } from "./improve.js";
 
 export const GAMMA_W = 9.81;
 const log10 = Math.log10;
@@ -53,9 +56,11 @@ export function radialDegree(drains, t) {
 export function layerDegree(l, t) {
   if (!(t > 0)) return 0;
   const cv = num(l.cv), H = drainagePath(l);
-  const Uv = cv > 0 && H > 0 ? degreeOfConsolidation((cv * t) / (H * H)) : (l.drains && l.drains.on ? 0 : 1);
-  const Ur = radialDegree(l.drains, t);
-  return 1 - (1 - Uv) * (1 - Ur);
+  const Uv = cv > 0 && H > 0 ? degreeOfConsolidation((cv * t) / (H * H)) : ((l.drains && l.drains.on) || (l.columns && l.columns.on && l.columns.drain) ? 0 : 1);
+  const Ur = radialDegree(l.drains, t), c = l.columns;
+  // stone columns drain the clay between them too, when asked to
+  const Uc = c && c.on && c.drain ? radialDegree({ on: true, spacing: c.spacing, pattern: c.pattern, dw: c.dia, ch: c.ch }, t) : 0;
+  return 1 - (1 - Uv) * (1 - Ur) * (1 - Uc);
 }
 
 /** Years for a layer to reach a degree of consolidation U. */
@@ -109,23 +114,36 @@ export function constrainedModulus(E, nu) {
   return (E * (1 - v)) / ((1 + v) * (1 - 2 * v));
 }
 
-/** The distinct loading stages: [{t, loads}] with every load on by time t. */
-export function stagesOf(loads) {
+const start = (l) => Math.max(0, +l.t0 || 0);
+/** When a load is taken off again: Infinity when it stays. */
+export const removedAt = (l) => (num(l.t1) > start(l) ? +l.t1 : Infinity);
+
+/** The distinct stages: [{t, loads}] with every load on at time t. `more` adds times at which something else changes. */
+export function stagesOf(loads, more = []) {
   const on = (loads || []).filter((l) => l.on !== false);
-  const times = [...new Set(on.map((l) => Math.max(0, +l.t0 || 0)))].sort((a, b) => a - b);
+  const times = [...new Set([...on.map(start), ...on.map(removedAt).filter(Number.isFinite), ...more])].sort((a, b) => a - b);
   if (!times.length) times.push(0);
-  return times.map((t) => ({ t, loads: on.filter((l) => Math.max(0, +l.t0 || 0) <= t) }));
+  return times.map((t) => ({ t, loads: on.filter((l) => start(l) <= t && t < removedAt(l)) }));
 }
+
+/** The changes of the water level after the start, in order: [{t, depth}]. */
+export const waterSteps = (project) => (project.water || []).filter((w) => num(w.t) > 0 && Number.isFinite(+w.depth) && w.depth !== null).map((w) => ({ t: +w.t, depth: Math.max(0, +w.depth) })).sort((a, b) => a.t - b.t);
+export const waterAt = (project, t) => waterSteps(project).reduce((d, w) => (w.t <= t ? w.depth : d), Math.max(0, num(project.waterTable)));
+const wettings = (layers) => layers.filter((l) => l.collapse && l.collapse.on).map((l) => Math.max(0, num(l.collapse.t)));
 
 /** The stages with their rectangles, ready for computePoint. */
 export function prepare(project) {
-  const layers = project.layers || [], wt = +project.waterTable || 0;
+  const layers = project.layers || [], wt = Math.max(0, num(project.waterTable));
   const overburden = (z) => initialStress(layers, wt, z).total;
-  let before = new Set();
-  return stagesOf(project.loads).map((s) => {
-    const added = buildRects(s.loads.filter((l) => !before.has(l)), overburden); // what this stage adds to the one before
-    before = new Set(s.loads);
-    return { ...s, added, rects: buildRects(s.loads, overburden) };
+  let before = [], water = wt;
+  return stagesOf(project.loads, [...waterSteps(project).map((w) => w.t), ...wettings(layers)]).map((s, i) => {
+    // what this stage adds to the one before, and what it takes away
+    const plus = buildRects(s.loads.filter((l) => !before.includes(l)), overburden);
+    const minus = buildRects(before.filter((l) => !s.loads.includes(l)), overburden).map((r) => ({ ...r, q: -r.q, disc: r.disc && { ...r.disc } }));
+    const added = [...plus, ...minus], depth = waterAt(project, s.t);
+    const unloads = i > 0 && (added.some((r) => r.q < 0) || depth < water);
+    before = s.loads; water = depth;
+    return { ...s, added, unloads, water: depth, rects: buildRects(s.loads, overburden) };
   });
 }
 
@@ -140,6 +158,15 @@ export function cutLayer(top, bottom, levels, n) {
   return out;
 }
 
+// The stress on a consolidating soil's compression line at which its strain (change in void ratio) reaches e,
+// starting from `a` = { s, e, sp }: the inverse of voidRatioChange.
+function stressAt(l, a, e) {
+  const Cc = +l.Cc || 0, Cr = +l.Cr || 0, x = e - a.e;
+  const room = a.s < a.sp ? Cr * log10(a.sp / a.s) : 0;
+  if (x <= room) return Cr > 0 ? Math.min(Math.max(a.s, a.sp), a.s * 10 ** (x / Cr)) : a.s;
+  return Cc > 0 ? Math.max(a.s, a.sp) * 10 ** ((x - room) / Cc) : Math.max(a.s, a.sp);
+}
+
 /**
  * Settlement at plan point (px, py).
  * Returns the sub-layer rows (for the final stage), totals per layer and per
@@ -148,16 +175,18 @@ export function cutLayer(top, bottom, levels, n) {
 export function computePoint(project, px, py, opts = {}) {
   const layers = project.layers || [];
   const method = project.method || "boussinesq";
-  const wt = +project.waterTable || 0;
+  const wt = Math.max(0, num(project.waterTable));
   const nSub = Math.max(1, Math.round(num(opts.subLayers) || num(project.subLayers) || 10));
-  const stages = opts.stages || prepare(project);
+  const stages = opts.stages || prepare(project), last = stages.length - 1;
   const tops = layerTops(layers);
-  const levels = [...new Set((stages.at(-1)?.rects || []).map((q) => q.zf || 0))].sort((a, b) => a - b);
+  const levels = [...new Set(stages.flatMap((g) => (g.added || g.rects).map((q) => q.zf || 0)))].sort((a, b) => a - b);
+  const turns = stages.some((g) => g.unloads);
   const rows = [];
+  // base: the consolidation reached when a stage takes stress off, which is where that stage starts from
   const perLayer = layers.map((l, i) => ({
     index: i, name: l.name, layer: l, top: tops[i], bottom: tops[i] + (+l.thickness || 0),
     immediate: 0, primary: 0, creep: 0,
-    stage: stages.map(() => ({ immediate: 0, primary: 0 })),
+    stage: stages.map((g) => ({ immediate: 0, primary: 0, base: g.unloads ? 0 : null })),
   }));
 
   layers.forEach((l, li) => {
@@ -165,33 +194,55 @@ export function computePoint(project, px, py, opts = {}) {
     if (!(H > 0)) return;
     const nu = +l.nu || 0, E0 = +l.E || 0, Einc = num(l.Einc);
     const lr = perLayer[li];
-    const useMv = l.consolidating && l.model === "mv";
+    const useMv = l.consolidating && l.model === "mv", janbu = l.stiffness === "janbu", col = l.columns && l.columns.on ? l.columns : null;
+    const wet = l.collapse && l.collapse.on ? Math.max(0, num(l.collapse.t)) : Infinity;
+    // how far each stage's increase has consolidated by the start of each later one
+    const U = turns && l.consolidating ? stages.map((g) => stages.map((f) => (g.t > f.t ? layerDegree(l, g.t - f.t) : 0))) : null;
     for (const { z, h } of cutLayer(tops[li], tops[li] + H, levels, nSub)) {
-      const st = initialStress(layers, wt, z);
+      const st = initialStress(layers, wt, z), s0 = st.eff;
       const E = E0 > 0 ? Math.max(1, E0 + Einc * (z - tops[li])) : 0;
-      const M = E > 0 ? constrainedModulus(E, nu) : 0;
-      const sp = l.consolidating && !useMv ? st.eff * Math.max(1, +l.OCR || 1) + Math.max(0, +l.POP || 0) : null;
-      let row = null, ds = 0;
+      const M = janbu ? (num(l.mj) > 0 && s0 > 0 ? janbuModulus(+l.mj, num(l.j, 0.5), s0) : 0) : E > 0 ? constrainedModulus(E, nu) : 0;
+      const sp = l.consolidating && !useMv ? s0 * Math.max(1, +l.OCR || 1) + Math.max(0, +l.POP || 0) : null;
+      const n = col ? columnFactor(col, M > 0 ? (num(col.E) * 1000) / M : 0) : 1;
+      // change of void ratio to settlement (mv works in strain directly)
+      const each = h / n / (useMv ? 1 : 1 + (+l.e0 || 0));
+      let ds = 0, dw = 0, row = null, target = 0, collapsed = 0;
+      let from = { s: s0, e: 0, sp }, base = 0, since = 0;
+      const steps = [];
       stages.forEach((sg, si) => {
         ds += deltaSigma(sg.added || sg.rects, px, py, z, method, nu);
-        const imm = M > 0 ? (ds / M) * h : 0;
-        let de = 0, cons = 0;
-        if (l.consolidating && st.eff > 0 && ds !== 0) {
-          if (useMv) cons = (num(l.mv) / 1000) * ds * h;           // mv in m²/MN
-          else { de = voidRatioChange(l, st.eff, st.eff + ds, sp); cons = (de / (1 + (+l.e0 || 0))) * h; }
+        // lower water adds its drop in pore pressure to the soil, less the water that drains out above
+        if (sg.water !== undefined && sg.water !== wt) dw = initialStress(layers, sg.water, z).eff - s0; else dw = 0;
+        const sf = s0 + ds + dw;
+        const eps = janbu ? (s0 > 0 ? janbuStrain(num(l.mj), num(l.j, 0.5), s0, sf) : 0) : M > 0 ? (ds + dw) / M : 0;
+        if (sg.t >= wet) collapsed = Math.max(collapsed, collapseStrain(l.collapse, sf));
+        const imm = ((eps + collapsed) * h) / n;
+        if (l.consolidating && s0 > 0) {
+          if (sg.unloads) {
+            // where the soil has got to by now, by strain, and the stress that goes with it
+            let e = base;
+            for (let k = since; k < si; k++) e += U[si][k] * steps[k];
+            if (!useMv) { const s = stressAt(l, from, e); from = { s, e, sp: Math.max(from.sp, s) }; }
+            lr.stage[si].base += e * each;
+            base = target = e; since = si;
+          }
+          const to = useMv ? (num(l.mv) / 1000) * (ds + dw) : from.e + voidRatioChange(l, from.s, sf, from.sp);   // mv in m²/MN
+          steps[si] = to - target;
+          target = to;
         }
+        const cons = target * each;
         lr.stage[si].immediate += imm;
         lr.stage[si].primary += cons;
-        if (si === stages.length - 1) {
-          row = { layer: li, name: l.name, z, h, u0: st.u, sv0: st.eff, dsig: ds, svf: st.eff + ds, sp,
-                  epsImm: M > 0 ? ds / M : 0, epsCons: h > 0 ? cons / h : 0, sImm: imm, sCons: cons, de };
+        if (si === last) {
+          row = { layer: li, name: l.name, z, h, u0: st.u, sv0: s0, dsig: ds + dw, dload: ds, svf: sf, sp,
+                  epsImm: h > 0 ? imm / h : 0, epsCons: h > 0 ? cons / h : 0, sImm: imm, sCons: cons, de: useMv ? 0 : target };
           lr.immediate += imm;
           lr.primary += cons;
           if (l.consolidating && cons > 0) {
             // Cα/Cc is a constant of the soil (Mesri and Castro 1987): where the soil stays
-            // overconsolidated it is on the Cr line, and creeps by Cα·Cr/Cc.
-            const onCr = !useMv && st.eff + ds <= sp + 1e-9 && +l.Cc > 0 ? Math.min(1, Math.max(0, +l.Cr || 0) / +l.Cc) : 1;
-            lr.creep += ((onCr * (+l.Ca || 0)) / (1 + (+l.e0 || 0) - de)) * h;
+            // overconsolidated, or a preload has left it so, it is on the Cr line and creeps by Cα·Cr/Cc.
+            const onCr = !useMv && sf <= from.sp + 1e-9 && +l.Cc > 0 ? Math.min(1, Math.max(0, +l.Cr || 0) / +l.Cc) : 1;
+            lr.creep += (((onCr * (+l.Ca || 0)) / (1 + (+l.e0 || 0) - row.de)) * h) / n;
           }
         }
       });
@@ -246,20 +297,24 @@ export function settlementAt(res, t) {
   let primaryFinal = 0;
   for (const lr of res.layers) {
     const l = lr.layer;
-    let prevI = 0, prevP = 0;
+    let prevP = 0, imm = 0, prim = 0;
     res.stages.forEach((sg, si) => {
-      const dI = lr.stage[si].immediate - prevI, dP = lr.stage[si].primary - prevP;
-      prevI = lr.stage[si].immediate; prevP = lr.stage[si].primary;
+      const s = lr.stage[si];
       if (t < sg.t) return;
-      out.immediate += dI;
-      if (l.consolidating) out.primary += (t > sg.t ? layerDegree(l, t - sg.t) : 0) * dP;
+      imm = s.immediate;
+      if (l.consolidating) {
+        if (s.base !== null && s.base !== undefined) prim = prevP = s.base; // stress came off: it goes on from here
+        prim += (t > sg.t ? layerDegree(l, t - sg.t) : 0) * (s.primary - prevP);
+      }
+      prevP = s.primary;
     });
+    out.immediate += imm; out.primary += prim;
     primaryFinal += lr.primary;
     // Creep starts when this layer is 95% through primary consolidation under the last stage.
     const tp = last + Math.max(lr.t95 || 0, 1e-3);
     if (l.consolidating && lr.creep > 0 && t > tp) out.secondary += lr.creep * log10(t / tp);
   }
-  out.U = Math.abs(primaryFinal) > 1e-12 ? out.primary / primaryFinal : 1;
+  out.U = Math.abs(primaryFinal) > 1e-12 ? Math.min(1, Math.max(0, out.primary / primaryFinal)) : 1; // a preload can take it past the end
   out.total = out.immediate + out.primary + out.secondary;
   return out;
 }
@@ -301,7 +356,7 @@ export const gridSubLayers = (project, found) => Math.max(4, Math.min(num(projec
 /** Δσz on a vertical section, for the stress bulbs. `along` "x": the section
  *  runs along x at y = at; "y": along y at x = at. */
 export function stressSection(project, along, at, a1, a2, depth, nx = 61, nz = 41) {
-  const stages = prepare(project), rects = stages[stages.length - 1].rects;
+  const stages = prepare(project), rects = (stages.filter((g) => g.rects.length).at(-1) || stages.at(-1)).rects;
   const method = project.method || "boussinesq";
   const layers = project.layers || [], tops = layerTops(layers);
   const nuAt = (z) => { let nu = 0.3; layers.forEach((l, i) => { if (z >= tops[i]) nu = +l.nu || 0; }); return nu; };
@@ -325,7 +380,7 @@ export function stressSection(project, along, at, a1, a2, depth, nx = 61, nz = 4
 export function foundationResults(project, opts = {}) {
   const stages = opts.stages || prepare(project);
   return (project.loads || []).map((l, index) => {
-    if (l.on === false) return { index, load: l, off: true };
+    if (l.on === false || (opts.only !== undefined && index !== opts.only)) return { index, load: l, off: true };
     let subLayers = 0, change = 0, converged = true;
     const at = ([x, y]) => {
       const r = opts.subLayers ? computePoint(project, x, y, { stages, subLayers: opts.subLayers }) : solvePoint(project, x, y, { stages });
@@ -367,7 +422,7 @@ export function summarize(results, t) {
   return results.map((f) => {
     const l = f.load, base = { index: f.index, name: l.name, type: l.type };
     if (f.off) return { ...base, off: true };
-    const t0 = Math.max(0, num(l.t0)), late = t < t0;
+    const t0 = start(l), late = t < t0, gone = t >= removedAt(l);
     const read = (res) => (late ? 0 : settlementAt(res, t).total - (t0 > 0 ? settlementAt(res, t0 * (1 - 1e-9)).total : 0));
     const centre = read(f.centre);
     const depth = foundingDepth(l);
@@ -377,14 +432,14 @@ export function summarize(results, t) {
       const { mean: rigid, gx, gy, cx, cy } = fitPlane(f.rigid.map((x) => ({ q: x.q, s: read(x.res) })));
       const rim = f.edges.map((e) => rigid + gx * (e.q[0] - cx) + gy * (e.q[1] - cy));
       const max = Math.max(rigid, ...rim), min = Math.min(rigid, ...rim);
-      return { ...base, late, depth, centre, max, min, diff: max - min, tilt: Math.hypot(gx, gy), rigid, governing: furthest(max, min) };
+      return { ...base, late, gone, depth, centre, max, min, diff: max - min, tilt: Math.hypot(gx, gy), rigid, governing: furthest(max, min) };
     }
     const edges = f.edges.map((e) => ({ s: read(e.res), d: e.d }));
     const all = [centre, ...edges.map((e) => e.s)];
     const max = Math.max(...all), min = Math.min(...all);
     let tilt = 0;
     for (const e of edges) if (e.d > 1e-6) tilt = Math.max(tilt, Math.abs(centre - e.s) / e.d);
-    return { ...base, late, depth, centre, max, min, diff: max - min, tilt, rigid: null, governing: furthest(max, min) };
+    return { ...base, late, gone, depth, centre, max, min, diff: max - min, tilt, rigid: null, governing: furthest(max, min) };
   });
 }
 
@@ -397,7 +452,7 @@ export const foundationSummary = (project, t, opts = {}) => summarize(foundation
  * Loads stacked on one another (stages of a fill) and loads not there yet are left out.
  */
 export function betweenFoundations(project, summary) {
-  const live = summary.filter((f) => !f.off && !f.late);
+  const live = summary.filter((f) => !f.off && !f.late && !f.gone);
   const shape = live.map((f) => outline(project.loads[f.index])[0] || []);
   const c = (f) => checkPoints(project.loads[f.index]).centre;
   let worst = { tilt: 0, a: null, b: null, diff: 0 };
@@ -409,4 +464,32 @@ export function betweenFoundations(project, summary) {
     if (tilt > worst.tilt) worst = { tilt, a: live[i].name, b: live[j].name, diff: Math.abs(sa - sb), d };
   }
   return worst;
+}
+
+/**
+ * What the answer depends on most: one foundation's settlement at time t with
+ * each input in turn made `share` smaller and larger. Returns { base, rows:
+ * [{ name, low, high }] } in m, the widest first; `low` goes with the smaller input.
+ */
+export function sensitivity(project, index, t, share = 0.25) {
+  const copy = () => JSON.parse(JSON.stringify(project));
+  const read = (p) => foundationSummary(p, t, { only: index, subLayers: 16 })[index].governing;
+  const base = read(project), rows = [];
+  const vary = (name, change) => {
+    const at = (f) => { const p = copy(); return change(p, f) === false ? base : read(p); };
+    const low = at(1 - share), high = at(1 + share);
+    if (Math.abs(low - base) > 5e-5 || Math.abs(high - base) > 5e-5) rows.push({ name, low, high });
+  };
+  project.layers.forEach((l, i) => {
+    const n = l.name || `Layer ${i + 1}`, on = (key, label, floor = 0) => { if (num(l[key]) > floor) vary(`${label}, ${n}`, (p, f) => { p.layers[i][key] = Math.max(floor, l[key] * f); }); };
+    if (l.stiffness === "janbu") on("mj", "Janbu m"); else on("E", "Stiffness E");
+    if (l.consolidating && l.model === "mv") on("mv", "mv");
+    else if (l.consolidating) { on("Cc", "Cc"); on("Cr", "Cr"); on("e0", "Void ratio e0"); vary(`OCR, ${n}`, (p, f) => { p.layers[i].OCR = Math.max(1, Math.max(1, num(l.OCR)) * f); }); }
+    if (l.consolidating) { on("cv", "cv"); on("Ca", "Creep Cα"); }
+  });
+  if (num(project.waterTable) > 0) vary("Depth to the water table", (p, f) => { p.waterTable = project.waterTable * f; });
+  const load = project.loads[index], key = { pad: "P", strip: "w", building: "perStorey", pilegroup: "Q", embankment: "gamma", field: null }[load.type] ?? (load.type === "field" ? null : "q");
+  if (key) vary(`Load, ${load.name}`, (p, f) => { p.loads[index][key] = load[key] * f; if (load.type === "building") p.loads[index].extra = num(load.extra) * f; });
+  rows.sort((a, b) => Math.abs(b.high - b.low) - Math.abs(a.high - a.low));
+  return { base, rows };
 }

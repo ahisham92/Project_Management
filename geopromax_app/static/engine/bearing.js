@@ -19,7 +19,7 @@
 //
 // Units: m, kPa, kN.
 
-import { initialStress, layerTops, layerDegree } from "./settlement.js";
+import { initialStress, layerTops, layerDegree, removedAt, waterSteps } from "./settlement.js";
 import { grossPressure, foundingDepth, footprintArea, outline, loadCentre, insidePolygon } from "./stress.js";
 
 const num = (v) => (Number.isFinite(+v) ? +v : 0);
@@ -72,10 +72,13 @@ export function bearingShape(l) {
   return { B: Math.min(num(l.B), num(l.L)), L: Math.max(num(l.B), num(l.L)) };
 }
 
+/** The highest the water stands at any time: strength is lowest then. */
+const highWater = (project) => Math.min(Math.max(0, num(project.waterTable)), ...waterSteps(project).map((w) => w.depth));
+
 /** The loads this one stands on: switched on, founded at the same level, no later than it, and under its centre. */
 export function loadsBelow(project, l) {
   const c = loadCentre(l), Df = foundingDepth(l), t0 = num(l.t0);
-  return (project.loads || []).filter((o) => o !== l && o.on !== false && o.type !== "pilegroup" && Math.abs(foundingDepth(o) - Df) < 1e-6
+  return (project.loads || []).filter((o) => o !== l && o.on !== false && o.type !== "pilegroup" && removedAt(o) > t0 && Math.abs(foundingDepth(o) - Df) < 1e-6
     && (num(o.t0) < t0 || (num(o.t0) === t0 && project.loads.indexOf(o) < project.loads.indexOf(l))) && (outline(o)[0] ? insidePolygon(outline(o)[0], c) : false));
 }
 
@@ -85,7 +88,7 @@ export function loadsBelow(project, l) {
  * fos is Infinity when the foundation weighs no more than the soil dug out.
  */
 export function bearingCheck(project, l) {
-  const layers = project.layers || [], wt = num(project.waterTable);
+  const layers = project.layers || [], wt = highWater(project);
   const shape = bearingShape(l);
   if (l.type === "pilegroup") return pileCheck(project, l);
   if (!shape) return { checked: false, why: "no size" };
@@ -118,7 +121,13 @@ export function bearingCheck(project, l) {
 }
 
 /** The check for every load, in order: one entry per load (null for a load switched off). */
-export const bearingAll = (project) => (project.loads || []).map((l) => (l.on === false ? null : bearingCheck(project, l)));
+export const bearingAll = (project) => (project.loads || []).map((l) => (l.on === false ? null : { ...bearingCheck(project, l), temporary: Number.isFinite(removedAt(l)) }));
+
+/** The safety factor asked of a checked foundation: a load that is taken off again (a preload) needs 1.5 at most. */
+export const factorNeeded = (b, limits) => {
+  const v = b.pile ? +limits.fosPile : b.temporary ? Math.min(1.5, +limits.fos) : +limits.fos;
+  return v > 0 ? v : 0;
+};
 
 // ---------------------------------------------------------------- piles
 
@@ -144,7 +153,7 @@ export const alphaClay = (su, sv) => { const psi = sv > 0 ? su / sv : 1e9; retur
  * Driven piles: K = 1 and δ = φ' − 5°. Bored piles: K = 0.7, δ = φ', and half the end bearing in sand.
  */
 export function pileCapacity(project, top, length, diameter, install = "bored") {
-  const layers = project.layers || [], wt = num(project.waterTable), tops = layerTops(layers);
+  const layers = project.layers || [], wt = highWater(project), tops = layerTops(layers);
   const D = tops.length ? tops[tops.length - 1] + num(layers[layers.length - 1].thickness) : 0;
   const toe = top + length, bored = install !== "driven", per = Math.PI * diameter, area = (Math.PI * diameter * diameter) / 4;
   if (!(length > 0) || !(diameter > 0)) return null;

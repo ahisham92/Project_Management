@@ -4,10 +4,12 @@
 // plan grid and the section in a worker.
 
 import { PRESETS, PRESET_GROUPS, LOAD_TYPES, LOAD_NAMES, STRUCTURES, structureOf, bearingLimit, layerFrom, loadFrom, padGrid, complete, checks, resultChecks, depthOf, describeLoad, TEMPLATES } from "../engine/project.js";
-import { solvePoint, settlementAt, timeCurve, timeTo, initialStress } from "../engine/settlement.js";
+import { solvePoint, settlementAt, timeCurve, timeTo, initialStress, sensitivity, constrainedModulus, waterAt, waterSteps, removedAt } from "../engine/settlement.js";
 import { extents, buildRects, outline, grossPressure, appliedPressure, foundingDepth, loadForce, loadCentre, equivalentRaft, parsePoints } from "../engine/stress.js";
+import { empiricalAll } from "../engine/empirical.js";
+import { columnShare, columnFactor } from "../engine/improve.js";
 import { runChecks } from "../engine/verify.js";
-import { bearingAll } from "../engine/bearing.js";
+import { bearingAll, factorNeeded } from "../engine/bearing.js";
 import { readSafe, toCells, round as safeRound, springs, zonesOf, exportTables, springsFile, compare, settled, parseDelimited, UNIT_SYSTEMS, unitSystem } from "../engine/ssi.js";
 import { readXlsx } from "../engine/xlsx.js";
 import { drawPlan, sample, rampCSS, planScale } from "./plan.js";
@@ -23,7 +25,7 @@ const yrs = (t) => (!Number.isFinite(t) ? "–" : t < 1 / 12 ? `${fmt(t * 365, 0
 const state = {
   project: null, doc: { id: null, version: null }, dirty: false,
   res: null, grid: null, gridAsk: 0, view: "plan", tab: "found", depthMode: "stress",
-  verify: null, playing: false, snap: null, found: null, summaryNow: [], summaryLife: [],
+  share: 25, verify: null, playing: false, snap: null, found: null, summaryNow: [], summaryLife: [],
   gridForm: { nx: 4, ny: 3, sx: 6, sy: 6, B: 2.5, P: 1500, Df: 1.5 },
 };
 
@@ -135,17 +137,30 @@ function layersWidget(p) {
         <option value="">Choose…</option>${presetOptions(l.preset)}</select></div>
       <div class="two">
         ${num(`${k}.thickness`, "Thickness", "m", { min: 0, step: 0.1 })}
-        ${num(`${k}.E`, "Young's modulus E", "kPa", { min: 0, step: 500, sub: "at the top; 0 skips" })}
+        ${l.stiffness === "janbu" ? num(`${k}.mj`, "Janbu number m", "", { min: 0, step: 10, sub: "sand 100 to 400" }) : num(`${k}.E`, "Young's modulus E", "kPa", { min: 0, step: 500, sub: "at the top; 0 skips" })}
         ${num(`${k}.gamma`, "Unit weight γ", "kN/m³", { min: 0, step: 0.5, sub: "above water" })}
         ${num(`${k}.gammaSat`, "Saturated γsat", "kN/m³", { min: 0, step: 0.5, sub: "below water" })}
         ${num(`${k}.nu`, "Poisson's ratio ν", "", { min: 0, max: 0.49, step: 0.05 })}
-        ${num(`${k}.Einc`, "E grows by", "kPa/m", { step: 100, sub: "with depth" })}
+        ${l.stiffness === "janbu" ? num(`${k}.j`, "Janbu exponent j", "", { min: 0, max: 1, step: 0.1, sub: "0.5 for sand" }) : num(`${k}.Einc`, "E grows by", "kPa/m", { step: 100, sub: "with depth" })}
         ${num(`${k}.phi`, "Friction angle φ'", "°", { min: 0, max: 50, step: 1, sub: "for bearing" })}
         ${num(`${k}.c`, "Cohesion c'", "kPa", { min: 0, step: 1 })}
-        ${l.consolidating ? num(`${k}.su`, "Undrained strength su", "kPa", { min: 0, step: 5, sub: "0: not checked" }) : ""}
+        ${l.consolidating ? num(`${k}.su`, "Undrained strength su", "kPa", { min: 0, step: 5, sub: "0: not checked" }) : num(`${k}.N`, "SPT blow count N", "", { min: 0, step: 1, blank: true, ph: "none", sub: "N60, optional" }) + num(`${k}.qc`, "Cone resistance qc", "MPa", { min: 0, step: 0.5, blank: true, ph: "none", sub: "CPT, optional" })}
       </div>
       ${toggle(`${k}.consolidating`, "Consolidates", "clay, silt or organic soil: settles slowly as water drains")}
       ${clay}
+      <details class="gridform" ${l.stiffness === "janbu" || l.columns.on || l.collapse.on ? "open" : ""}><summary>More for this layer</summary>
+        ${seg(`${k}.stiffness`, "Immediate settlement from", [["linear", "Constant E"], ["janbu", "Janbu modulus"]])}
+        ${toggle(`${k}.columns.on`, "Stone columns", "a grid of stone columns through the whole layer (Priebe)")}
+        ${l.columns.on ? `<div class="two">
+          ${num(`${k}.columns.spacing`, "Spacing", "m", { min: 0.5, step: 0.1 })}${num(`${k}.columns.dia`, "Column diameter", "m", { min: 0.2, step: 0.05 })}
+          ${num(`${k}.columns.phi`, "Stone φ'", "°", { min: 30, max: 50, step: 1, sub: "38 to 45" })}${num(`${k}.columns.E`, "Stone stiffness", "MPa", { min: 1, step: 10, sub: "constrained" })}
+          ${l.consolidating && l.columns.drain ? num(`${k}.columns.ch`, "ch", "m²/yr", { min: 0, step: 0.5, sub: "horizontal" }) : ""}
+        </div>${seg(`${k}.columns.pattern`, "Pattern", [["tri", "Triangular"], ["square", "Square"]])}
+        ${l.consolidating ? toggle(`${k}.columns.drain`, "The columns drain the clay", "consolidation speeds up as with wick drains") : ""}
+        <div class="note">They take up ${fmt(columnShare(l.columns) * 100, 0)}% of the ground and divide this layer's settlement by about ${fmt(columnFactor(l.columns, l.stiffness === "janbu" || !(+l.E > 0) ? 0 : (+l.columns.E * 1000) / constrainedModulus(+l.E, +l.nu)), 2)}.</div>` : ""}
+        ${toggle(`${k}.collapse.on`, "Collapses when wetted", "loess and loose dry fills lose their structure when water gets in")}
+        ${l.collapse.on ? `<div class="two">${num(`${k}.collapse.strain`, "Collapse strain", "%", { min: 0, step: 0.5, sub: "oedometer, on wetting" })}${num(`${k}.collapse.at`, "Measured at", "kPa", { min: 1, step: 50, sub: "usually 200" })}${num(`${k}.collapse.t`, "Wetted at", "yr", { min: 0, step: 0.5 })}</div>` : ""}
+      </details>
     </div>`;
   }).join("");
   return `${cards || `<div class="note">No layers yet.</div>`}
@@ -188,7 +203,7 @@ function loadsWidget(p) {
     if (l.type === "field") return `<div class="item ${l.on === false ? "off" : ""}" data-load="${i}">
       <div class="item-head"><input class="lname" data-k="${k}.name" value="${esc(l.name)}" aria-label="Name">${tools("load", i, p.loads.length, true)}</div>
       <div class="note">Soil pressures brought in from SAFE: ${esc(describeLoad(l))}. Bring new ones in under CSI SAFE link.</div>
-      <div class="two">${num(`${k}.Df`, "Founded at", "m", { min: 0, step: 0.25, sub: "below ground" })}${num(`${k}.t0`, "Applied at", "yr", { min: 0, step: 0.25, sub: "0 = start" })}</div>
+      <div class="two">${num(`${k}.Df`, "Founded at", "m", { min: 0, step: 0.25, sub: "below ground" })}${num(`${k}.t0`, "Applied at", "yr", { min: 0, step: 0.25, sub: "0 = start" })}${num(`${k}.t1`, "Taken off at", "yr", { min: 0, step: 0.25, blank: true, ph: "stays", sub: "for a preload" })}</div>
       ${+l.Df > 0 ? toggle(`${k}.net`, "Take off the soil dug out", "net pressure: only the load beyond the excavated soil's weight settles the ground") : ""}
       ${toggle(`${k}.on`, "Switched on")}
     </div>`;
@@ -205,7 +220,7 @@ function loadsWidget(p) {
         ${loadFields(l, k)}
         ${emb ? "" : num(`${k}.Df`, l.type === "pilegroup" ? "Cap founded at" : "Founded at", "m", { min: 0, step: 0.25, sub: "below ground" })}
         ${["pad", "strip", "rect", "building", "pilegroup"].includes(l.type) ? num(`${k}.angle`, "Turned by", "°", { step: 5, sub: "anticlockwise" }) : ""}
-        ${num(`${k}.t0`, "Applied at", "yr", { min: 0, step: 0.25, sub: "0 = start" })}
+        ${num(`${k}.t0`, "Applied at", "yr", { min: 0, step: 0.25, sub: "0 = start" })}${num(`${k}.t1`, "Taken off at", "yr", { min: 0, step: 0.25, blank: true, ph: "stays", sub: "for a preload" })}
       </div>
       ${emb ? seg(`${k}.axis`, "Runs along", [["y", "y"], ["x", "x"]]) : ""}
       ${l.type === "pilegroup" ? seg(`${k}.pileType`, "The piles carry their load by", [["friction", "Shaft friction"], ["end", "End bearing"]]) + seg(`${k}.install`, "The piles are", [["bored", "Bored"], ["driven", "Driven"]]) : ""}
@@ -342,19 +357,23 @@ function safeDownload(which) {
 const gf = (k, label, unit, step) => `<div class="f"><span class="lab">${label}</span><span class="num"><input type="number" inputmode="decimal" data-grid="${k}" value="${state.gridForm[k]}" min="${k === "nx" || k === "ny" ? 1 : 0}" step="${step}" aria-label="${label}"><span class="unit">${unit}</span></span></div>`;
 
 const limitText = (p) => `${fmt(+p.limits.total, 0)} mm${+p.limits.tilt > 0 ? ` · 1/${fmt(+p.limits.tilt, 0)}` : ""}`;
+const methodName = (p) => ({ westergaard: "Westergaard", "2to1": "2 to 1" }[p.method] || "Boussinesq");
 const GROUPS = [
   { g: "Structure and limits", icon: "limit", open: true, sum: limitText,
     body: (p) => `<div class="f wide"><span class="lab">What is being built<small>sets the usual limits; type your own over them</small></span><select data-structure aria-label="Kind of structure">${STRUCTURES.map(([k, n]) => `<option value="${k}" ${k === p.limits.preset ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
       <div class="two">${num("limits.total", "Settlement limit", "mm", { min: 0, step: 5 })}${num("limits.tilt", "Tilt limit, 1 in", "", { min: 0, step: 50, sub: "0: not checked" })}${num("limits.fos", "Bearing safety factor", "", { min: 0, step: 0.1, sub: "at least" })}${num("limits.fosPile", "Pile safety factor", "", { min: 0, step: 0.1, sub: "at least" })}</div>
       <div class="note">${esc(structureOf(p.limits.preset)[4] || "Your own limits.")}</div>` },
   { g: "Soil profile", icon: "layers", open: true, sum: (p) => `${p.layers.length} layer${p.layers.length === 1 ? "" : "s"} · ${fmt(depthOf(p), 1)} m`, body: layersWidget },
-  { g: "Groundwater", icon: "water", open: false, sum: (p) => `${fmt(+p.waterTable, 2)} m deep`,
-    body: () => num("waterTable", "Water table depth", "m", { min: 0, step: 0.25, sub: "below ground; hydrostatic below it" }) },
+  { g: "Groundwater", icon: "water", open: false, sum: (p) => `${fmt(+p.waterTable, 2)} m deep${waterSteps(p).length ? `, ${waterSteps(p).length} change${waterSteps(p).length > 1 ? "s" : ""}` : ""}`,
+    body: (p) => num("waterTable", "Water table depth", "m", { min: 0, step: 0.25, sub: "below ground at the start; hydrostatic below it" })
+      + p.water.map((w, i) => `<div class="item"><div class="item-head"><b>Change ${i + 1}</b>${tools("water", i, p.water.length, false)}</div><div class="two">${num(`water.${i}.t`, "From", "yr", { min: 0, step: 0.25 })}${num(`water.${i}.depth`, "New depth", "m", { min: 0, step: 0.25, sub: "below ground" })}</div></div>`).join("")
+      + `<div class="addrow"><button type="button" class="btn btn-ghost btn-sm" data-act="water-add">+ Add a change of level</button></div>
+      <div class="note">Lowering the water (dewatering, pumping, drought) presses the soil down and settles it everywhere on the plan. Letting it back up lifts the ground a little.</div>` },
   { g: "Foundations and loads", icon: "load", open: true, sum: (p) => `${p.loads.filter((l) => l.on !== false).length} on`, body: loadsWidget },
   { g: "CSI SAFE link", icon: "link", open: false, sum: (p) => { const r = p.safe.rounds, st = safeStatus(); return !r.length ? "not used" : st.moved ? "inputs changed" : st.converged ? `converged, round ${r.length}` : `round ${r.length}`; }, body: safeWidget },
-  { g: "Analysis", icon: "calc", open: false, sum: (p) => `${p.method === "westergaard" ? "Westergaard" : "Boussinesq"} · ${fmt(+p.life, 0)} yr`,
-    body: (p) => seg("method", "Stress distribution", [["boussinesq", "Boussinesq"], ["westergaard", "Westergaard"]])
-      + `<div class="note">${p.method === "westergaard" ? "Westergaard: a soil reinforced by thin stiff layers (varved clays). It spreads the load more, so stresses under the centre are lower." : "Boussinesq: a uniform elastic half-space. The usual choice."}</div>`
+  { g: "Analysis", icon: "calc", open: false, sum: (p) => `${methodName(p)} · ${fmt(+p.life, 0)} yr`,
+    body: (p) => seg("method", "Stress distribution", [["boussinesq", "Boussinesq"], ["westergaard", "Westergaard"], ["2to1", "2 to 1"]])
+      + `<div class="note">${p.method === "2to1" ? "2 to 1: the load spreads evenly over an area that widens by half the depth on each side. Good for a quick hand check; the ground outside that area feels nothing." : p.method === "westergaard" ? "Westergaard: a soil reinforced by thin stiff layers (varved clays). It spreads the load more, so stresses under the centre are lower." : "Boussinesq: a uniform elastic half-space. The usual choice."}</div>`
       + num("life", "Design life", "years", { min: 0.1, step: 1, picks: [10, 25, 50, 100], sub: "the end of the time axis" })
       + num("t", "Time shown", "years", { min: 0.01, step: 0.5, picks: [0.5, 1, 5, 10], sub: "the same as the time bar" })
       + num("subLayers", "Sub-layers per layer", "", { min: 2, max: 200, step: 1, blank: true, ph: "auto", sub: "blank refines until the answer stops changing" })
@@ -502,6 +521,8 @@ function onClick(ev) {
   else if (act === "layer-dup") p.layers.splice(i + 1, 0, JSON.parse(JSON.stringify(p.layers[i])));
   else if (act === "layer-up" && i > 0) [p.layers[i - 1], p.layers[i]] = [p.layers[i], p.layers[i - 1]];
   else if (act === "layer-down" && i < p.layers.length - 1) [p.layers[i + 1], p.layers[i]] = [p.layers[i], p.layers[i + 1]];
+  else if (act === "water-add") { const w = p.water.at(-1); p.water.push({ t: w ? +w.t + 1 : 1, depth: +(+(w?.depth ?? p.waterTable) + 2).toFixed(2) }); }
+  else if (act === "water-del") p.water.splice(i, 1);
   else if (act === "load-add") {
     const e = p.loads.length ? extents(p.loads, 0) : null;
     const l = loadFrom($("#addLoad").value);
@@ -801,7 +822,7 @@ function syncTimebar() {
 function judge() {
   const f = state.found, lim = state.project.limits;
   if (!f) return null;
-  const live = f.life.filter((x) => !x.off);
+  const live = f.life.filter((x) => !x.off && !x.gone);
   if (!live.length) return null;
   const size = (x) => Math.abs(x.governing);
   const worst = live.reduce((a, b) => (size(b) > size(a) ? b : a));
@@ -825,7 +846,7 @@ function judge() {
   };
 }
 const tiltLimit = () => (+state.project.limits.tilt > 0 ? `1/${fmt(+state.project.limits.tilt, 0)}` : "not checked");
-const needOf = (b) => { const lim = state.project.limits, v = b && b.pile ? +lim.fosPile : +lim.fos; return v > 0 ? v : 0; };
+const needOf = (b) => (b ? factorNeeded(b, state.project.limits) : 0);
 const fosText = (f) => (!Number.isFinite(f) ? "no net load" : f >= 20 ? "over 20" : fmt(f, f < 10 ? 2 : 1));
 const oneIn = (t) => (t > 1e-7 ? `1/${fmt(1 / t, 0)}` : "none");
 
@@ -864,7 +885,7 @@ function renderKpis() {
   const now = settlementAt(r, nowT()), fin = settlementAt(r, life());
   const t90 = Math.max(0, ...r.layers.filter((l) => l.layer.consolidating && Math.abs(l.primary) > 1e-9).map((l) => timeTo(l.layer, 0.9)));
   let j = judge();
-  const lim = state.project.limits, none = state.found && !j ? "no loads switched on" : j?.stop ? "an input needs fixing: see Checks" : "working it out";
+  const lim = state.project.limits, none = state.found && !j ? "no load left at the design life" : j?.stop ? "an input needs fixing: see Checks" : "working it out";
   if (j?.stop) j = null;
   host.innerHTML = [
     [j?.heave ? "Largest heave" : "Largest settlement", j ? `${mm(Math.abs(j.worst.governing))} mm` : none === "working it out" ? "…" : "–", j ? `${esc(j.worst.name)} at ${yrs(life())} ${+lim.total > 0 ? verdictBadge(j.okS, `within ${fmt(+lim.total, 0)} mm`, `over ${fmt(+lim.total, 0)} mm`) : `<span class="badge">no limit set</span>`}` : none, j ? (j.okS ? "main" : "main bad") : ""],
@@ -881,9 +902,11 @@ function renderLegend() {
   const g = state.grid;
   $("#legend").innerHTML = state.view === "plan" && g
     ? `<div><div>Total settlement after ${yrs(nowT())} (mm)</div><div class="ramp" style="background:${rampCSS()}"></div><div class="ends"><span>0</span><span>${mm(planScale(g))}</span></div></div>${g.min < -5e-4 ? `<div><div>Heave (mm)</div><div class="ramp" style="background:${rampCSS(true)}"></div><div class="ends"><span>${mm(planScale(g))}</span><span>0</span></div></div>` : ""}`
-    : `<span><b>A–A′</b> ${sectionLine().along === "x" ? `along x at y = ${fmt(sectionLine().at, 1)} m` : `along y at x = ${fmt(sectionLine().at, 1)} m`}</span><span><i style="background:var(--critical)"></i>Settled ground after ${yrs(nowT())}, drawn deeper than scale</span><span><i style="background:var(--series-2)"></i>Δσ as a share of the largest on the section</span><span><i style="background:var(--water)"></i>Water table</span>`;
+    : `<span><b>A–A′</b> ${sectionLine().along === "x" ? `along x at y = ${fmt(sectionLine().at, 1)} m` : `along y at x = ${fmt(sectionLine().at, 1)} m`}</span><span><i style="background:var(--critical)"></i>Settled ground after ${yrs(nowT())}, drawn deeper than scale</span><span><i style="background:var(--series-2)"></i>Δσ at the end, as a share of the largest</span><span><i style="background:var(--water)"></i>Water table</span>`;
 }
 
+/** The project as it stands at a time: the loads that are on, and the water where it is. */
+const asOf = (t) => ({ ...state.project, waterTable: waterAt(state.project, t), loads: state.project.loads.filter((l) => (+l.t0 || 0) <= t && t < removedAt(l)) });
 let planFrame = null;
 function renderView() {
   const plan = $("#plan"), sec = $("#sectionHost");
@@ -895,12 +918,12 @@ function renderView() {
     planFrame = drawPlan(plan, state.project, state.grid, { query: state.project.query, section: sectionLine() });
   } else {
     const box = $("#view").getBoundingClientRect();
-    sec.innerHTML = sectionView(state.project, sectionLine(), state.grid, box);
+    sec.innerHTML = sectionView(asOf(nowT()), sectionLine(), state.grid, box);
   }
 }
 
 const TABS = [
-  ["found", "Foundations"], ["time", "Time"], ["depth", "With depth"], ["layers", "Layers"], ["rows", "Sub-layers"], ["checks", "Checks"], ["verify", "Verification"], ["about", "Methods"],
+  ["found", "Foundations"], ["time", "Time"], ["depth", "With depth"], ["layers", "Layers"], ["rows", "Sub-layers"], ["sand", "Sand tests"], ["drivers", "Sensitivity"], ["checks", "Checks"], ["verify", "Verification"], ["about", "Methods"],
 ];
 function renderTabs() {
   const n = allChecks().filter((x) => x.level !== "info").length;
@@ -938,6 +961,7 @@ function foundationsHTML(which = "life") {
     const l = p.loads[x.index];
     if (x.off) return `<tr class="muted"><td>${esc(x.name)}</td><td colspan="9">switched off</td></tr>`;
     if (x.late) return `<tr class="muted"><td>${esc(x.name)}</td><td colspan="9">not built yet: it goes on after ${yrs(+l.t0)}</td></tr>`;
+    if (x.gone) { const bt = (state.bearing || [])[x.index]; return `<tr class="muted"><td>${esc(x.name)}</td><td colspan="9">taken off after ${yrs(+l.t1)}${bt?.checked ? `; bearing safety while it was on ${fosText(bt.fos)} (at least ${fmt(needOf(bt), 1)})` : ""}</td></tr>`; }
     const okS = Math.abs(x.governing) <= limS + 1e-9, okT = x.tilt <= limT + 1e-12;
     const b = (state.bearing || [])[x.index], okB = !b || !b.checked || !needOf(b) || b.fos >= needOf(b) - 1e-9;
     return `<tr><td><b>${esc(x.name)}</b><div class="note">${esc(LOAD_NAMES[l.type] || l.type)}${l.rigid && x.rigid !== null ? ", rigid" : ""}</div></td>
@@ -945,11 +969,41 @@ function foundationsHTML(which = "life") {
       <td class="num">${x.rigid !== null ? mm(x.rigid, 1) : mm(x.centre, 1)}</td><td class="num">${mm(x.max, 1)}</td><td class="num">${mm(x.min, 1)}</td><td class="num">${mm(x.diff, 1)}</td>
       <td class="num">${oneIn(x.tilt)}</td><td class="num">${b && b.checked ? `${fosText(b.fos)}${b.pile ? `<div class="note">${b.mode}</div>` : b.layer ? `<div class="note">${b.mode}, ${esc(b.layer)}</div>` : ""}` : "–"}</td><td>${stop ? `<span class="pill">not judged</span>` : okS && okT && okB ? `<span class="pill good">✓ within</span>` : `<span class="pill bad">✕ ${!okB ? "bearing" : !okS ? "settlement" : "tilt"}</span>`}</td></tr>`;
   }).join("");
-  const live = rows.filter((x) => !x.off);
+  const live = rows.filter((x) => !x.off && !x.gone && !x.late);
   const bt = live.length > 1 ? `<p class="explain" style="margin-top:10px">Between foundations, the steepest slope is <b>${oneIn(between.tilt)}</b>${between.a ? `, from ${esc(between.a)} to ${esc(between.b)} (${mm(between.diff, 1)} mm over ${fmt(between.d, 1)} m)` : ""}. ${!(+lim.tilt > 0) || stop ? "" : between.tilt <= limT + 1e-12 ? `<span class="pill good">✓ flatter than ${tiltLimit()}</span>` : `<span class="pill bad">✕ steeper than ${tiltLimit()}</span>`}</p>` : "";
   return `<div class="table-scroll"><table class="tight"><thead><tr><th>Foundation</th><th class="num">Founded at (m)</th><th class="num">Pressure (kPa)</th><th class="num">Settlement (mm)</th><th class="num">Most (mm)</th><th class="num">Least (mm)</th><th class="num">Differential (mm)</th><th class="num">Tilt</th><th class="num">Bearing safety</th><th>Against ${+lim.total > 0 ? `${fmt(+lim.total, 0)} mm` : "no settlement limit"}${+lim.tilt > 0 ? `, ${tiltLimit()}` : ""}${+lim.fos > 0 ? `, ${fmt(+lim.fos, 1)}` : ""}</th></tr></thead><tbody>${body}</tbody></table></div>
     ${bt}
     <p class="note" style="margin-top:8px">After ${yrs(t)}. Settlement is at the centre of a flexible foundation and the even settlement of a rigid one; a minus sign is heave. A foundation built later is judged on what it settles from then on. Tilt is the steepest slope from the centre to an edge, or the lean of a rigid foundation. Bearing safety is the net pressure the ground can carry over the net pressure applied. The plan and the section show the ground as it would settle under flexible loads.</p>`;
+}
+
+/** Settlement on sand from SPT and CPT, beside the elastic answer. */
+function sandHTML() {
+  const p = state.project, f = state.found, rows = empiricalAll(p, life());
+  if (rows.every((x) => !x)) return `<div class="note">These methods are for footings, rafts, buildings and circular tanks. None is switched on.</div>`;
+  const cell = (m) => (m.why ? `<td class="num">–<div class="note">${esc(m.why)}</div></td>` : `<td class="num"><b>${mm(m.s, 1)}</b></td>`);
+  return `<div class="table-scroll"><table class="tight"><thead><tr><th>Foundation</th><th class="num">GeoProMax (mm)</th><th class="num">Schmertmann, from qc (mm)</th><th class="num">Burland and Burbidge, from N (mm)</th></tr></thead><tbody>
+    ${rows.map((x, i) => { if (!x) return ""; const own = f?.life[i]; return `<tr><td><b>${esc(p.loads[i].name)}</b></td><td class="num">${own && !own.gone && !own.late ? mm(own.rigid ?? own.centre, 1) : "–"}</td>${cell(x.cone)}${cell(x.spt)}</tr>`; }).join("")}</tbody></table></div>
+    <p class="note" style="margin-top:8px">After ${yrs(life())}. A second opinion for foundations on sand, straight from site tests: give the sand layers a cone resistance qc or a blow count N under Soil profile. Each foundation is taken by itself, without its neighbours. Schmertmann, Hartman and Brown (1978); Burland and Burbidge (1985), the average line, with static-load creep.</p>`;
+}
+/** A tornado chart: what the worst foundation's settlement depends on most. */
+function driversHTML() {
+  const j = judge();
+  if (!j || j.stop) return `<div class="note">${j ? esc(j.stop) : state.found ? "There is no foundation to look at." : "Working out the foundations…"}</div>`;
+  const key = `${state.share}|${life()}|${snapNow()}`;
+  if (state.drivers?.key !== key) state.drivers = { key, ...sensitivity(state.project, j.worst.index, life(), state.share / 100) };
+  const { base, rows } = state.drivers, top = rows.slice(0, 12);
+  if (!top.length) return `<div class="note">Nothing moves the answer by more than 0.05 mm.</div>`;
+  const W = 760, L = 250, R = 60, H = 26, T = 26, all = [base, ...top.flatMap((x) => [x.low, x.high])], a = Math.min(...all), b = Math.max(...all);
+  const X = (v) => L + 40 + ((v - a) / (b - a || 1)) * (W - L - R - 40);
+  return `<svg class="chart" viewBox="0 0 ${W} ${T + top.length * H + 8}" role="img" aria-label="What the settlement of ${esc(j.worst.name)} depends on">
+    <text x="${X(base)}" y="14" text-anchor="middle" style="fill:var(--ink);font-weight:600">${mm(base, 1)} mm now</text>
+    ${top.map((x, i) => { const y = T + i * H, bar = (v, col) => `<rect x="${Math.min(X(base), X(v))}" y="${y + 4}" width="${Math.max(1, Math.abs(X(v) - X(base)))}" height="${H - 9}" fill="${col}" opacity="0.8"/>`;
+      const lo = Math.min(x.low, x.high), hi = Math.max(x.low, x.high);
+      return `<text x="${L - 8}" y="${y + H / 2 + 3}" text-anchor="end" style="fill:var(--ink-2)">${esc(x.name.length > 42 ? `${x.name.slice(0, 41)}…` : x.name)}</text>${bar(x.low, "var(--series-1)")}${bar(x.high, "var(--series-2)")}
+        <text x="${X(Math.min(lo, base)) - 4}" y="${y + H / 2 + 3}" text-anchor="end">${mm(lo, 1)}</text><text x="${X(Math.max(hi, base)) + 4}" y="${y + H / 2 + 3}">${mm(hi, 1)}</text>`; }).join("")}
+    <line x1="${X(base)}" x2="${X(base)}" y1="${T - 6}" y2="${T + top.length * H}" stroke="var(--ink)"/></svg>
+    <div class="legend-row"><span><i style="background:var(--series-1)"></i>Input ${state.share}% smaller</span><span><i style="background:var(--series-2)"></i>Input ${state.share}% larger</span></div>
+    <p class="note" style="margin-top:8px">Settlement of ${esc(j.worst.name)}, the foundation that settles most, after ${yrs(life())}, with one input changed at a time. The longest bars are the values most worth testing for on site.</p>`;
 }
 
 function panelHTML(tab) {
@@ -981,6 +1035,10 @@ function panelHTML(tab) {
     return `<div class="table-scroll"><table class="tight"><thead><tr><th>Layer</th><th class="num">z (m)</th><th class="num">u0 (kPa)</th><th class="num">σ'v0 (kPa)</th><th class="num">σ'p (kPa)</th><th class="num">Δσ (kPa)</th><th class="num">σ'f (kPa)</th><th class="num">ε imm. (%)</th><th class="num">ε cons. (%)</th><th class="num">s (mm)</th></tr></thead><tbody>
       ${r.rows.map((x) => `<tr><td>${esc(x.name)}</td><td class="num">${fmt(x.z, 2)}</td><td class="num">${fmt(x.u0, 1)}</td><td class="num">${fmt(x.sv0, 1)}</td><td class="num">${x.sp === null ? "–" : fmt(x.sp, 1)}</td><td class="num">${fmt(x.dsig, 1)}</td><td class="num">${fmt(x.svf, 1)}</td><td class="num">${fmt(x.epsImm * 100, 3)}</td><td class="num">${fmt(x.epsCons * 100, 3)}</td><td class="num">${mm(x.sImm + x.sCons, 2)}</td></tr>`).join("")}
       </tbody></table></div>`;
+  } else if (tab === "sand") {
+    return sandHTML();
+  } else if (tab === "drivers") {
+    return `<div class="seg" style="max-width:300px;margin-bottom:8px" role="group" aria-label="How far each input is moved">${[10, 25, 50].map((v) => `<button type="button" data-share="${v}" aria-pressed="${v === state.share}">± ${v}%</button>`).join("")}</div>${driversHTML()}`;
   } else if (tab === "checks") {
     const c = allChecks();
     const conv = r.converged === null ? `<div class="note">Using ${r.subLayers} sub-layers per layer, as set in Analysis.</div>`
@@ -1014,6 +1072,13 @@ const METHODS = `<div class="explain" style="display:grid;gap:10px;max-width:820
   <p><b>Convergence.</b> With sub-layers on automatic, each layer is cut finer and finer until the settlement changes by less than 0.5% from one refinement to the next. This is done for the query point and for every foundation by itself, with a cut at each founding level, so the verdict never depends on where the query point is. The Checks tab says how many it took, or warns if it did not get there.</p>
   <p><b>Loads that go on later.</b> A foundation with a later "Applied at" is judged on what it settles from the day it is built: ground that settled before then does not strain it. The plan and the query point show the ground's own total.</p>
   <p><b>CSI SAFE link.</b> SAFE solves a raft on springs, and the right springs depend on how the ground settles under the raft's own pressures. So the two are solved in turn: SAFE's soil pressures become the load here (gathered into square cells that keep the total load), the settlement under each cell at the design life gives its spring, <code>k = pressure / settlement</code>, and SAFE runs again on those springs. The rounds stop when the springs change by less than the tolerance on average, and by less than three times it anywhere. Springs are banded into a few soil properties, because SAFE takes one subgrade modulus per property.</p>
+  <p><b>Stages that take stress off.</b> A load with a "Taken off at" time is a preload. When it goes, or when the water rises, each sub-layer carries on from the consolidation it had reached: it swells along Cr, and the most it has carried becomes its new σ'p, so what is built next settles along Cr up to there. Creep is less for the same reason.</p>
+  <p><b>Water level changes.</b> Each change moves the hydrostatic line, and σ'v changes with it at every depth: lowering it by h adds up to (γw − (γsat − γ))·h below. The load acts everywhere on the plan and consolidates from its own time.</p>
+  <p><b>Stone columns.</b> A layer's settlement is divided by Priebe's (1995) factor n1, from the share of the ground the columns take, their friction angle and their stiffness against the soil's; his depth factor, which would lower it further, is left out. Columns can drain the clay as wick drains do. The bearing check does not count them.</p>
+  <p><b>Janbu's modulus.</b> <code>M = m·100·(σ'/100)^(1−j)</code> in kPa, so sand grows stiffer as it is loaded: the strain is <code>[(σ'f/100)^j − (σ'0/100)^j]/(m·j)</code>. <b>Collapse</b> on wetting adds the oedometer's collapse strain from the time the layer is wetted, in proportion to the stress below the test stress. Both are counted with the immediate settlement.</p>
+  <p><b>2 to 1 spread.</b> The load over (B + z)(L + z), for rectangles and circles; other shapes stay with Boussinesq.</p>
+  <p><b>Sand tests.</b> Schmertmann, Hartman and Brown (1978): <code>C1·C2·Δq·Σ(Iz/E)·Δz</code> with E = 2.5·qc for a square and 3.5·qc for a long strip. Burland and Burbidge (1985): <code>fs·fl·ft·(q' − ⅔σ'v0)·B^0.7·1.71/N^1.4</code> in mm.</p>
+  <p><b>Sensitivity.</b> Each input is moved up and down by the same share, one at a time, and the settlement of the worst foundation is worked out again.</p>
   <p><b>Bearing capacity.</b> Before settlement, each foundation is checked against the ground failing under it, with the general bearing capacity equation: <code>q = c'·Nc·sc·dc + q'·Nq·sq·dq + ½·γ'·B·Nγ·sγ</code> drained, and <code>(π+2)·su·sc·dc</code> undrained for clays, the lower of the two governing (factors of Prandtl, Reissner and Vesic; depth factors of Hansen). The water table comes in through the effective stresses. Weaker layers within one footing width below the base are checked with the load spread at 2 to 1. The safety factor is the net pressure the ground can carry over the net pressure applied; 3 is usual for buildings and 1.5 for embankments. A load placed on top of an earlier one, such as a second stage of fill, is checked with both on the ground, and the clay below is given the strength it has gained by then: <code>Δsu = 0.22·U·Δσ</code> (Ladd 1991). Loads are taken as vertical and central, on level ground.</p>
   <p><b>Pile capacity.</b> One pile's capacity is its shaft friction, layer by layer, plus its end bearing. In clay <code>fs = α·su</code> with α from su/σ'v, and <code>qb = 9·su</code>; in sand <code>fs = K·σ'v·tanδ</code> and <code>qb = Nq·σ'v</code>, both with the limits of API RP 2A (1993). Driven piles use K = 1 and δ = φ' − 5°; bored piles K = 0.7, δ = φ' and half the end bearing in sand. A group carries the sum of its piles or, in clay, what the block of soil they enclose can carry as one pier, whichever is less. The safety factor is that capacity over the load on the group; 2.5 is usual. Negative skin friction, lateral load and the piles' own strength are not checked.</p>
   <p><b>Limits.</b> Each kind of structure comes with a usual limit on total settlement and on tilt (angular distortion), after Skempton and MacDonald (1956), Bjerrum (1963), Eurocode 7 Annex H and API 653 for tanks. They are starting points: set your own under Structure and limits. Tilt is checked across each foundation and between neighbouring ones.</p>
@@ -1024,9 +1089,9 @@ const METHODS = `<div class="explain" style="display:grid;gap:10px;max-width:820
 
 $("#dtabs").addEventListener("click", (ev) => { const b = ev.target.closest("[data-tab]"); if (!b) return; state.tab = b.dataset.tab; renderTabs(); renderPanel(); });
 $("#dpanel").addEventListener("click", (ev) => {
-  const b = ev.target.closest("[data-depth], [data-foundwhen]");
+  const b = ev.target.closest("[data-depth], [data-foundwhen], [data-share]");
   if (!b) return;
-  if (b.dataset.depth) state.depthMode = b.dataset.depth; else state.foundWhen = b.dataset.foundwhen;
+  if (b.dataset.share) state.share = +b.dataset.share; else if (b.dataset.depth) state.depthMode = b.dataset.depth; else state.foundWhen = b.dataset.foundwhen;
   renderPanel();
 });
 $$("[data-view]").forEach((b) => b.addEventListener("click", () => { state.view = b.dataset.view; renderView(); }));
@@ -1196,7 +1261,7 @@ function csv() {
   const r = state.res, q = (v) => (typeof v === "string" ? `"${v.replace(/"/g, '""')}"` : Number.isFinite(v) ? +v.toPrecision(6) : "");
   const f = state.found, b = state.bearing || [];
   const found = f ? [[`Foundations at the design life (${life()} years)`], ["Foundation", "Kind", "Founded at (m)", "Pressure (kPa)", "Settlement (mm)", "Most (mm)", "Least (mm)", "Differential (mm)", "Tilt (1 in)", "Safety factor", "Governed by"],
-    ...f.life.filter((x) => !x.off && !x.late).map((x) => { const l = state.project.loads[x.index], c = b[x.index]; return [x.name || "", LOAD_NAMES[l.type] || l.type, foundingDepth(l), appliedPressure(l, overburden), (x.rigid ?? x.centre) * 1000, x.max * 1000, x.min * 1000, x.diff * 1000, x.tilt > 1e-7 ? Math.round(1 / x.tilt) : "none", c?.checked ? (Number.isFinite(c.fos) ? c.fos : "no net load") : "not checked", c?.checked ? c.mode : ""]; }), []] : [];
+    ...f.life.filter((x) => !x.off && !x.late && !x.gone).map((x) => { const l = state.project.loads[x.index], c = b[x.index]; return [x.name || "", LOAD_NAMES[l.type] || l.type, foundingDepth(l), appliedPressure(l, overburden), (x.rigid ?? x.centre) * 1000, x.max * 1000, x.min * 1000, x.diff * 1000, x.tilt > 1e-7 ? Math.round(1 / x.tilt) : "none", c?.checked ? (Number.isFinite(c.fos) ? c.fos : "no net load") : "not checked", c?.checked ? c.mode : ""]; }), []] : [];
   const lines = [[`GeoProMax settlement: ${state.project.name}`], [], ...found, [`Query point x (m)`, +state.project.query.x, `y (m)`, +state.project.query.y], [],
     ["Layer", "z (m)", "u0 (kPa)", "sv0' (kPa)", "sp' (kPa)", "dsigma (kPa)", "sf' (kPa)", "strain immediate (%)", "strain consolidation (%)", "settlement (mm)"],
     ...r.rows.map((x) => [x.name, x.z, x.u0, x.sv0, x.sp ?? "", x.dsig, x.svf, x.epsImm * 100, x.epsCons * 100, (x.sImm + x.sCons) * 1000]),
@@ -1204,6 +1269,14 @@ function csv() {
     ...state.curve.map((s) => [s.t, s.immediate * 1000, s.primary * 1000, s.secondary * 1000, s.total * 1000, s.U * 100])];
   download(`${safeName()}.csv`, "\ufeff" + lines.map((l) => l.map(q).join(",")).join("\r\n"), "text/csv");
 }
+
+/** The options switched on in a layer, for the report. */
+const extras = (l) => [
+  l.stiffness === "janbu" ? `Janbu m ${fmt(+l.mj, 0)}, j ${fmt(+l.j, 2)} in place of E` : "",
+  l.columns.on ? `stone columns ${fmt(+l.columns.dia, 2)} m at ${fmt(+l.columns.spacing, 2)} m (${l.columns.pattern === "square" ? "square" : "triangular"}), φ' ${fmt(+l.columns.phi, 0)}°${l.consolidating && l.columns.drain ? `, draining, ch ${fmt(+l.columns.ch, 1)} m²/yr` : ""}` : "",
+  l.collapse.on ? `collapses by ${fmt(+l.collapse.strain, 1)}% at ${fmt(+l.collapse.at, 0)} kPa when wetted after ${yrs(+l.collapse.t)}` : "",
+  !l.consolidating && +l.N > 0 ? `N ${fmt(+l.N, 0)}` : "", !l.consolidating && +l.qc > 0 ? `qc ${fmt(+l.qc, 1)} MPa` : "",
+].filter(Boolean).map((t) => `; ${esc(t)}`).join("");
 
 function printReport() {
   const p = state.project, r = state.res;
@@ -1228,9 +1301,9 @@ function printReport() {
   const kv = (k, v) => `<div>${k}<b>${v}</b></div>`;
   const layerRows = p.layers.map((l) => {
     const cons = !l.consolidating ? "–" : `${l.model === "mv" ? `mv ${l.mv} m²/MN` : `Cc ${l.Cc}, Cr ${l.Cr}, e0 ${l.e0}, OCR ${l.OCR}${+l.POP ? `, POP ${l.POP} kPa` : ""}`}, cv ${l.cv} m²/yr, Cα ${l.Ca}, ${l.drainage === "single" ? "one face" : "both faces"}${l.drains?.on ? `, wick drains at ${l.drains.spacing} m (${l.drains.pattern === "square" ? "square" : "triangular"}), ch ${l.drains.ch} m²/yr` : ""}`;
-    return `<tr><td>${esc(l.name)}</td><td>${fmt(+l.thickness, 2)}</td><td>${fmt(+l.gamma, 2)} / ${fmt(+l.gammaSat, 2)}</td><td>${fmt(+l.E, 0)}${+l.Einc ? ` + ${fmt(+l.Einc, 0)}/m` : ""}</td><td>${fmt(+l.nu, 2)}</td><td>φ' ${+l.phi || 0}°, c' ${+l.c || 0} kPa${l.consolidating && +l.su > 0 ? `, su ${l.su} kPa` : ""}</td><td>${cons}</td></tr>`;
+    return `<tr><td>${esc(l.name)}</td><td>${fmt(+l.thickness, 2)}</td><td>${fmt(+l.gamma, 2)} / ${fmt(+l.gammaSat, 2)}</td><td>${fmt(+l.E, 0)}${+l.Einc ? ` + ${fmt(+l.Einc, 0)}/m` : ""}</td><td>${fmt(+l.nu, 2)}</td><td>φ' ${+l.phi || 0}°, c' ${+l.c || 0} kPa${l.consolidating && +l.su > 0 ? `, su ${l.su} kPa` : ""}</td><td>${cons}${extras(l)}</td></tr>`;
   }).join("");
-  const loadRows = p.loads.map((l) => { const [cx, cy] = loadCentre(l); return `<tr><td>${esc(l.name)}${l.on === false ? " (off)" : ""}</td><td>${esc(LOAD_NAMES[l.type] || l.type)}${l.rigid ? ", rigid" : ""}</td><td>(${fmt(cx, 2)}, ${fmt(cy, 2)})</td><td>${esc(describeLoad(l))}</td><td>${fmt(foundingDepth(l), 2)}</td><td>${fmt(grossPressure(l), 1)}${l.net ? ` (net ${fmt(appliedPressure(l, overburden), 1)})` : ""}</td><td>${fmt(+l.t0 || 0, 2)}</td></tr>`; }).join("");
+  const loadRows = p.loads.map((l) => { const [cx, cy] = loadCentre(l); return `<tr><td>${esc(l.name)}${l.on === false ? " (off)" : ""}</td><td>${esc(LOAD_NAMES[l.type] || l.type)}${l.rigid ? ", rigid" : ""}</td><td>(${fmt(cx, 2)}, ${fmt(cy, 2)})</td><td>${esc(describeLoad(l))}</td><td>${fmt(foundingDepth(l), 2)}</td><td>${fmt(grossPressure(l), 1)}${l.net ? ` (net ${fmt(appliedPressure(l, overburden), 1)})` : ""}</td><td>${fmt(+l.t0 || 0, 2)}${Number.isFinite(removedAt(l)) ? `, off at ${fmt(+l.t1, 2)}` : ""}</td></tr>`; }).join("");
   const c2 = allChecks();
   const j = judge(), lim = p.limits, st = structureOf(p.limits.preset);
   const conv = r.converged ? `converged with ${r.subLayers} sub-layers per layer (change on refining ${(r.change * 100).toFixed(2)}%)` : `${r.subLayers} sub-layers per layer`;
@@ -1247,14 +1320,16 @@ function printReport() {
     ${planImg ? `<h2>Plan: total settlement after ${yrs(nowT())} (mm)</h2><img src="${planImg}" alt="Plan of settlement">` : ""}
     <h2>Settlement with time</h2>${timeChart(state.curve, { t: nowT(), now, stages: r.stages })}
     <div class="page"></div>
-    <h2>Cross-section A–A′</h2>${sectionView(p, sectionLine(), state.grid, { width: 900, height: 460 }, { titles: true })}
+    <h2>Cross-section A–A′</h2>${sectionView(asOf(nowT()), sectionLine(), state.grid, { width: 900, height: 460 }, { titles: true })}
     <h2>Stresses with depth</h2>${depthChart(p, r, "stress")}
     <div class="page"></div>
     <h2>Inputs</h2>
-    <p class="rnote">Water table ${fmt(+p.waterTable, 2)} m below ground · ${p.method === "westergaard" ? "Westergaard" : "Boussinesq"} stresses · ${conv} · design life ${yrs(life())}</p>
+    <p class="rnote">Water table ${fmt(+p.waterTable, 2)} m below ground · ${methodName(p)} stresses${waterSteps(p).length ? ` · water level ${waterSteps(p).map((w) => `${fmt(w.depth, 2)} m from ${yrs(w.t)}`).join(", ")}` : ""} · ${conv} · design life ${yrs(life())}</p>
     <table><thead><tr><th>Layer</th><th>Thickness (m)</th><th>γ / γsat (kN/m³)</th><th>E (kPa)</th><th>ν</th><th>Strength</th><th>Consolidation</th></tr></thead><tbody>${layerRows}</tbody></table>
     <table style="margin-top:8pt"><thead><tr><th>Foundation or load</th><th>Kind</th><th>Centre (m)</th><th>Size</th><th>Founded at (m)</th><th>Pressure (kPa)</th><th>Applied at (yr)</th></tr></thead><tbody>${loadRows}</tbody></table>
     <h2>Results by layer</h2>${panelHTML("layers")}
+    ${p.layers.some((l) => !l.consolidating && (+l.N > 0 || +l.qc > 0)) ? `<h2>Settlement on sand from site tests</h2>${sandHTML()}` : ""}
+    ${j && !j.stop ? `<h2>What the settlement depends on</h2>${driversHTML()}` : ""}
     <h2>Checks</h2>${c2.length ? `<ul>${c2.map((x) => `<li>${esc(x.text)}</li>`).join("")}</ul>` : `<p>Nothing to flag in the inputs.</p>`}
     <p class="rnote">Verification: ${vok} of ${ver.length} checks against closed-form solutions and hand calculations agree. Methods: Boussinesq / Westergaard stresses (corner method) from the founding level, constrained-modulus immediate settlement, Cc–Cr or mv consolidation with Terzaghi's rate (and Hansbo's for wick drains), Cα creep after t95, Tomlinson's equivalent raft for pile groups.</p>`;
   window.print();

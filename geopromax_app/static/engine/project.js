@@ -2,7 +2,8 @@
 // from these, in the browser.
 
 import { parsePoints, equivalentRaft, grossPressure, appliedPressure, loadForce, outline, foundingDepth } from "./stress.js";
-import { initialStress } from "./settlement.js";
+import { initialStress, removedAt, waterSteps } from "./settlement.js";
+import { columnShare } from "./improve.js";
 
 const CLAY = (name, gamma, gammaSat, E, nu, Cc, Cr, e0, OCR, cv, Ca) => ({ name, gamma, gammaSat, E, nu, consolidating: true, Cc, Cr, e0, OCR, cv, Ca });
 const GRAN = (name, gamma, gammaSat, E, nu) => ({ name, gamma, gammaSat, E, nu, consolidating: false });
@@ -60,11 +61,13 @@ export const PRESET_GROUPS = [
 export const PRESET_KEYS = Object.keys(PRESETS);
 
 const DRAINS = { on: false, spacing: 1.5, pattern: "tri", dw: 0.066, ch: 3 };
-const LAYER_DEFAULTS = { phi: 0, c: 0, su: 0, Einc: 0, model: "cc", mv: 0.3, Cc: 0.3, Cr: 0.05, e0: 1.0, OCR: 1, POP: 0, cv: 2, Ca: 0.01, drainage: "double" };
+const COLUMNS = { on: false, spacing: 2, pattern: "tri", dia: 0.8, phi: 40, E: 100, drain: true, ch: 3 };
+const COLLAPSE = { on: false, strain: 5, at: 200, t: 1 };
+const LAYER_DEFAULTS = { stiffness: "linear", mj: 200, j: 0.5, N: null, qc: null, phi: 0, c: 0, su: 0, Einc: 0, model: "cc", mv: 0.3, Cc: 0.3, Cr: 0.05, e0: 1.0, OCR: 1, POP: 0, cv: 2, Ca: 0.01, drainage: "double" };
 
 export function layerFrom(key, thickness = 3) {
   const p = PRESETS[key] || PRESETS.sand;
-  return { ...LAYER_DEFAULTS, ...p, preset: key, thickness, drains: { ...DRAINS } };
+  return { ...LAYER_DEFAULTS, ...p, preset: key, thickness, drains: { ...DRAINS }, columns: { ...COLUMNS }, collapse: { ...COLLAPSE } };
 }
 
 export const LOAD_TYPES = [
@@ -81,7 +84,7 @@ export const LOAD_TYPES = [
 export const LOAD_NAMES = { ...Object.fromEntries(LOAD_TYPES.map(([k, n]) => [k, n])), field: "Raft from SAFE" };
 
 export function loadFrom(type, at = {}) {
-  const base = { on: true, t0: 0, x: 0, y: 0, angle: 0, Df: 0, net: false, rigid: false };
+  const base = { on: true, t0: 0, t1: null, x: 0, y: 0, angle: 0, Df: 0, net: false, rigid: false };
   const T = {
     pad:        { name: "Pad footing", B: 2.5, L: 2.5, P: 1500, Df: 1.5, rigid: true },
     strip:      { name: "Strip footing", B: 1.2, L: 20, w: 150, Df: 1, rigid: true },
@@ -173,6 +176,27 @@ export const TEMPLATES = {
     layers: [layerFrom("fill", 1), { ...layerFrom("marineClay", 10), drains: { ...DRAINS, on: true, spacing: 1.5 } }, layerFrom("denseSand", 5)],
     loads: [loadFrom("embankment", { name: "Stage 1", H: 2, crest: 20, slope: 4, L: 120 }), loadFrom("embankment", { name: "Stage 2", H: 2, crest: 12, slope: 4, L: 120, t0: 0.5 })],
   },
+  preload: {
+    // fill a third heavier than the building goes on first and comes off when most of the settlement is out
+    name: "Preload before a building", waterTable: 1, limits: limitsFor("frame-raft"), life: 50, t: 2,
+    layers: [layerFrom("fill", 1), { ...layerFrom("softClay", 6), drains: { ...DRAINS, on: true, spacing: 1.5 } }, layerFrom("denseSand", 10)],
+    loads: [loadFrom("rect", { name: "Preload fill", B: 26, L: 36, q: 80, t1: 1 }), loadFrom("building", { name: "Building", B: 18, L: 28, storeys: 3, perStorey: 12, extra: 12, Df: 0.5, rigid: true, t0: 1.25 })],
+  },
+  dewatering: {
+    name: "Dewatering beside a building", waterTable: 1.5, limits: limitsFor("frame-raft"), life: 50, t: 1, water: [{ t: 0.5, depth: 5 }, { t: 1.5, depth: 1.5 }],
+    layers: [layerFrom("fill", 2), layerFrom("firmClay", 6), layerFrom("denseSand", 10)],
+    loads: [loadFrom("building", { name: "Existing building", B: 14, L: 20, storeys: 3, extra: 12, Df: 1, net: true, rigid: true })],
+  },
+  columns: {
+    name: "Tank on stone columns", waterTable: 1, limits: limitsFor("tank"), life: 30,
+    layers: [layerFrom("fill", 1), { ...layerFrom("firmClay", 7), columns: { ...COLUMNS, on: true, spacing: 1.5 } }, layerFrom("denseSand", 12)],
+    loads: [loadFrom("circle", { name: "Tank", R: 14, q: 60 })],
+  },
+  sandtests: {
+    name: "Footings on sand with SPT and CPT", waterTable: 3, limits: limitsFor("frame-pads"),
+    layers: [{ ...layerFrom("siltySand", 3), N: 14, qc: 6 }, { ...layerFrom("sand", 6), N: 22, qc: 11 }, { ...layerFrom("denseSand", 8), N: 40, qc: 20 }],
+    loads: padGrid({ nx: 3, ny: 3, sx: 7, sy: 7, B: 2.5, P: 1200, Df: 1.2 }),
+  },
   blank: {
     name: "New settlement project", waterTable: 2, limits: limitsFor("frame-pads"),
     layers: [layerFrom("sand", 3), layerFrom("stiffClay", 5), layerFrom("denseSand", 6)],
@@ -184,6 +208,7 @@ export const DEFAULTS = {
   type: "settlement",
   method: "boussinesq",
   subLayers: null, // null: refine until the answer converges
+  water: [],       // later changes of the water level: { t, depth }
   t: 1,            // years: the time the plan and the cards show
   life: 50,        // years: design life, the right-hand end of the time axis
   grid: { n: null, margin: null }, // null: fine enough for the smallest foundation
@@ -197,7 +222,7 @@ export const DEFAULTS = {
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
 // The inputs that are words or lists. Everything else in a layer or a load is a number, a switch or blank.
-const WORDS = new Set(["name", "preset", "pattern", "model", "drainage", "type", "pts", "pileType", "install", "axis"]);
+const WORDS = new Set(["name", "preset", "pattern", "stiffness", "model", "drainage", "type", "pts", "pileType", "install", "axis"]);
 function tidy(o, list) {
   const out = {};
   for (const [k, v] of Object.entries(o)) {
@@ -222,7 +247,8 @@ export function complete(p = {}) {
   out.safe = { ...clone(DEFAULTS.safe), ...(out.safe || {}) };
   // a layer saved before strengths existed takes them from the typical soil it started from
   const strength = (l) => (l.phi === undefined && l.su === undefined && STRENGTH[l.preset] ? { phi: STRENGTH[l.preset][0], c: STRENGTH[l.preset][1], su: STRENGTH[l.preset][2] } : {});
-  out.layers = items(out.layers).map((l) => ({ ...LAYER_DEFAULTS, ...strength(l), ...tidy(l), drains: { ...DRAINS, ...tidy(l.drains || {}) } }));
+  out.layers = items(out.layers).map((l) => ({ ...LAYER_DEFAULTS, ...strength(l), ...tidy(l), drains: { ...DRAINS, ...tidy(l.drains || {}) }, columns: { ...COLUMNS, ...tidy(l.columns || {}) }, collapse: { ...COLLAPSE, ...tidy(l.collapse || {}) } }));
+  out.water = items(p.water).map((w) => tidy(w));
   out.loads = items(out.loads).map((l) => ({ ...loadFrom(l.type || "rect"), ...tidy(l, "cells") }));
   if (!out.name) out.name = tpl.name;
   return out;
@@ -293,11 +319,29 @@ export function checks(p) {
       if (l.drains && l.drains.on && (!(+l.drains.spacing > 0) || !(+l.drains.ch > 0) || !(+l.drains.dw > 0))) out.push({ level: "warning", text: `${n}: the wick drains need a spacing, a diameter and ch to do anything.` });
       if (l.drains && l.drains.on && +l.drains.dw >= +l.drains.spacing) out.push({ level: "warning", text: `${n}: the drains are as wide as their spacing.` });
     }
-    if (l.preset === "loess") out.push({ level: "warning", text: `${n}: loess can collapse when it is wetted under load. That is not part of this analysis.` });
+    if (l.preset === "loess" && !l.collapse?.on) out.push({ level: "warning", text: `${n}: loess can collapse when it is wetted under load. Switch on "Collapses when wetted" to count it.` });
+    if (l.stiffness === "janbu" && !(+l.mj > 0)) out.push({ level: "critical", text: `${n}: Janbu's modulus number m must be more than zero.` });
+    if (l.stiffness === "janbu" && l.j !== null && (+l.j < 0 || +l.j > 1)) out.push({ level: "warning", text: `${n}: Janbu's exponent j is usually between 0 (clay) and 1 (rock).` });
+    if (l.columns?.on) {
+      const a = columnShare(l.columns);
+      if (!(a > 0)) out.push({ level: "critical", text: `${n}: the stone columns need a spacing and a diameter.` });
+      else if (a > 0.45) out.push({ level: "critical", text: `${n}: the stone columns take up ${Math.round(a * 100)}% of the ground. Space them wider: 10 to 35% is usual.` });
+      else out.push({ level: "info", text: `${n}: the stone columns take up ${Math.round(a * 100)}% of the ground and are counted over the whole layer and the whole plan, so results away from the treated area are too low.` });
+      if (l.drains?.on && l.columns.drain) out.push({ level: "warning", text: `${n}: it has wick drains and draining stone columns at once. Usually only one of them is built.` });
+    }
+    if (l.collapse?.on && +l.collapse.t > +p.life) out.push({ level: "warning", text: `${n}: it is wetted after the design life, so its collapse is not counted.` });
     if (l.preset === "peat") out.push({ level: "warning", text: `${n}: peat creeps a great deal and its properties change as it compresses. Treat the result as a first estimate.` });
   });
   if (+p.waterTable < 0) out.push({ level: "warning", text: "The water table is above the ground: it is taken at the surface." });
   if (+p.waterTable > D) out.push({ level: "warning", text: "The water table is below the bottom of the soil profile." });
+  for (const w of p.water || []) if (!(+w.t > 0) || w.depth === null || w.depth === undefined) out.push({ level: "warning", text: "A change of the water level needs a time after the start and a depth. It is left out until it has both." });
+  for (const w of waterSteps(p)) if (w.t > +p.life) out.push({ level: "warning", text: `The water level change after ${w.t} years comes after the design life.` });
+  const takenOff = p.loads.some((l) => l.on !== false && Number.isFinite(removedAt(l))), rises = waterSteps(p).some((w, i, a) => w.depth < (i ? a[i - 1].depth : +p.waterTable));
+  if ((takenOff || rises) && p.layers.some((l) => l.consolidating && l.model === "mv")) out.push({ level: "warning", text: "A layer that uses mv springs back fully when stress comes off, so a preload does it no good in the results. Use Cc and Cr there." });
+  if (p.method === "2to1") {
+    const other = p.loads.filter((l) => l.on !== false && !["pad", "strip", "rect", "building", "circle", "pilegroup"].includes(l.type)).map((l) => l.name);
+    if (other.length) out.push({ level: "warning", text: `The 2 to 1 rule is for rectangles and circles. ${other.slice(0, 3).join(", ")} ${other.length > 1 ? "are" : "is"} worked out with Boussinesq instead.` });
+  }
   const ob = (z) => initialStress(p.layers, +p.waterTable || 0, z).total;
   p.loads.forEach((l, i) => {
     if (l.on === false) return;
@@ -312,6 +356,9 @@ export function checks(p) {
       if (e.zf >= D) out.push({ level: "critical", text: `${n}: the equivalent raft is at ${+e.zf.toFixed(1)} m, below the bottom of the soil profile (${+D.toFixed(1)} m). Add the soil below the piles.` });
     } else if (+l.Df >= D && D > 0 && l.type !== "embankment") out.push({ level: "critical", text: `${n}: it is founded below the bottom of the soil profile.` });
     if (+l.t0 > +p.life) out.push({ level: "critical", text: `${n}: it goes on after ${+l.t0} years, past the design life, so its settlement is not judged. Lengthen the design life under Analysis.` });
+    if (l.t1 !== null && l.t1 !== undefined && !Number.isFinite(removedAt(l))) out.push({ level: "critical", text: `${n}: it is taken off before it goes on.` });
+    const off = +l.t0 > 0 ? p.loads.find((o) => o !== l && o.on !== false && removedAt(o) === +l.t0) : null;
+    if (off) out.push({ level: "warning", text: `${n}: it goes on the moment ${off.name} comes off, so the ground's rebound is counted as heave of ${n}. Leave a few weeks between them.` });
     const gap = l.type === "pilegroup" ? pileSpacing(l) : null;
     if (gap !== null && +l.pileD > 0 && gap < 2.5 * +l.pileD) out.push({ level: "warning", text: `${n}: ${Math.round(+l.nPiles)} piles in ${+l.B} × ${+l.L} m stand about ${gap.toFixed(1)} m apart, under 2.5 pile diameters (${(2.5 * +l.pileD).toFixed(1)} m). Enlarge the group or use fewer piles.` });
     const q = grossPressure(l), qa = appliedPressure(l, ob);
@@ -337,10 +384,10 @@ export function resultChecks(p, res) {
   if (bad) out.push({ level: "critical", text: `The numbers for ${bad.name} do not work out. Check its inputs.` });
   if (res.converged === false) out.push({ level: "warning", text: `The settlement was still changing by ${(res.change * 100).toFixed(1)}% when the sub-layers were refined to ${res.subLayers} per layer. Split thick layers in two.` });
   const last = res.rows[res.rows.length - 1];
-  if (last && last.sv0 > 0 && Math.abs(last.dsig) > 0.2 * last.sv0) {
+  if (last && last.sv0 > 0 && Math.abs(last.dload ?? last.dsig) > 0.2 * last.sv0) {
     const l = p.layers[last.layer];
     const soft = l.consolidating || (+l.E > 0 && +l.E < 100000);
-    if (soft) out.push({ level: "warning", text: `At the bottom of the profile the loads still add ${(100 * last.dsig / last.sv0).toFixed(0)}% to the stress in the ground. Unless rock or a very stiff layer starts there, add the soil below: it settles too.` });
+    if (soft) out.push({ level: "warning", text: `At the bottom of the profile the loads still add ${(100 * (last.dload ?? last.dsig) / last.sv0).toFixed(0)}% to the stress in the ground. Unless rock or a very stiff layer starts there, add the soil below: it settles too.` });
   }
   if (res.rows.some((r) => r.svf <= 0)) out.push({ level: "warning", text: "Unloading takes the effective stress to zero somewhere: the soil there would lift, and the heave shown is only a rough guide." });
   return out;

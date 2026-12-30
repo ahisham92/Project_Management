@@ -49,7 +49,13 @@ export function timeChart(curve, opts = {}) {
   }
   if (top < 0) g += `<line x1="${L}" x2="${W - R}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--axis)"/>`;
   let marks = "";
-  for (const s of opts.stages || []) if (s.t > t1 && s.t < t2) marks += `<line x1="${X(s.t)}" x2="${X(s.t)}" y1="${T}" y2="${H - B}" stroke="var(--series-4)" stroke-dasharray="3 3"/><text x="${X(s.t) + 3}" y="${T + 10}" style="fill:var(--series-4)">stage</text>`;
+  let lastLabel = -Infinity;
+  for (const s of opts.stages || []) if (s.t > t1 && s.t < t2) {
+    // Two stages close together share one label rather than writing over each other.
+    const room = X(s.t) - lastLabel > 48;
+    if (room) lastLabel = X(s.t);
+    marks += `<line x1="${X(s.t)}" x2="${X(s.t)}" y1="${T}" y2="${H - B}" stroke="var(--series-4)" stroke-dasharray="3 3"/>${room ? `<text x="${X(s.t) + 3}" y="${T + 10}" style="fill:var(--series-4)">change</text>` : ""}`;
+  }
   if (opts.t && opts.t >= t1 && opts.t <= t2) {
     const now = opts.now;
     marks += `<line x1="${X(opts.t)}" x2="${X(opts.t)}" y1="${T}" y2="${H - B}" stroke="var(--series-2)"/>`;

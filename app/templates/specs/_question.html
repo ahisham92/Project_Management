@@ -18,7 +18,7 @@
     {#- A choice with a place of its own to fill ("As per drawing no. <Insert number>")
         is copied into the box to finish, not taken with the place left open. #}
     {%- set fill = '<' in c and '>' in c %}
-    <label class="spec-pill{{ ' spec-pill-fill' if fill }}"><input type="{{ kind }}" name="q_{{ name }}" value="{{ c }}"{% if c in picks %} checked{% endif %}{% if fill %} data-fill title="Picking it copies it into the box, to fill in"{% endif %}> {{ c | choice_label }}{% if fill %} <span class="spec-fill-chip">fill in</span>{% endif %}{% if c == q['suggested'] and not allow_same %} <span class="spec-suggested">suggested</span>{% endif %}</label>
+    <label class="spec-pill{{ ' spec-pill-fill' if fill }}"><input type="{{ kind }}" name="q_{{ name }}" value="{{ c }}"{% if c in picks %} checked{% endif %}{% if fill %} data-fill title="Picking it copies it into the box, to fill in"{% endif %}> {{ c | choice_label }}{% if fill %} <span class="spec-fill-chip">fill in</span>{% endif %}{% if c in q.get('added', {}) %} <span class="spec-added-chip" title="Not in the master: added by the THEMIS library{{ ' — ' ~ q['added'][c] if q['added'][c] }}. Check it suits this project.">added</span>{% endif %}{% if c == q['suggested'] and not allow_same %} <span class="spec-suggested">suggested</span>{% endif %}</label>
     
     {% endfor %}{# choices #}
     {% endif %}

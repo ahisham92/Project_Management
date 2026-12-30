@@ -62,7 +62,7 @@ OTHER = "Other details"
 FIELDS = ("key", "label", "grp", "help", "suggested", "per_element", "many", "optional", "position")
 # What explains a question: a file that lacks them never clears them.
 EXPLAINED = ("definition", "picture", "refs", "definition_kinds")
-SCOPED = ("choice_when",)
+SCOPED = ("choice_when", "more_choices")
 # Which questions a project answers per element rather than once for all.
 SPLIT = "__split__"
 FREE, NONE, SAME = "__free__", "__none__", "__same__"
@@ -91,7 +91,7 @@ def save_definitions(rows: Iterable[Mapping[str, Any]], mode: str = "update") ->
     columns = FIELDS + EXPLAINED + SCOPED
     keep = {f: f"COALESCE(NULLIF(excluded.{f}, {empty!r}), spec_questions.{f})"
             for f, empty in (("definition", ""), ("picture", ""), ("refs", "[]"),
-                             ("definition_kinds", "{}"), ("choice_when", "[]"))}
+                             ("definition_kinds", "{}"), ("choice_when", "[]"), ("more_choices", "[]"))}
     update = ", ".join(f"{f} = {keep.get(f, 'excluded.' + f)}" for f in columns[1:])
     with conn:
         for i, r in enumerate(rows):
@@ -106,7 +106,8 @@ def save_definitions(rows: Iterable[Mapping[str, Any]], mode: str = "update") ->
                       str(r.get("definition") or "").strip(), _slug(r.get("picture")),
                       json.dumps(clean_refs(r.get("refs")), ensure_ascii=False),
                       json.dumps(clean_kinds(r.get("definition_kinds")), ensure_ascii=False),
-                      json.dumps(clean_choice_when(r.get("choice_when")), ensure_ascii=False))
+                      json.dumps(clean_choice_when(r.get("choice_when")), ensure_ascii=False),
+                      json.dumps(clean_more(r.get("more_choices")), ensure_ascii=False))
             conn.execute(
                 f"INSERT INTO spec_questions ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))}) "
                 "ON CONFLICT(key) DO " + ("NOTHING" if mode == "add" else "UPDATE SET " + update),
@@ -119,8 +120,43 @@ def packed() -> list[dict]:
     return [{**{k: d[k] for k in FIELDS}, "definition": d.get("definition") or "",
              "picture": d.get("picture") or "", "refs": refs_of(d),
              "definition_kinds": clean_kinds(d.get("definition_kinds")),
-             "choice_when": clean_choice_when(d.get("choice_when"))}
+             "choice_when": clean_choice_when(d.get("choice_when")),
+             "more_choices": clean_more(d.get("more_choices"))}
             for d in definitions().values()]
+
+
+KINDS = ("03A", "15A", "16A")
+
+
+def clean_more(given: Any) -> list[dict]:
+    """Answers the library adds to a question beyond the master's brackets:
+    each {"choice": the words written into the text, "kinds": the kinds of
+    specification it is offered in (none: all), "when": a condition as a
+    paragraph's ('' always), "why": where it comes from}."""
+    if isinstance(given, str):
+        try:
+            given = json.loads(given or "[]")
+        except ValueError:
+            return []
+    out = []
+    for c in given if isinstance(given, list) else []:
+        if not isinstance(c, Mapping):
+            continue
+        choice = " ".join(str(c.get("choice") or "").split())
+        kinds = c.get("kinds") or []
+        kinds = [k for k in ([kinds] if isinstance(kinds, str) else kinds) if k in KINDS]
+        if choice:
+            out.append({"choice": choice, "kinds": kinds, "when": str(c.get("when") or "").strip(),
+                        "why": " ".join(str(c.get("why") or "").split())})
+    return out
+
+
+def more_for(q: Mapping[str, Any], extra: list[dict], chosen: Mapping[str, str]) -> dict[str, str]:
+    """The added answers this project is offered, each with where it comes from."""
+    kinds = set(q.get("kinds") or ())
+    return {c["choice"]: c["why"] for c in extra
+            if (not c["kinds"] or not kinds or kinds & set(c["kinds"]))
+            and (not c["when"] or specs.applies(c["when"], chosen))}
 
 
 def clean_choice_when(given: Any) -> list[dict]:
@@ -583,8 +619,11 @@ def asked(sections: Iterable[Mapping[str, Any]], chosen: Mapping[str, str],
                         "per_element": bool(d.get("per_element")), "many": bool(d.get("many")),
                         "optional": bool(d.get("optional")), "position": d.get("position") or 0,
                         "choices": [], "free": [], "elements": [], "places": [], "all_single": True,
-                        "switch": False,
+                        "switch": False, "kinds": [],
                     }
+                kind = (spec_set or {}).get("family") or s.get("family") or ""
+                if kind and kind not in q["kinds"]:
+                    q["kinds"].append(kind)
                 pieces = specs_blanks.pieces(m.group(3))
                 if len(pieces) != 1 or pieces[0]["free"]:
                     q["all_single"] = False
@@ -645,6 +684,17 @@ def asked(sections: Iterable[Mapping[str, Any]], chosen: Mapping[str, str],
             q["choices"] = [specs.KEEP]
             if q["suggested"] is not None:
                 q["suggested"] = specs.KEEP if q["suggested"] not in ("", specs.KEEP, "No", "no") else ""
+        # Answers the library adds beyond the master's: offered after its own,
+        # each saying where it comes from.
+        q["added"] = {}
+        if not q["yes_no"]:
+            more = more_for(q, clean_more(defs.get(q["key"], {}).get("more_choices")), chosen)
+            said = {same_words(c) for c in q["choices"]}
+            for c, why in more.items():
+                if same_words(c) not in said:
+                    q["choices"].append(c)
+                    q["added"][c] = why
+                    said.add(same_words(c))
         # A row for each element the project has; a kind of concrete the master
         # sets apart (self-compacting, mass) that is not an element always has one.
         q["rows"] = ([e for e in q["elements"] if not have or e in have or e not in known]

@@ -621,6 +621,9 @@ def _ensure_specs(conn: sqlite3.Connection) -> None:
     # Choices only some projects are offered ([{"choice": words, "when": condition}]):
     # "of high towers" for buildings, "splash zone" for marine structures.
     _ensure_column(conn, "spec_questions", "choice_when", "TEXT NOT NULL DEFAULT '[]'")
+    # Answers the library adds beyond the master's brackets ([{"choice", "kinds",
+    # "when", "why"}]): a common value the master's text does not offer.
+    _ensure_column(conn, "spec_questions", "more_choices", "TEXT NOT NULL DEFAULT '[]'")
     # Screenshots of the codes' own clauses (and pictures) an administrator adds
     # to a question; code '' is a picture of the question itself.
     conn.execute(

@@ -282,7 +282,7 @@ def test_the_video_holds_the_camera_in_a_load_case_and_shows_the_movement(signed
 
 def test_the_video_has_a_storyboard_and_its_options(signed_in):
     page = text(signed_in.get("/tritomoor/"))
-    for part in ('id="vidShow"', 'id="vidBoard"', "async function storyboard()", "async function saveStills()", "kind: 'line'", "kind: 'rose'",
+    for part in ('id="vidShow"', 'id="vidBoard"', "async function storyboard()", "async function saveStills(ppt)", "kind: 'line'", "kind: 'rose'",
                  "Load cases seen from", "Light and weather", "3840x2160", "function fitIn(cam, pts, box)"):
         assert part in page, part
     # the sea and the rain follow the video's own clock, not how fast the frames are made
@@ -292,4 +292,19 @@ def test_the_video_has_a_storyboard_and_its_options(signed_in):
 def test_the_3d_view_options(signed_in):
     page = text(signed_in.get("/tritomoor/"))
     for part in ('id="more3d"', 'id="opt3d"', 'id="btnPic"', "const LOOKS", "function fairHull(h)", "function savePicture()", "async function saveMotion()"):
+        assert part in page, part
+
+
+def test_the_what_if_study_and_the_comparison(signed_in):
+    page = text(signed_in.get("/tritomoor/"))
+    for part in ('id="tab-study"', 'id="tab-cmp"', "async function runStudy(onStep)", "function studyLimits(S)", "function cmpDiff(p, raw, C)", "function cmpReport(raw, peaks, lines, e)"):
+        assert part in page, part
+    # neither is an input of the analysis: a recorded run must not read as out of date because of them
+    keys = page.split("function inputPrint(src)")[1].split("];")[0]
+    assert "compare" not in keys and "study" not in keys
+
+
+def test_the_excel_dxf_and_powerpoint_exports(signed_in):
+    page = text(signed_in.get("/tritomoor/"))
+    for part in ('id="btnXlsx"', 'id="btnDxf"', 'id="vidPptx"', "function xlsxOf(sheets)", "function exportDXF()", "function pptxOf(slides)", "'$ACADVER', 1, 'AC1009'"):
         assert part in page, part

@@ -338,6 +338,23 @@
     }).catch(function (err) { film = null; $('[data-film-msg]').textContent = 'The film could not open: ' + err.message; });
   }
 
+  // ---- free films on the person's PC: a one-time connect code for Sketch ProMax in Revit -------------
+  $$('[data-pc-connect]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var box = $('[data-pc-setup]');
+      box.classList.remove('hidden');
+      fetch(box.dataset.connectUrl, { method: 'POST', headers: { 'X-Requested-With': 'fetch' } })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          var line = $('[data-connect-line]');
+          line.textContent = ' Copied. In Revit: Sketch ProMax tab › SiteTwin films (valid for 30 minutes). ' + d.connect;
+          line.classList.remove('hidden');
+          if (navigator.clipboard) navigator.clipboard.writeText(d.connect).catch(function () {});
+          if (window.CDT && CDT.toast) CDT.toast('Connect code copied. Now click SiteTwin films in Revit.');
+        }).catch(function () {});
+    });
+  });
+
   // ---- 4. the film -------------------------------------------------------------
   var render = $('[data-render]');
   if (render) {
@@ -345,10 +362,15 @@
     var update = function () {
       lengthWord.textContent = filmLength(+length.value);
       var q = (render.querySelector('input[name=quality]:checked') || {}).value || 'draft';
-      ask(ESTIMATE_URL + '?quality=' + q + '&seconds=' + length.value).then(function (e) {
-        $('[data-est-min]').textContent = duration(e.minutes * 60);
+      var eng = (render.querySelector('input[name=engine]:checked') || {}).value || 'free';
+      ask(ESTIMATE_URL + '?quality=' + q + '&seconds=' + length.value + '&engine=' + eng).then(function (e) {
+        $('[data-est-min]').textContent = duration(e.minutes * 60) + (e.free && !e.measured ? ' (a guess until your PC has made one)' : '');
         $('[data-est-gpus]').textContent = e.gpus;
-        $('[data-est-cost]').textContent = '$' + e.cost.toFixed(2);
+        $('[data-est-gpus-label]').textContent = e.free ? 'Machine' : 'GPUs';
+        if (e.free) $('[data-est-gpus]').textContent = 'Your PC';
+        $('[data-est-cost]').textContent = e.free ? 'Free' : '$' + e.cost.toFixed(2);
+        $('[data-too-long]').classList.toggle('hidden', !e.too_long);
+        $('[data-render-button]').disabled = !!e.too_long || !!(state.job && (state.job.status === 'queued' || state.job.status === 'running'));
         $('[data-est-frames]').textContent = e.frames.toLocaleString() + ' frames';
       }).catch(function () {});
     };
@@ -395,7 +417,15 @@
     $('[data-pct]').textContent = pct + '%';
     $('[data-pct-bar]').style.width = pct + '%';
     var title, sub = '';
-    if (j.status === 'queued') {
+    var free = j.engine === 'free';
+    if (j.status === 'queued' && free) {
+      title = m.free_awake ? 'Your PC is about to start' : 'Waiting for your PC';
+      sub = 'Asked ' + duration(j.waiting) + ' ago. ' + j.quality.charAt(0).toUpperCase() + j.quality.slice(1) + ', ' + filmLength(j.seconds) + '.';
+      if (!m.free_awake) {
+        sub += m.free_seen_ago == null ? ' No PC is connected yet: copy the connect code below, then click SiteTwin films in Revit.'
+          : ' Your PC was last on ' + duration(m.free_seen_ago) + ' ago. Open Revit there and it starts the film by itself.';
+      } else sub += ' It looks every 20 seconds.';
+    } else if (j.status === 'queued') {
       title = 'Waiting for a cloud GPU';
       sub = 'Asked ' + duration(j.waiting) + ' ago. ' + j.quality.charAt(0).toUpperCase() + j.quality.slice(1) + ', ' + filmLength(j.seconds) + '.';
       if (j.waiting > 240 && !(m.seen_ago != null && m.seen_ago < 240)) {
@@ -411,11 +441,13 @@
     $('[data-live-sub]').textContent = sub;
     var bits = [];
     if (j.frames_total) bits.push((j.frames_done || 0).toLocaleString() + ' of ' + j.frames_total.toLocaleString() + ' frames');
-    if (j.gpus) bits.push(j.gpus + ' GPU' + (j.gpus > 1 ? 's' : ''));
+    if (j.gpus && !free) bits.push(j.gpus + ' GPU' + (j.gpus > 1 ? 's' : ''));
+    if (free) bits.push('on your PC');
     if (j.elapsed) bits.push(duration(j.elapsed) + ' in');
     if (j.left) bits.push('about ' + duration(j.left) + ' left');
     else if (j.status === 'queued' && j.estimate) bits.push('about ' + duration(j.estimate.minutes * 60) + ' once started');
-    if (j.cost != null) bits.push('$' + j.cost.toFixed(2) + ' so far');
+    if (free) bits.push('free');
+    else if (j.cost != null) bits.push('$' + j.cost.toFixed(2) + ' so far');
     else if (j.estimate) bits.push('about $' + j.estimate.cost.toFixed(2) + ' in all');
     $('[data-numbers]').textContent = bits.join(' · ');
     var frame = $('[data-frame]');

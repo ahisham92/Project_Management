@@ -36,6 +36,9 @@
       {{ date_field('data_date', data_date, 'Data date', 'w-md') }}
       <button type="submit" class="btn btn-ghost">Apply</button>
     </form>
+    <a class="btn btn-ghost no-print"
+       href="{{ url_for('projects.export_register', project_id=project['id'], kind=kind_id or none, task=task_id or none, state=state if state != 'all' else none, sort=sort, dir=direction, data_date=date_input(data_date)) }}"
+       title="The documents listed below, with this filter and order, as an Excel workbook">Excel</a>
     {{ print_button() }}
   </div>
 </div>

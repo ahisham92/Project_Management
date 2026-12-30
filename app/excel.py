@@ -588,3 +588,53 @@ def read_schedule_workbook(data: bytes) -> list[dict[str, Any]]:
             "submission_date": _cell(row[4] if len(row) > 4 else ""),
         })
     return rows
+
+
+def build_table_workbook(title: str, headers: Sequence[str], rows: Sequence[Sequence[Any]],
+                         widths: Sequence[int] = (), formats: Mapping[int, str] | None = None,
+                         heading: Sequence[str] = ()) -> bytes:
+    """One plain table as an .xlsx file: a read-out, not something to import back.
+
+    ``heading`` lines go above the table (the project and the date the figures
+    are as at); ``formats`` maps a column's index to an Excel number format, so
+    a percentage stays a number a filter or a sum can use rather than text.
+    """
+    openpyxl = _openpyxl()
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = (title or "Sheet")[:31]
+
+    for line in heading:
+        ws.append([line])
+        ws.cell(row=ws.max_row, column=1).font = Font(
+            bold=ws.max_row == 1, size=13 if ws.max_row == 1 else 10,
+            color="1F1E1C" if ws.max_row == 1 else "52514E")
+    if heading:
+        ws.append([])
+
+    ws.append(list(headers))
+    head_row = ws.max_row
+    for cell in ws[head_row]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="0B5F6B")
+        cell.alignment = Alignment(vertical="center", wrap_text=True)
+
+    formats = dict(formats or {})
+    for row in rows:
+        ws.append(["" if value is None else value for value in row])
+        for index, fmt in formats.items():
+            ws.cell(row=ws.max_row, column=index + 1).number_format = fmt
+
+    for index, width in enumerate(widths):
+        ws.column_dimensions[get_column_letter(index + 1)].width = width
+    ws.freeze_panes = ws.cell(row=head_row + 1, column=1)
+    if rows:
+        ws.auto_filter.ref = (f"A{head_row}:{get_column_letter(len(headers))}"
+                              f"{head_row + len(rows)}")
+
+    stream = io.BytesIO()
+    wb.save(stream)
+    return stream.getvalue()

@@ -284,16 +284,36 @@ def portfolio_card(project: Mapping[str, Any], data_date: str | None = None) -> 
     }
 
 
-def portfolio(user: Mapping[str, Any], data_date: str | None = None) -> dict[str, Any]:
-    """Every project the user can see, plus a weighted roll-up."""
+PROJECT_STATUSES = (("active", "Active"), ("on_hold", "On hold"),
+                    ("complete", "Complete"), ("archived", "Archived"))
+
+
+def portfolio(user: Mapping[str, Any], data_date: str | None = None,
+              status: str = "", search: str = "") -> dict[str, Any]:
+    """Every project the user can see, plus a weighted roll-up.
+
+    ``status`` and ``search`` narrow the list, and the roll-up follows what is
+    listed, so "Active" reads as the live work without the archive in it.
+    ``by_status`` always counts every visible project, for the filter chips.
+    """
     from .auth import visible_project_ids
 
     ids = visible_project_ids(user)
     if not ids:
-        return {"projects": [], "totals": _empty_totals()}
+        return {"projects": [], "totals": _empty_totals(), "by_status": {}}
 
     placeholders = ",".join("?" for _ in ids)
     rows = query(f"SELECT * FROM projects WHERE id IN ({placeholders}) ORDER BY status, name", ids)
+    by_status: dict[str, int] = {}
+    for row in rows:
+        by_status[row["status"]] = by_status.get(row["status"], 0) + 1
+    needle = (search or "").strip().lower()
+    rows = [row for row in rows
+            if (not status or row["status"] == status)
+            and (not needle or needle in " ".join(
+                str(row[k] or "") for k in ("code", "name", "client")).lower())]
+    if not rows:
+        return {"projects": [], "totals": _empty_totals(), "by_status": by_status}
     cards = [portfolio_card(row, data_date) for row in rows]
 
     # Progress is weighted by each project's hour budget, so a large project
@@ -319,6 +339,7 @@ def portfolio(user: Mapping[str, Any], data_date: str | None = None) -> dict[str
             "spent_hours": spent,
             "hours_used_pct": spent / budget if budget > 0 else 0.0,
         },
+        "by_status": by_status,
     }
 
 

@@ -4,6 +4,8 @@ import { complete, sectionDefaults, fingerDefaults, SHAPES, DEFAULT_PATH, runsOf
 import { KIND_NAMES } from "../engine/model.js";
 import { REGIONS, REF, STEEL, TIMBER, CORROSION, PHI_GB, SPECTRUM, CHAIN, ALUMINIUM, DESIGN_LIFE, SLS, BOLT, GANGWAY_SLS, ANCHOR, FAIRWAY, RESTRAINT, HANDRAIL, PIN, GANGWAY_ROLLER, SHACKLE, ALLOYS, H_SECTIONS, FRP, CFST, SCREW, DRAG, ELASTIC, ARMS, USES } from "../engine/codes.js";
 import { exportIFC } from "../engine/ifc.js";
+import { buildSheets, schedulesCSV } from "../engine/drawings.js";
+import { toSVG, toPDF, toDXF } from "../engine/sheetout.js";
 import { heelSVG, pileSVG, chainSVG, lineSVG, esc } from "./section.js";
 
 const T = window.__PONTOON || { api: "api", base: "./", static: "static/", openId: null };
@@ -534,14 +536,14 @@ function renderSummary() {
   ].join("");
 }
 
-const TABS = [["checks", "Checks"], ["options", "Compare options"], ["loads", "Loads"], ["piles", "Piles & moorings"], ["details", "Details"], ["motion", "Motion"], ["layout", "Layout & quantities"], ["verify", "Verification"], ["basis", "Design basis"]];
+const TABS = [["checks", "Checks"], ["options", "Compare options"], ["loads", "Loads"], ["piles", "Piles & moorings"], ["details", "Details"], ["motion", "Motion"], ["layout", "Layout & quantities"], ["drawings", "Drawings"], ["verify", "Verification"], ["basis", "Design basis"]];
 function renderTabs() {
   $("#dtabs").innerHTML = TABS.map(([k, n]) => `<button role="tab" data-tab="${k}" aria-selected="${k === state.tab}">${n}</button>`).join("");
 }
 function renderPanel() {
   const P = $("#dpanel"), t = state.tab;
   if (!state.result && t !== "verify") { P.innerHTML = ""; return; }
-  P.innerHTML = { options: optionsPanel, checks: checksPanel, loads: loadsPanel, piles: pilesPanel, details: detailsPanel, motion: motionPanel, layout: layoutPanel, verify: verifyPanel, basis: basisPanel }[t]();
+  P.innerHTML = { options: optionsPanel, checks: checksPanel, loads: loadsPanel, piles: pilesPanel, details: detailsPanel, motion: motionPanel, layout: layoutPanel, drawings: drawingsPanel, verify: verifyPanel, basis: basisPanel }[t]();
 }
 function renderAll() { renderView(); renderSummary(); renderTabs(); renderPanel(); }
 
@@ -815,6 +817,54 @@ function basisPanel() {
     <p class="note">Calculated in ${fx(state.ms, 0)} ms. Pontoon ${esc(T.version || "")}.</p>`;
 }
 
+// ------------------------------------------------------------------ drawings
+
+const DRAW_STATUS = [["Preliminary", "Preliminary"], ["For review", "For review"], ["For tender", "For tender"], ["For construction", "For construction"]];
+let sheetCache = { key: null, sheets: null };
+function drawMeta() {
+  const d = state.project.drawing || {};
+  return { status: d.status || "Preliminary", rev: d.rev || "A", drawn: d.drawn ?? (T.me?.name || ""), checked: d.checked || "", prefix: d.prefix || "PT", version: T.version || "" };
+}
+function sheetsNow() {
+  const meta = drawMeta(), key = JSON.stringify([state.ms, state.result?.project?.name, meta, state.result?.worst?.ratio]);
+  if (sheetCache.key !== key || sheetCache.r !== state.result) sheetCache = { key, r: state.result, sheets: buildSheets(state.result, meta) };
+  return sheetCache.sheets;
+}
+function drawingsPanel() {
+  let sheets;
+  try { sheets = sheetsNow(); } catch (e) { return `<div class="note-box">The drawings could not be built for this design: ${esc(e.message)}</div>`; }
+  const m = drawMeta(), cur = Math.min(state.sheet || 0, sheets.length - 1), sh = sheets[cur];
+  const field = (id, label, v, ph = "") => `<label class="dw-field"><span>${label}</span><input id="${id}" value="${esc(v)}" placeholder="${esc(ph)}" maxlength="40"></label>`;
+  return `<div class="dw-bar">
+      <label class="dw-field"><span>Status</span><select id="dw-status">${DRAW_STATUS.map(([k, n]) => `<option value="${k}"${k === m.status ? " selected" : ""}>${n}</option>`).join("")}</select></label>
+      ${field("dw-rev", "Revision", m.rev)}${field("dw-prefix", "Drawing prefix", m.prefix)}${field("dw-drawn", "Drawn", m.drawn)}${field("dw-checked", "Checked", m.checked, "name")}
+      <div class="dw-dl">
+        <button type="button" class="btn btn-primary btn-sm" data-dl="pdf">PDF, all sheets</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-dl="dxf">DXF, all sheets</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-dl="dxf1">DXF, this sheet</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-dl="csv">Schedules (CSV)</button>
+      </div>
+    </div>
+    <div class="dw-sheets" role="tablist">${sheets.map((x, i) => `<button type="button" role="tab" data-sheet="${i}" aria-selected="${i === cur}"><b>${esc(m.prefix)}-${esc(x.no)}</b><small>${esc(x.title)}</small></button>`).join("")}</div>
+    <div class="dw-preview">${toSVG(sh)}</div>
+    <p class="note">A1 sheets at true scale, generic title block. Every number on them comes from this calculation, so the drawings change with the design. The DXF has one layer per element (S-PONT, S-PILE, S-REBAR, S-DIMS…) in millimetres at paper scale, all sheets side by side; in Revit use Insert → Import CAD into a drafting view, or open it in AutoCAD.</p>`;
+}
+function drawingDownload(kind) {
+  const sheets = sheetsNow(), m = drawMeta(), name = (state.project.name || "pontoon").replace(/[^\w-]+/g, "_");
+  if (kind === "pdf") download(`${name}_drawings.pdf`, toPDF(sheets, { title: `${state.project.name || "Pontoon"} drawings`, author: m.drawn }), "application/pdf");
+  else if (kind === "dxf") download(`${name}_drawings.dxf`, toDXF(sheets), "application/dxf");
+  else if (kind === "dxf1") { const sh = sheets[Math.min(state.sheet || 0, sheets.length - 1)]; download(`${name}_${m.prefix}-${sh.no}.dxf`, toDXF([sh]), "application/dxf"); }
+  else if (kind === "csv") download(`${name}_schedules.csv`, schedulesCSV(state.result), "text/csv");
+  toast(kind === "pdf" ? "Drawings saved as PDF." : kind === "csv" ? "Schedules saved." : "DXF saved. In AutoCAD open it; in Revit use Insert → Import CAD.");
+}
+$("#dpanel").addEventListener("change", (ev) => {
+  const t = ev.target;
+  if (!t.id || !t.id.startsWith("dw-")) return;
+  const k = t.id.slice(3), d = (state.project.drawing ||= {});
+  d[k] = t.value.trim();
+  scheduleSave(); renderPanel();
+});
+
 // tabs and view buttons
 $("#dtabs").addEventListener("click", (ev) => { const b = ev.target.closest("[data-tab]"); if (!b) return; state.tab = b.dataset.tab; renderTabs(); renderPanel(); });
 $("#dpanel").addEventListener("click", (ev) => {
@@ -823,6 +873,10 @@ $("#dpanel").addEventListener("click", (ev) => {
   const m = ev.target.closest("[data-mode]");
   if (m) { state.mode = m.dataset.mode === "roll" ? "roll" : +m.dataset.mode; state.view = "modes"; renderView(); renderPanel(); $("#view").scrollIntoView({ behavior: "smooth", block: "nearest" }); return; }
   if (ev.target.closest("[data-compare]")) { runCompare(); return; }
+  const sb = ev.target.closest("[data-sheet]");
+  if (sb) { state.sheet = +sb.dataset.sheet; renderPanel(); return; }
+  const dl = ev.target.closest("[data-dl]");
+  if (dl) { if (state.result) drawingDownload(dl.dataset.dl); return; }
   const u = ev.target.closest("[data-use]");
   if (u) { useOption(u.dataset.use); return; }
   if (ev.target.closest("[data-verify]")) { state.verify = { rows: [], done: false }; run("verify"); setBusy(true, "Running checks…"); renderPanel(); }
@@ -921,6 +975,11 @@ $("#btnIFC").addEventListener("click", () => {
   const name = (state.project.name || "pontoon").replace(/[^\w-]+/g, "_");
   download(`${name}.ifc`, exportIFC(state.result, { author: T.me?.name || "" }), "application/x-step");
   toast("IFC saved. In Revit: Insert → Link IFC (or File → Open → IFC).");
+});
+
+$("#btnDrawings").addEventListener("click", () => {
+  state.tab = "drawings"; renderTabs(); renderPanel();
+  $("#dtabs").scrollIntoView({ behavior: "smooth", block: "start" });
 });
 
 function reportInputs() {

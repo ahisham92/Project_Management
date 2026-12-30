@@ -13,6 +13,7 @@
 // be tracked in MarineTwin as built. Units: metres; elevations to Chart Datum.
 
 import { layoutGeometry } from "./geometry.js";
+import { pileParams, meshFor, barPositions } from "./drawings.js";
 
 const CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
 /** A 22-character IFC GlobalId, deterministic from a text so re-exports keep element identity. */
@@ -128,7 +129,7 @@ export function exportIFC(r, { author = "", now = new Date() } = {}) {
   };
   const solidRect = (name, h, b) => rectProfile(name, b / 1000, h / 1000);
   const worldPl = () => add(`IFCLOCALPLACEMENT(${stPl},${add(`IFCAXIS2PLACEMENT3D(${origin},$,$)`)})`);
-  const fb = r.floats, ps = r.piles.ps || {};
+  const fb = r.floats, ps = r.piles.ps || {}, pp = pileParams(r); // the designed pile size, as drawn on PT-300
   const conn = r.connections;
   const govRatio = (group) => Math.max(0, ...r.checks.filter((c) => c.group === group && c.ratio !== null && Number.isFinite(c.ratio)).map((c) => c.ratio));
   const pontoonMat = { concrete: "Concrete, reinforced, EPS core", attenuator: "Concrete, reinforced, EPS core", framed: `${p.section.frame || "aluminium"} frame on HDPE floats`, modular: "HDPE modular cubes", steel: (p.section.form || "box") === "tubes" ? "Steel tubes AS/NZS 1163 C350L0, frame and deck" : "Steel plate AS/NZS 3678 grade 250, welded box" }[p.type];
@@ -150,7 +151,7 @@ export function exportIFC(r, { author = "", now = new Date() } = {}) {
       if ((p.type === "concrete" || p.type === "attenuator" || it.landingKind === "concrete") && (it.kind === "walkway" || p.type !== "framed")) {
         const cov = (+p.section.meshCover || 30) / 1000;
         const plm = placement((it.x0 + it.x1) / 2, (it.y0 + it.y1) / 2, it.z1 - cov - 0.008);
-        const mesh = add(`IFCREINFORCINGMESH(${s(guid(`mesh:${it.name}:${pname}`))},${own},${s(`Mesh ${it.name}`)},'Deck mesh, top',$,${plm},${extrude(rectProfile("mesh", L - 2 * cov, W - 2 * cov), 0.016)},${s(`SL${Math.round((+p.section.mesh || 252) / 10) * 10 >= 250 ? "82" : "72"}`)},$,$,$,$,$,$,$,$,$,.NOTDEFINED.)`);
+        const mesh = add(`IFCREINFORCINGMESH(${s(guid(`mesh:${it.name}:${pname}`))},${own},${s(`Mesh ${it.name}`)},'Deck mesh, top',$,${plm},${extrude(rectProfile("mesh", L - 2 * cov, W - 2 * cov), 0.016)},${s(meshFor(+p.section.mesh || 252).name)},$,$,$,$,$,$,$,$,$,.NOTDEFINED.)`);
         contained.push(mesh); (byMat["Reinforcing mesh, galvanised"] ||= []).push(mesh);
         props({ ref: mesh, key: `mesh:${it.name}` }, "PT_Design", [["PT_MeshArea_mm2_per_m", +p.section.mesh || 252], ["PT_Cover_mm", +p.section.meshCover || 30], ["PT_Standard", "AS/NZS 4671; AS 3600"]]);
       }
@@ -199,11 +200,11 @@ export function exportIFC(r, { author = "", now = new Date() } = {}) {
         const c3 = add(`IFCAXIS2PLACEMENT2D(${add("IFCCARTESIANPOINT((0.,0.))")},${rot})`);
         prof = add(`IFCISHAPEPROFILEDEF(.AREA.,${s(ps.desc)},${c3},${n(g.bf / 1000)},${n(g.d / 1000)},${n(g.tw / 1000)},${n(g.tf / 1000)},${n((g.r1 || 0) / 1000)},$,$)`);
         matName = "Steel AS/NZS 3679.1 grade 300";
-      } else if (ps.kind === "cfst") { prof = add(`IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,${s(ps.desc)},${c},${n(ps.D / 2)},${n(+(p.piles.cfst?.t || 12.7) / 1000)})`); matName = `Steel tube ${p.piles.cfst?.grade || "G350"}, concrete-filled f'c ${p.piles.cfst?.fc || 40} MPa`; }
-      else if (ps.kind === "frp") { prof = ps.fill ? add(`IFCCIRCLEPROFILEDEF(.AREA.,${s(ps.desc)},${c},${n(ps.D / 2)})`) : add(`IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,${s(ps.desc)},${c},${n(ps.D / 2)},${n(+(p.piles.frp?.t || 12.7) / 1000)})`); matName = `Glass fibre reinforced polymer${ps.fill ? ", concrete-filled" : ""}`; }
-      else if (ps.kind === "steel") { prof = add(`IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,${s(ps.desc)},${c},${n(ps.D / 2)},${n(+p.piles.t / 1000)})`); matName = "Steel, " + (p.piles.grade || ""); }
-      else if (ps.kind === "concrete" && p.piles.concrete.shape !== "round") { prof = add(`IFCRECTANGLEPROFILEDEF(.AREA.,${s(ps.desc)},${c},${n(ps.D)},${n(ps.D)})`); matName = `Concrete f'c ${p.piles.concrete.fc} MPa`; }
-      else { prof = add(`IFCCIRCLEPROFILEDEF(.AREA.,${s(ps.desc)},${c},${n(ps.D / 2)})`); matName = ps.kind === "timber" ? `Timber ${p.piles.timber.grade}` : `Concrete f'c ${p.piles.concrete.fc} MPa`; }
+      } else if (ps.kind === "cfst") { prof = add(`IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,${s(ps.desc)},${c},${n(ps.D / 2)},${n(+(pp.t || 12.7) / 1000)})`); matName = `Steel tube ${pp.grade || "G350"}, concrete-filled f'c ${pp.fc || 40} MPa`; }
+      else if (ps.kind === "frp") { prof = ps.fill ? add(`IFCCIRCLEPROFILEDEF(.AREA.,${s(ps.desc)},${c},${n(ps.D / 2)})`) : add(`IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,${s(ps.desc)},${c},${n(ps.D / 2)},${n(+(pp.t || 12.7) / 1000)})`); matName = `Glass fibre reinforced polymer${ps.fill ? ", concrete-filled" : ""}`; }
+      else if (ps.kind === "steel") { prof = add(`IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,${s(ps.desc)},${c},${n(ps.D / 2)},${n(+pp.t / 1000)})`); matName = "Steel, " + (pp.grade || ""); }
+      else if (ps.kind === "concrete" && pp.shape !== "round") { prof = add(`IFCRECTANGLEPROFILEDEF(.AREA.,${s(ps.desc)},${c},${n(ps.D)},${n(ps.D)})`); matName = `Concrete f'c ${pp.fc} MPa`; }
+      else { prof = add(`IFCCIRCLEPROFILEDEF(.AREA.,${s(ps.desc)},${c},${n(ps.D / 2)})`); matName = ps.kind === "timber" ? `Timber ${pp.grade}` : `Concrete f'c ${pp.fc} MPa`; }
       const e = element("IFCPILE", `pile:${it.name}:${pname}`, it.name, "Pontoon guide pile", pl, extrude(prof, len), ",.DRIVEN.,.NOTDEFINED.", matName);
       props(e, "Pset_PileCommon", [["Reference", it.name]]);
       props(e, "PT_Design", [
@@ -213,17 +214,13 @@ export function exportIFC(r, { author = "", now = new Date() } = {}) {
         ["PT_CorrosionLoss_mm", ps.loss], ["PT_DesignRatio", govRatio("Piles")], ["PT_Standard", "AS 2159; AS 4100 / AS 3600 / AS 1720.1; AS 3962"],
       ]);
       if (ps.kind === "concrete") {
-        const c = p.piles.concrete, nb = +c.bars, db = +c.db / 1000, cov = (+c.cover + 12) / 1000 + db / 2;
-        const round = c.shape === "round", b = +c.b / 1000;
-        for (let k = 0; k < nb; k++) {
-          let bx, by;
-          if (round) { const a = (2 * Math.PI * k) / nb, R = b / 2 - cov; bx = R * Math.cos(a); by = R * Math.sin(a); }
-          else { const per = Math.max(1, Math.round(nb / 4)), side = Math.floor(k / per) % 4, t = per > 1 ? (k % per) / per : 0, h = b / 2 - cov; const pos = -h + t * 2 * h; [bx, by] = [[pos, -h], [h, pos], [-pos, h], [-h, -pos]][side]; }
+        const c = pp, db = +c.db / 1000;
+        barPositions(c).forEach(([bx, by], k) => {
           const bar = add(`IFCREINFORCINGBAR(${s(guid(`bar:${it.name}:${k}:${pname}`))},${own},${s(`${it.name} N${c.db} bar ${k + 1}`)},'Longitudinal',$,${worldPl()},${sweptDisk([[it.x + bx, it.y + by, it.toe + 0.05], [it.x + bx, it.y + by, it.top - 0.05]], db / 2)},$,'D500N',${n(db)},${n(Math.PI * db * db / 4)},${n(len - 0.1)},.MAIN.,.TEXTURED.)`);
           contained.push(bar); (byMat["Reinforcing steel D500N"] ||= []).push(bar);
-        }
+        });
       }
-      props(e, "MT_Common", [["MT_Kind", "pile"], ["MT_Material", ps.kind], ["MT_Zone", "splash"], ["MT_WallThickness", ps.kind === "steel" ? +p.piles.t : ps.kind === "cfst" ? +(p.piles.cfst?.t || 12.7) : undefined], ["MT_DesignUR", govRatio("Piles")]]);
+      props(e, "MT_Common", [["MT_Kind", "pile"], ["MT_Material", ps.kind], ["MT_Zone", "splash"], ["MT_WallThickness", ps.kind === "steel" ? +pp.t : ps.kind === "cfst" ? +(pp.t || 12.7) : undefined], ["MT_DesignUR", govRatio("Piles")]]);
     } else if (it.kind === "guide") {
       const L = it.x1 - it.x0, W = it.y1 - it.y0;
       const pl = placement((it.x0 + it.x1) / 2, (it.y0 + it.y1) / 2, it.z0);

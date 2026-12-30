@@ -24,7 +24,7 @@ from flask import (
 )
 
 from .. import (
-    marine, marine_alerts, marine_baseline, marine_facility, marine_feed, marine_ifc, marine_images, marine_inputs, marine_life, marine_ops, marine_photos, marine_piles, marine_plan, marine_surveys, marine_risk, marine_sim,
+    marine, marine_access, marine_alerts, marine_baseline, marine_facility, marine_feed, marine_ifc, marine_images, marine_inputs, marine_life, marine_ops, marine_photos, marine_piles, marine_plan, marine_surveys, marine_risk, marine_sim,
     marine_triton, marine_value, marine_versions, marine_berths,
 )
 from ..auth import login_required
@@ -34,6 +34,47 @@ from ..marine_charts import (
 )
 
 bp = Blueprint("marine", __name__, url_prefix="/marinetwin")
+
+# What each asset page needs (see marine_access): a GET, and these POSTs that only keep what the
+# browser worked out, need to see it; managing who has access and deleting need a manager; the rest edit.
+VIEW_POSTS = {"keep_surroundings", "keep_model_shapes", "alarm_mail_level", "alarm_test_mail"}  # a viewer may be e-mailed alarms
+MANAGER_ONLY = {"delete_asset", "save_access", "add_member", "remove_member"}
+EDIT_GETS = {"fake_logger"}                          # it carries the logger's key
+NO_SIGN_IN = {"feed_readings"}                       # a logger: its key is checked instead
+
+
+@bp.before_request
+def _check_access():
+    """Every page of one asset: someone who may not see it is told it does not exist, as projects do;
+    someone who may only see it is refused the changes."""
+    asset_id = (request.view_args or {}).get("asset_id")
+    view = (request.endpoint or "").rsplit(".", 1)[-1]
+    if asset_id is None or view in NO_SIGN_IN or not g.get("user"):
+        return None                                  # login_required sends a stranger to sign in
+    asset = query_one("SELECT * FROM marine_assets WHERE id = ?", (asset_id,))
+    if asset is None:
+        abort(404)
+    role = marine_access.role_for(get_db(), asset, g.user)
+    if role is None:
+        abort(404)
+    g.asset_role = role
+    g.asset_may_edit = marine_access.at_least(role, "member")
+    if view in MANAGER_ONLY:
+        wanted = "manager"
+    elif (request.method in ("GET", "HEAD") and view not in EDIT_GETS) or view in VIEW_POSTS:
+        wanted = "viewer"
+    else:
+        wanted = "member"
+    if not marine_access.at_least(role, wanted):
+        abort(403)
+    return None
+
+
+@bp.app_context_processor
+def _access_words():
+    role = g.get("asset_role")
+    return {"asset_role": role, "asset_role_name": marine_access.ROLE_NAMES.get(role, ""),
+            "may_edit": marine_access.at_least(role, "member"), "may_manage": marine_access.at_least(role, "manager")}
 
 
 @bp.after_request
@@ -63,7 +104,8 @@ CHANGES = {
     "add_photos": "Added photos", "delete_photo": "Removed a photo",
     "keep_snapshot": "Kept a snapshot", "delete_snapshot": "Removed a snapshot", "handover_snapshot": "Set the handover baseline",
     "add_site_image": "Added a site image", "delete_site_image": "Removed a site image", "demo_site_images": "Made up two drone flights",
-    "acknowledge_alarm": "Acknowledged an alarm", "renew_feed_key": "Renewed the logger key", "reset_fake_feed": "Reset the fake logger",
+    "acknowledge_alarm": "Acknowledged an alarm",
+    "save_access": "Changed who else can open the asset", "add_member": "Gave access", "remove_member": "Took access away", "renew_feed_key": "Renewed the logger key", "reset_fake_feed": "Reset the fake logger",
 }
 
 
@@ -126,7 +168,7 @@ def _element_or_404(asset_id: int, element_id: int):
 
 
 def _may_remove(asset) -> bool:
-    return g.user["role"] == "admin" or asset["created_by"] == g.user["id"]
+    return marine_access.at_least(marine_access.role_for(get_db(), asset, g.user), "manager")
 
 
 def _number(name: str, default=None):
@@ -173,7 +215,7 @@ def _context() -> dict:
 def index():
     db = get_db()
     assets = []
-    for asset in query("SELECT * FROM marine_assets ORDER BY name"):
+    for asset in marine_access.visible_assets(db, g.user):
         twin = marine.assess_asset(db, asset)
         assets.append({"asset": asset, "twin": twin})
     totals = {
@@ -224,6 +266,57 @@ def demo():
     get_db().commit()
     flash("A demonstration berth with simulated sensors has been set up.", "success")
     return redirect(url_for("marine.asset", asset_id=asset_id))
+
+
+# --- who can open an asset ------------------------------------------------------------
+
+def _accounts_for(asset) -> list:
+    """The accounts a manager can add: everyone given MarineTwin, but administrators (who see all) and the creator."""
+    from ..programs import may_open
+    return [u for u in query("SELECT * FROM users ORDER BY name COLLATE NOCASE")
+            if u["role"] != "admin" and u["id"] != asset["created_by"] and may_open(u, "marinetwin")]
+
+
+@bp.post("/assets/<int:asset_id>/access")
+@login_required
+def save_access(asset_id: int):
+    shared = request.form.get("shared") or ""
+    if shared not in dict(marine_access.SHARED):
+        shared = ""
+    get_db().execute("UPDATE marine_assets SET shared = ? WHERE id = ?", (shared, asset_id))
+    get_db().commit()
+    flash(dict(marine_access.SHARED)[shared] + ".", "success")
+    return redirect(url_for("marine.setup", asset_id=asset_id, _anchor="access"))
+
+
+@bp.post("/assets/<int:asset_id>/members")
+@login_required
+def add_member(asset_id: int):
+    asset = _asset_or_404(asset_id)
+    user_id = request.form.get("user_id", type=int)
+    role = request.form.get("role") or "viewer"
+    person = next((u for u in _accounts_for(asset) if u["id"] == user_id), None)
+    if person is None or role not in dict(marine_access.ROLES):
+        flash("Pick an account with MarineTwin and what they may do.", "error")
+        return redirect(url_for("marine.setup", asset_id=asset_id, _anchor="access"))
+    marine_access.set_member(get_db(), asset_id, person["id"], role, g.user["id"])
+    get_db().commit()
+    flash(f"{person['name']}: {marine_access.ROLE_NAMES[role].lower()}.", "success")
+    return redirect(url_for("marine.setup", asset_id=asset_id, _anchor="access"))
+
+
+@bp.post("/assets/<int:asset_id>/members/<int:user_id>/remove")
+@login_required
+def remove_member(asset_id: int, user_id: int):
+    person = query_one("SELECT u.name FROM marine_members m JOIN users u ON u.id = m.user_id"
+                       " WHERE m.asset_id = ? AND m.user_id = ?", (asset_id, user_id))
+    if person is None:
+        flash("That person was not on this asset.", "error")
+        return redirect(url_for("marine.setup", asset_id=asset_id, _anchor="access"))
+    marine_access.set_member(get_db(), asset_id, user_id, None, g.user["id"])
+    get_db().commit()
+    flash(f"{person['name']} no longer has access.", "success")
+    return redirect(url_for("marine.setup", asset_id=asset_id, _anchor="access"))
 
 
 # --- one asset ----------------------------------------------------------------------
@@ -353,6 +446,9 @@ def setup(asset_id: int):
                            site_map=site_map,
                            model_found=found, model_new=_new_in_model(asset_id, found) if found else [],
                            triton_projects=marine_triton.projects(), changes=history(asset_id),
+                           people=marine_access.people(get_db(), asset_id), roles=marine_access.ROLES,
+                           role_names=marine_access.ROLE_NAMES, shared_choices=marine_access.SHARED,
+                           accounts=_accounts_for(asset) if _may_remove(asset) else [],
                            versions=marine_versions.versions(get_db(), asset_id),
                            orphans=marine_versions.orphans(get_db(), asset_id, found),
                            model_kind=MODEL_TYPES.get(Path(asset["model_file"]).suffix.lower(), ""),
@@ -1668,8 +1764,10 @@ def sensors(asset_id: int):
     """Connecting real sensors: what the kit costs, what the person does, and the live feed."""
     asset = _asset_or_404(asset_id)
     db = get_db()
-    key = marine_feed.key_for(db, asset_id)
-    db.commit()
+    key = None
+    if marine_access.at_least(g.get("asset_role"), "member"):    # the key lets a logger write: editors only
+        key = marine_feed.key_for(db, asset_id)
+        db.commit()
     logged = [k for k, v in marine_feed.SENSOR_KIT.items() if v["route"] == "logger"]
     elements = query(
         "SELECT e.id, e.name, COUNT(s.id) AS n, SUM(s.kind IN (%s)) AS wired FROM marine_elements e"

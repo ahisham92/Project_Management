@@ -189,3 +189,21 @@ def test_old_alarms_are_not_sent_all_at_once_when_mail_is_first_set_up(app, sign
         marine_alerts.notify_all(conn)
         row = conn.execute("SELECT mailed_state FROM marine_alarms WHERE label = 'old one'").fetchone()
     assert outbox == [] and row["mailed_state"] == "critical"
+
+
+def test_a_viewer_may_ask_for_alarm_mails_and_a_stranger_is_not_mailed(app, signed_in, demo, outbox):
+    from app import marine_access
+    signed_in.post("/admin/users", data={"username": "sara", "password": "longenough1", "name": "Sara",
+                                         "email": "sara@example.com", "programs": ["marinetwin"]})
+    asset_id = int(demo.rstrip("/").rsplit("/", 1)[-1])
+    with app.app_context():
+        conn = connect(app.config["DATABASE"])
+        sara = conn.execute("SELECT * FROM users WHERE username = 'sara'").fetchone()
+        assert sara is not None
+        conn.execute("UPDATE users SET email = 'sara@example.com' WHERE id = ?", (sara["id"],))
+        marine_alerts.set_level(conn, asset_id, sara["id"], "critical")
+        conn.commit()
+        sara = conn.execute("SELECT * FROM users WHERE id = ?", (sara["id"],)).fetchone()
+        seen = marine_access.can_see(conn, asset_id, sara)
+        names = [w["name"] for w in marine_alerts.watchers(conn, asset_id)]
+    assert seen is False and "Sara" not in names         # signed up, but not added to the asset

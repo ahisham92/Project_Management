@@ -7,6 +7,11 @@ import { steelCHS, chsProps, concreteSection } from "./members.js";
 import { bromsCohesionless, bromsCohesive, pileResponse } from "./geotech.js";
 import { regionalSpeed, phiGb, spectralShape, kpOf, minDisplacement, berthingSpeed, gangwayWidth, walkwayWidth } from "./codes.js";
 import { catenary, boltCapacity, shs } from "./extras.js";
+import { truss2d } from "./fe.js";
+import { prattTruss } from "./gangway.js";
+import { UNWELDED, WELDED, plateStress, aluRHS } from "./aluminium.js";
+import { boxWeld, pinCheck } from "./fittings.js";
+import { steelRHS } from "./members.js";
 
 const rel = (a, b) => Math.abs(a - b) / Math.max(Math.abs(b), 1e-12);
 
@@ -193,6 +198,58 @@ export const CHECKS = [
       return [[minDisplacement(12), 12, "Δ 12 m"], [minDisplacement(22.5), 62, "Δ 22.5 m"], [berthingSpeed(20), 0.3, "V 20 m"], [berthingSpeed(30), 0.2, "V 30 m"], [berthingSpeed(40), 0.15, "V 40 m"],
         [gangwayWidth(8), 1.0, "gangway 8 berths"], [gangwayWidth(100, true), 1.8, "gangway 100 accessible"], [walkwayWidth(250), 2.4, "walkway 250 m"], [walkwayWidth(100, false, 1.8), 1.8, "walkway ≥ gangway"]];
     }, tol: 1e-9,
+  },
+  {
+    name: "Gangway truss: method of sections", ref: "Pratt truss, panel loads P = w·a: top chord at mid-span −wL²/8h; end diagonal −(R − P/2)/sin θ; diagonal of panel 2 = V/sin θ; reaction nP/2",
+    run() {
+      const n = 8, a = 1.25, h = 1.1, P = 3, L = n * a, tr = prattTruss(n, a, h);
+      const loads = Array.from({ length: n + 1 }, (_, i) => ({ n: tr.B(i), Fy: -(i === 0 || i === n ? P / 2 : P) }));
+      const [r] = truss2d(tr.nodes, tr.mem.map((m) => ({ ...m, EA: 1e6 })), tr.supports, [loads]);
+      const w = P / a, sinT = h / Math.hypot(a, h), R = (P * n) / 2;
+      const top = tr.mem.findIndex((m) => m.g === "top" && m.i === tr.T(n / 2 - 1));
+      const d0 = tr.mem.findIndex((m) => m.g === "diagonal" && m.i === tr.B(0));
+      const d1 = tr.mem.findIndex((m) => m.g === "diagonal" && m.i === tr.T(1));
+      const V1 = R - P / 2 - P; // shear in panel 2
+      return [[r.N[top], -(w * L * L) / 8 / h, "top chord at mid-span (kN)"], [r.N[d0], -(R - P / 2) / sinT, "end diagonal (kN)"], [r.N[d1], V1 / sinT, "diagonal in panel 2 (kN)"], [r.R[2 * tr.B(0) + 1], R, "reaction (kN)"]];
+    }, tol: 1e-9,
+  },
+  {
+    name: "Two-bar truss deflection", ref: "Apex load P on two bars at θ: N = P/(2 sin θ), δ = P l / (2 EA sin² θ)",
+    run() {
+      const l = 2, th = Math.PI / 5, EA = 5e4, P = 10, x = l * Math.cos(th), y = l * Math.sin(th);
+      const [r] = truss2d([[0, 0], [x, y], [2 * x, 0]], [{ i: 0, j: 1, EA }, { i: 1, j: 2, EA }], { 0: [1, 1], 2: [1, 1] }, [[{ n: 1, Fy: -P }]]);
+      return [[-r.N[0], P / (2 * Math.sin(th)), "N (kN)"], [-r.u[3], (P * l) / (2 * EA * Math.sin(th) ** 2), "δ (m)"]];
+    }, tol: 1e-9,
+  },
+  {
+    name: "Aluminium buckling curves are continuous", ref: "AS/NZS 1664.1 Tables 3.3(C), (D): the straight line meets the Euler curve at Cc, and the plate formulas meet at S2 (6061-T6, unwelded and welded), to 1 %",
+    run() {
+      const rows = [];
+      for (const [k, nm] of [[UNWELDED(), "unwelded"], [WELDED(), "welded"]]) {
+        rows.push([k.Bc - k.Dc * k.Cc, (Math.PI ** 2 * k.E) / k.Cc ** 2, `column at Cc, ${nm} (MPa)`]);
+        const S2 = (k.k1 * k.Bp) / (1.6 * k.Dp);
+        rows.push([k.Bp - 1.6 * k.Dp * S2, (k.k2 * Math.sqrt(k.Bp * k.E)) / (1.6 * S2), `plate at S2, ${nm} (MPa)`]);
+      }
+      return rows;
+    }, tol: 0.01,
+  },
+  {
+    name: "Aluminium 6061-T6 limits and the weld penalty", ref: "Column Cc ≈ 66 and plate S1 ≈ 21 (b/t), to 1 %; a member welded at its ends carries φy Ftyw A = 0.95 × 105 A in tension and in short compression",
+    run() {
+      const U = UNWELDED(), s = aluRHS(100, 100, 6, { welded: "ends" }), A = 100 * 100 - 88 * 88;
+      return [[U.Cc, 66, "Cc"], [plateStress(20, U).S1, 21, "S1"], [s.phiNt, (0.95 * 105 * A) / 1e3, "φNt welded (kN)"], [s.phiNc, (0.95 * 105 * A) / 1e3, "φNc welded, short (kN)"]];
+    }, tol: 0.01,
+  },
+  {
+    name: "Weld group and pin", ref: "Square line weld b × b: Zw = 4b²/3; pin in double shear φVf = 0.8 × 0.62 fuf × 2πd²/4",
+    run() {
+      const b = 150, w = boxWeld(b, b, { M: 1 }), pc = pinCheck(10, 30);
+      return [[w.Zw, (4 * b * b) / 3, "Zw (mm²)"], [pc.phiV, (0.8 * 0.62 * 700 * 2 * Math.PI * 900) / 4 / 1e3, "φVf (kN)"]];
+    }, tol: 1e-9,
+  },
+  {
+    name: "Steel RHS routine matches the SHS routine", ref: "AS 4100: steelRHS(b, b, t) gives the same φMs and φNc as the SHS routine used for the pile guides",
+    run() { const a = shs(100, 5, 2000), b = steelRHS(100, 100, 5, { lex: 2000, ley: 2000 }); return [[b.phiMx, a.phiMs, "φMs (kN·m)"], [b.phiNc, a.phiNc, "φNc (kN)"]]; }, tol: 1e-6,
   },
 ];
 

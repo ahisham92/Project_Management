@@ -2,7 +2,7 @@
 // Every change recalculates in a worker and redraws; projects save themselves.
 import { complete, sectionDefaults, fingerDefaults, SHAPES } from "../engine/project.js";
 import { KIND_NAMES } from "../engine/model.js";
-import { REGIONS, REF, STEEL, TIMBER, CORROSION, PHI_GB, SPECTRUM, CHAIN, ALUMINIUM, DESIGN_LIFE, SLS, BOLT, GANGWAY_SLS, ANCHOR, FAIRWAY } from "../engine/codes.js";
+import { REGIONS, REF, STEEL, TIMBER, CORROSION, PHI_GB, SPECTRUM, CHAIN, ALUMINIUM, DESIGN_LIFE, SLS, BOLT, GANGWAY_SLS, ANCHOR, FAIRWAY, RESTRAINT, HANDRAIL, PIN, GANGWAY_ROLLER, SHACKLE } from "../engine/codes.js";
 import { exportIFC } from "../engine/ifc.js";
 import { heelSVG, pileSVG, chainSVG, esc } from "./section.js";
 
@@ -74,8 +74,9 @@ const KINDS = [
 const auto = (key) => (p) => {
   const r = state.result;
   if (!r) return "";
-  const m = { walkW: r.layout.walkW, fingerW: r.layout.fingerW, fingerL: r.layout.fingerL, glen: r.gangway.length, disp: r.vessel.dispEst, armSpacing: r.layout.armSpacing, landing: r.gangwayDesign?.landing.B, gdepth: r.gangwayDesign?.h, gchord: r.gangwayDesign?.chord?.b, gchordT: r.gangwayDesign?.chord?.t, ballast: r.layout.auto?.ballast, top: r.piles?.pileTop };
+  const m = { walkW: r.layout.walkW, fingerW: r.layout.fingerW, fingerL: r.layout.fingerL, glen: r.gangway.length, disp: r.vessel.dispEst, armSpacing: r.layout.armSpacing, landing: r.gangwayDesign?.landing.B, gdepth: r.gangwayDesign?.h, gchord: r.gangwayDesign?.chord?.b, gchordT: r.gangwayDesign?.chord?.t, ballast: r.layout.auto?.ballast, top: r.piles?.pileTop, joists: r.frames?.walkway?.spacing, gdead: r.gangwayDesign?.G };
   if (key === "layers") return r.layout.auto?.layers ? `auto: ${r.layout.auto.layers === 2 ? "two layers" : "one layer"}` : "";
+  if (key === "gdead") return r.gangwayDesign && r.gangwayDesign.G > +p.gangway.dead + 1e-9 ? `raised to ${fx(r.gangwayDesign.G, 2)} kPa, the designed self-weight` : "";
   if (key === "spacing") return r.piles?.spacingClosed ? `closed to ${fx(r.piles.spacing, 1)} m to make it work` : "";
   return Number.isFinite(m[key]) ? `auto: ${fx(m[key], key === "disp" || key === "ballast" ? 1 : key === "gchord" || key === "gchordT" ? 0 : 2)}${key === "ballast" ? " kPa" : ""}` : "";
 };
@@ -93,12 +94,15 @@ function sectionItems(p) {
   ];
   if (p.type === "framed") return [
     { kind: "seg", k: "section.frame", l: "Frame", options: [["aluminium", "Aluminium"], ["steel", "Galv. steel"], ["timber", "Timber"]] },
-    { kind: "seg", k: "section.deck", l: "Decking", options: [["timber", "Timber"], ["composite", "Composite"], ["aluminium", "Aluminium"]] },
+    { kind: "seg", k: "section.frameJoints", l: "Frame joints", options: [["welded", "Welded"], ["bolted", "Bolted"]], show: (p) => (p.section.frame || "aluminium") === "aluminium" },
+    { kind: "select", k: "section.timberGrade", l: "Timber stress grade", options: Object.keys(TIMBER.grades).map((k) => [k, k]), show: (p) => p.section.frame === "timber" },
+    { kind: "seg", k: "section.deck", l: "Decking", options: [["timber", "Timber"], ["composite", "Composite"], ["aluminium", "Aluminium"], ["concrete", "Concrete panels"]] },
+    { k: "section.joistSpacing", l: "Joist spacing", sub: auto("joists"), u: "m", min: 0.3, max: 1.5, step: 0.05, blank: true },
+    { k: "section.deckSpan", l: "Composite board rated span", sub: "from the supplier", u: "m", min: 0.2, max: 1.2, step: 0.05, show: (p) => p.section.deck === "composite" },
     { k: "section.floats", l: "Floats across the walkway", u: "", min: 1, max: 4, step: 1, picks: [1, 2, 3] },
     { k: "section.floatH", l: "Float depth", u: "m", min: 0.2, max: 1.2, step: 0.05, slider: true },
     { k: "section.cover", l: "Floats cover this much of the length", u: "", min: 0.3, max: 1, step: 0.05 },
     { k: "section.frameH", l: "Frame depth above the floats", u: "m", min: 0.05, max: 0.6, step: 0.05 },
-    { k: "section.frameMr", l: "Frame bending capacity φMb", sub: "from the supplier", u: "kN·m", min: 5, max: 500, step: 1 },
   ];
   return [
     { k: "section.cube", l: "Cube height", u: "m", min: 0.3, max: 0.6, step: 0.05, picks: [0.4, 0.5] },
@@ -148,11 +152,12 @@ function spec(p) {
     ] },
     { g: "Gangway & connections", icon: "design", sum: (p) => `${p.gangway.material} gangway · M-rods ${p.connections.grade}`, items: [
       { kind: "seg", k: "gangway.material", l: "Gangway", options: [["aluminium", "Aluminium 6061-T6"], ["steel", "Galv. steel"]] },
+      { kind: "seg", k: "gangway.joints", l: "Gangway joints", options: [["welded", "Welded"], ["bolted", "Bolted"]], show: (p) => p.gangway.material !== "steel" },
       { k: "gangway.depth", l: "Truss depth (handrail height)", sub: auto("gdepth"), u: "m", min: 0.6, max: 2, step: 0.05, blank: true },
       { k: "gangway.chord", l: "Chord SHS size", sub: auto("gchord"), u: "mm", min: 50, max: 250, step: 5, picks: [75, 100, 125, 150], blank: true },
       { k: "gangway.chordT", l: "Chord wall", sub: auto("gchordT"), u: "mm", min: 3, max: 12, step: 0.5, blank: true },
       { k: "gangway.panel", l: "Panel length", u: "m", min: 0.5, max: 3, step: 0.1 },
-      { k: "gangway.dead", l: "Gangway self-weight", u: "kPa", min: 0.2, max: 3, step: 0.05 },
+      { k: "gangway.dead", l: "Gangway dead load, at least", sub: auto("gdead"), u: "kPa", min: 0.2, max: 3, step: 0.05 },
       { k: "gangway.landingWidth", l: "Landing pontoon width", sub: auto("landing"), u: "m", min: 1.5, max: 8, step: 0.1, blank: true },
       { kind: "select", k: "connections.grade", l: "Joint rods", options: Object.entries(BOLT.grades).map(([k, g]) => [k, g.name]) },
       { k: "connections.rodsPerSide", l: "Rods each side of a joint", u: "", min: 1, max: 6, step: 1 },
@@ -528,21 +533,38 @@ function mooringPanel() {
 function detailsPanel() {
   const r = state.result, C = r.connections, G = r.guides, W = r.gangwayDesign;
   const kpi = (k, v, s) => `<div class="kpi"><div class="k">${esc(k)}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
-  return `<h3 class="ghead">Joints</h3><div class="kpis">
+  const ratio = (u) => `<span class="pill ${u <= 1 ? "good" : "bad"}">${fx(u, 2)}</span>`;
+  const table = (head, rows) => `<div class="table-scroll mt-sm"><table class="tight"><thead><tr>${head.map((h, i) => `<th${i ? ' class="num"' : ""}>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+  const tr = (cells) => `<tr>${cells.map((c, i) => `<td${i ? ' class="num"' : ""}>${c}</td>`).join("")}</tr>`;
+  const M = r.mooring?.fittings, F = r.frames;
+  let html = `<h3 class="ghead">Joints</h3><div class="kpis">
       ${kpi("Walkway module joints", `${2 * C.joint.perSide} × M${C.joint.rod.d}`, `${esc(C.joint.rod.name)} · ${C.joint.perSide} each side, ${fx(C.joint.z, 2)} m apart · N* ${fx(C.joint.Trod, 1)} kN, V* ${fx(C.joint.V, 1)} kN per rod`)}
       ${kpi("Finger root", `${2 * C.finger.perSide} × M${C.finger.rod.d}`, `M* ${fx(C.finger.Mf, 1)} kN·m (berthing ${fx(C.finger.Fb, 1)} kN on the tip) · N* ${fx(C.finger.Tf, 1)} kN per rod`)}
-    </div>
-    ${G ? `<h3 class="ghead">Pile guides</h3><div class="kpis">
+    </div>`;
+  if (G) html += `<h3 class="ghead">Pile guides</h3><div class="kpis">
       ${kpi("Guide frame", `2 × SHS ${G.shs.b} × ${G.shs.t}`, `C350L0, hot-dip galvanised · lever ${fx(G.a, 2)} m · M* ${fx(G.M, 1)} kN·m per arm`)}
-      ${kpi("Rollers", `${fx(G.H, 1)} kN`, `design force at the guide · ${mm(G.gap)} clearance each side · UHMWPE or polyurethane`)}
-      ${kpi("Base rods", `4 × M${G.rod.d}`, `${esc(G.rod.name)} per arm`)}
-    </div>` : ""}
-    <h3 class="ghead">Gangway</h3><div class="kpis">
-      ${kpi("Trusses", esc(W.desc), `${fx(W.L, 1)} m span, ${fx(W.h, 2)} m deep · chord force ${fx(W.Nchord, 1)} kN (φNc ${fx(W.phiNc, 0)} kN)`)}
+      ${kpi("Arm root weld", `${G.weld.weld.leg} mm fillet all round`, `${fx(G.weld.f, 3)} of ${fx(G.weld.weld.perMm, 3)} kN/mm · E49XX, SP`)}
+      ${kpi("Base plate", `${G.plate.t} mm G350`, `4 × M${G.rod.d} ${esc(G.rod.name)} per arm, ${fx(G.plate.Trod, 1)} kN each`)}
+      ${kpi("Rollers", `${fx(G.H, 1)} kN`, `axle Ø${G.axle.d} A4-70 · ${mm(G.gap)} clearance each side · UHMWPE or polyurethane`)}
+    </div>`;
+  if (M) html += `<h3 class="ghead">Mooring fittings (each chain)</h3><div class="kpis">
+      ${kpi("Shackles", `${M.shackle.wll} t bow`, `two per chain · MBS ${fx(M.shackle.mbs, 0)} kN (${fx(M.shackle.mbsEnd, 0)} kN at end of life) · pin Ø${M.shackle.pin}`)}
+      ${kpi("Padeye", `${M.padeye.t} mm G350, HDG`, `hole Ø${M.padeye.dh}, radius ${M.padeye.R} mm · ${M.padeye.weld.leg} mm fillets · 4 × M${M.padeye.rods.d} at ${M.padeye.s} mm`)}
+      ${M.nib ? kpi("Concrete nib", `${M.nib.t} mm`, `cast into the shell at each padeye · punching φV ${fx(M.nib.phiV, 0)} kN for T* ${fx(M.T, 0)} kN`) : ""}
+      ${kpi("Anchor U-bar", `N${M.ubar.db} galvanised`, `two legs, ${fx(M.ubar.Lsy, 0)} mm embedment into the block`)}
+    </div>`;
+  if (F) html += `<h3 class="ghead">Frame (${esc(r.project.section.frame || "aluminium")}, ${esc(F.walkway.joined)})</h3>` + table(["Element", "Stringers ×2", "Joists", "Spacing m", "Deck", "Weight kPa"], Object.entries(F).map(([k, f]) => tr([k === "walkway" ? "Walkway" : "Finger", esc(f.stringerDesc), esc(f.joistDesc), fx(f.spacing, 2), esc(r.project.section.deck || "timber"), fx(f.kPa, 3)])));
+  html += `<h3 class="ghead">Gangway (${W.alu ? (W.welded ? "aluminium, welded" : "aluminium, bolted") : "galvanised steel"})</h3><div class="kpis">
+      ${kpi("Trusses", `${fx(W.L, 1)} m × ${fx(W.h, 2)} m`, `${W.n} panels of ${fx(W.a, 2)} m · Pratt with posts at every panel point · G ${fx(W.G, 2)} kPa`)}
       ${kpi("Serviceability", `${fx(W.dLive * 1000, 0)} mm · ${fx(W.f1, 1)} Hz`, `live deflection ≤ L/${GANGWAY_SLS.deflection}; first frequency ≥ ${GANGWAY_SLS.frequency} Hz`)}
+      ${kpi("Hinge (shore)", `pin Ø${W.hinge.pin.d} A4-70`, `${W.hinge.lugT} mm lugs, 2 × 12 mm clevis · V* ${fx(W.hinge.V, 1)} kN, H* ${fx(W.hinge.Hf, 1)} kN per truss · 4 × M${W.hinge.anchor.d} to the abutment`)}
+      ${kpi("Rollers (pontoon)", `${W.rollers.wheelWLL} kN wheels`, `axle Ø${W.rollers.axle.d} · runway ${fx(W.rollers.runway, 2)} m (travel ${fx(W.rollers.travel, 2)} m)`)}
       ${kpi("Landing pontoon", `${fx(W.landing.B, 1)} m wide`, `${W.landing.kind !== r.project.type ? "concrete landing · " : ""}reaction ${fx(W.R, 1)} kN · flotation top ${mm(W.landing.top)} above water`)}
-    </div>
-    <p class="note mt-sm">Rods are checked to AS 4100 Cl 9.3.2 (tension, shear with threads in the plane, and their interaction). Joints are taken over a pile, carrying the in-plan moment of a span between piles (wL²/8) and half the along-arm force. The guide frame is two SHS cantilevers around the pile. The gangway is two side trusses, simply supported, under AS 3962 Cl 4.5 loads.</p>`;
+    </div>`
+    + table(["Member", "Section", "Number", "Length m", "Design action", "Ratio"], W.members.map((m) => tr([esc(m.role), esc(m.desc), m.count, fx(m.length, 2), esc(m.cap), ratio(m.u)])))
+    + table(["Joint", "Weld", "Demand kN/mm", "Capacity kN/mm"], Object.entries(W.joints).filter(([k]) => k !== "bolted").map(([k, j]) => tr([k === "diagonal" ? "Diagonal ends" : k === "post" ? "Post bases" : "Cross beam ends", `${j.weld.leg} mm fillet${W.alu ? ", 5356" : ""}`, fx(j.f, 4), fx(j.weld.perMm, 4)])))
+    + `<p class="note mt-sm">Deck: ${W.plank.d} mm extruded planks, ${W.plank.ts} mm skins, spanning ${fx(W.a, 2)} m between cross beams. ${W.alu && W.welded ? "Every welded aluminium part is checked with its heat-affected-zone strength (6061-T6 Ftyw 105 MPa, AS/NZS 1664.1 Section 7). The top chord is held sideways only by the U-frames, so its buckling length comes from their stiffness." : ""} Rods are checked to AS 4100 Cl 9.3.2. Joints are taken over a pile, carrying the in-plan moment of a span between piles (wL²/8) and half the along-arm force.</p>`;
+  return html;
 }
 
 function pilesPanel() {
@@ -590,6 +612,9 @@ function layoutPanel() {
     ${P.type === "chains"
       ? row("Mooring chains", `${2 * P.total} × ${fx(P.chainLen, 1)} m`, `Ø${P.d} studless R3; ${fx(2 * P.total * P.chainLen, 0)} m, ${fx((2 * P.total * P.chainLen * CHAIN.mass(P.d)) / 1000, 1)} t in all`) + row("Anchor blocks", `${2 * P.total} × ${fx(P.block.side, 1)} m cube`, `${fx(2 * P.total * P.block.side ** 3, 1)} m³ concrete`)
       : row("Guide piles", `${P.total} × ${fx(P.pileTop - P.toe, 1)} m`, `${P.ps.desc}; ${fx((P.pileTop - P.toe) * P.total, 0)} m in all`) + (r.guides ? row("Pile guides", `${P.total}`, `2 × SHS ${r.guides.shs.b} × ${r.guides.shs.t} each, rollers for ${fx(r.guides.H, 1)} kN`) : "")}
+    ${row("Gangway structure", `${fx((W.sw.kgPerM * W.L) / 1000, 2)} t`, `${W.alu ? "aluminium 6061-T6" : "galvanised steel"} members and deck planks; hinge pins Ø${W.hinge.pin.d}, roller axles Ø${W.rollers.axle.d}, ${W.rollers.wheelWLL} kN wheels`)}
+    ${r.frames ? row("Frame", `${fx(r.frames.walkway.kPa * L.walkW * L.totalWalk / 9.80665 + r.frames.finger.kPa * L.fingerW * L.fingerL * fingers / 9.80665, 1)} t`, `stringers ${r.frames.walkway.stringerDesc}, joists ${r.frames.walkway.joistDesc} at ${fx(r.frames.walkway.spacing, 2)} m`) : ""}
+    ${P.type === "chains" && P.fittings ? row("Chain fittings", `${4 * P.total} shackles · ${2 * P.total} padeyes`, `${P.fittings.shackle.wll} t bow shackles; ${P.fittings.padeye.t} mm padeyes${P.fittings.nib ? `, ${P.fittings.nib.t} mm cast-in nibs` : ""}; N${P.fittings.ubar.db} U-bars in the blocks`) : ""}
     ${row("Joint rods", `${joints * 2 * C.joint.perSide} + ${fingers * 2 * C.finger.perSide}`, `M${C.joint.rod.d} at module joints, M${C.finger.rod.d} at finger roots, ${C.joint.rod.name}`)}
     ${conc ? row("Concrete in the pontoons", `${fx(conc, 1)} m³`, "shell only") : ""}
     ${row("Deck area", `${fx(L.walkW * L.totalWalk + L.fingerW * L.fingerL * fingers, 0)} m²`, "")}
@@ -608,7 +633,11 @@ function basisPanel() {
   const r = state.result;
   const flags = [["AS 2159 φgb", PHI_GB.src + " — from a secondary source, confirm."], ["Corrosion", CORROSION.src], ["Timber", TIMBER.src], ["Steel plate grade", "Grade 350 plate yield by thickness per AS/NZS 3678; confirm for the mill certificate."],
     ["AS 4997 design life", DESIGN_LIFE.src], ["SLS", `${SLS.src}; pile deflection limit is a project criterion`], ["AS 1170.4 spectrum", `${SPECTRUM.src}; elastic response (μ = 1, Sp = 1)`],
-    ["Aluminium", ALUMINIUM.src], ["Gangway SLS", GANGWAY_SLS.src], ["Chain", CHAIN.src], ["Anchor block", ANCHOR.src], ["Fairway", FAIRWAY.src]];
+    ["Aluminium", `${ALUMINIUM.src}: Fty ${ALUMINIUM.fty}, Ftu ${ALUMINIUM.ftu}, Fsy ${ALUMINIUM.fsy} MPa; welded Ftyw ${ALUMINIUM.ftyw}, Ftuw ${ALUMINIUM.ftuw}, Fsuw ${ALUMINIUM.fsuw} MPa within ${ALUMINIUM.haz} mm of a weld; φy ${ALUMINIUM.phiY}, φu ${ALUMINIUM.phiU}, φc ${ALUMINIUM.phiC}, φb ${ALUMINIUM.phiB}, φv ${ALUMINIUM.phiV}`],
+    ["Aluminium buckling constants", "Bc, Dc, Bp, Dp, Bbr, Dbr, Bs, Ds from the AS/NZS 1664.1 Table 3.3(C)/(D) formulas (artificially aged unwelded; non-aged formulas with the welded strengths). The Verification tab reproduces Cc ≈ 66 and S1 ≈ 21 for 6061-T6."],
+    ["Aluminium welds", `Fillet weld shear of the filler (5356: ${ALUMINIUM.filler["5356"]} MPa) and the base metal Fsuw, φ ${ALUMINIUM.phiW} (conservative); pin bearing ${ALUMINIUM.bearingPin} Ftuw`],
+    ["Gangway U-frame", `${RESTRAINT.src}`], ["Handrails", HANDRAIL.src], ["Pins", PIN.src], ["Gangway rollers", GANGWAY_ROLLER.src], ["Shackles", SHACKLE.src],
+    ["Gangway SLS", GANGWAY_SLS.src], ["Chain", CHAIN.src], ["Anchor block", ANCHOR.src], ["Fairway", FAIRWAY.src]];
   return `<h3 class="ghead">Standards</h3><ul class="plain">${Object.values(REF).map((t) => `<li>${esc(t)}</li>`).join("")}</ul>
     <h3 class="ghead">To confirm before issue</h3><ul class="plain">${flags.map(([a, b]) => `<li><b>${esc(a)}:</b> ${esc(b)}</li>`).join("")}</ul>
     <h3 class="ghead">How it works</h3><ul class="plain">
@@ -620,8 +649,10 @@ function basisPanel() {
     <li>Natural modes come from the same beam with the consistent mass matrix and heave added mass.</li>
     <li>Serviceability (AS 4997 Cl 4.3): wind at 1/25 with unfactored current and waves; the pile head deflection at the guide is limited to the project criterion, and the pile is sized for it.</li>
     <li>Earthquake (AS 1170.4): the arm, its boats and its sway added mass (ρπT²/2 per metre) move with the piles. The sway period comes from the pile head stiffness, and Cd(T) = Ch(T)·kpZ·Sp/μ from Table 6.4. Pile self-inertia uses the spectrum plateau. Combination G + Eu (AS/NZS 1170.0 Cl 4.2.2).</li>
-    <li>Connections: module joints carry the in-plan moment over a pile and half the along-arm force through two lines of rods; finger roots carry berthing on the tip or the moored boat's beam-on load. Rods to AS 4100 Cl 9.3.2. Pile guides are two SHS cantilevers around the pile.</li>
-    <li>Gangway: two side trusses, simply supported, AS 3962 Cl 4.5 loads; chord tension and compression, live deflection and first frequency. The landing pontoon is widened (or made concrete for a framed or modular marina) until it keeps the 50 mm reserve with the gangway reaction and the flotation load.</li>
+    <li>Connections: module joints carry the in-plan moment over a pile and half the along-arm force through two lines of rods; finger roots carry berthing on the tip or the moored boat's beam-on load. Rods to AS 4100 Cl 9.3.2. Pile guides are two SHS cantilevers around the pile, with their root welds (leg no larger than the wall), base plates and roller axles checked.</li>
+    <li>Gangway: two Pratt side trusses solved by the stiffness method for full, half-span and moving point loads (AS 3962 Cl 4.5) with the AS/NZS 1170.1 handrail loads, and wind through plan bracing. Each member group (chords, posts, diagonals, cross beams, bracing) is the lightest section that passes; aluminium uses heat-affected-zone strengths at every weld (AS/NZS 1664.1 Section 7). The top chord's buckling length comes from the U-frame stiffness (posts and cross beams). Deflection and frequency come from the same truss. Welds, deck planks, the hinge (pin, lugs, clevis, weld, anchors) and the rollers (axle, wheel, runway length over the tide) are checked. The dead load is raised to the designed self-weight. The landing pontoon is widened (or made concrete for a framed or modular marina) until it keeps the 50 mm reserve.</li>
+    <li>Framed pontoons: two stringers carry the module's bending on the water (their EI is the stiffness used), joists span between them under the deck, and the deck spans between joists at the widest spacing that works. Aluminium stringers with welded joists use the welded strength along the span. Fingers also check the root moment in plan through the stringers.</li>
+    <li>Chain fittings: bow shackles at both ends (MBS ≥ FOS × T after corrosion, through an enlarged end link), a galvanised padeye on a through-bolted base plate (with a punching check of the cast-in nib for concrete pontoons), and a galvanised U-bar developed in the anchor block.</li>
     <li>Chains: catenary to the touch-down point (T = H + wh), studless R3 chain with diameter loss over the life, dead-weight anchor blocks against sliding, and the hanging chain weight on the pontoon.</li>
     <li>Revit: the IFC4 file holds IfcSlab pontoons with IfcReinforcingMesh, IfcPile piles with IfcReinforcingBar for precast piles, IfcMember guide frames, IfcMechanicalFastener joint rods, IfcBeam gangway, and chains and anchor blocks. Each carries a PT_Design property set with its design results, plus MarineTwin's MT_Common.</li></ul>
     <p class="note">Calculated in ${fx(state.ms, 0)} ms. Pontoon ${esc(T.version || "")}.</p>`;

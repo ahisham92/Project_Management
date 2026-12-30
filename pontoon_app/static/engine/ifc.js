@@ -1,7 +1,10 @@
 // IFC4 export of the designed marina arm, for Revit (Insert → Link IFC, or Open IFC).
 //
 // Every element is a real IFC class with a solid: walkway and finger pontoons as IfcSlab,
-// guide piles as IfcPile (with IfcReinforcingBar for precast piles), the gangway as IfcBeam,
+// guide piles as IfcPile (with IfcReinforcingBar for precast piles), the gangway member by member
+// (IfcMember chords, posts, diagonals and cross beams with hollow profiles, an IfcPlate deck, hinge
+// pins and roller axles), framed pontoon stringers and joists as IfcMember, chain padeyes and
+// shackles as IfcDiscreteAccessory,
 // pile guide frames as IfcMember, module joint rods as IfcMechanicalFastener, deck mesh as
 // IfcReinforcingMesh, mooring chains as IfcMember on a swept disk and anchor blocks as
 // IfcFooting. Each carries
@@ -108,6 +111,21 @@ export function exportIFC(r, { author = "", now = new Date() } = {}) {
     const rep = add(`IFCSHAPEREPRESENTATION(${body},'Body','AdvancedSweptSolid',(${solid}))`);
     return add(`IFCPRODUCTDEFINITIONSHAPE($,$,(${rep}))`);
   };
+  /** A straight member from p0 to p1 (world, m) with a profile in its cross-section plane. */
+  const along = (p0, p1, prof) => {
+    const v = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]], len = Math.hypot(...v), u = v.map((c) => c / len);
+    const ref = Math.abs(u[2]) > 0.9 ? [1, 0, 0] : [0, 0, 1];
+    // ref direction perpendicular to the axis (Gram–Schmidt)
+    const dot = ref[0] * u[0] + ref[1] * u[1] + ref[2] * u[2], r = ref.map((c, i) => c - dot * u[i]), rl = Math.hypot(...r);
+    const pt = add(`IFCCARTESIANPOINT((${n(p0[0])},${n(p0[1])},${n(p0[2])}))`);
+    const ax = add(`IFCAXIS2PLACEMENT3D(${pt},${add(`IFCDIRECTION((${n(u[0])},${n(u[1])},${n(u[2])}))`)},${add(`IFCDIRECTION((${n(r[0] / rl)},${n(r[1] / rl)},${n(r[2] / rl)}))`)})`);
+    return { pl: add(`IFCLOCALPLACEMENT(${stPl},${ax})`), shape: extrude(prof, len), len };
+  };
+  const hollow = (name, h, b, t) => {
+    const c = add(`IFCAXIS2PLACEMENT2D(${add("IFCCARTESIANPOINT((0.,0.))")},$)`);
+    return add(`IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,${s(name)},${c},${n(b / 1000)},${n(h / 1000)},${n(t / 1000)},$,$)`);
+  };
+  const solidRect = (name, h, b) => rectProfile(name, b / 1000, h / 1000);
   const worldPl = () => add(`IFCLOCALPLACEMENT(${stPl},${add(`IFCAXIS2PLACEMENT3D(${origin},$,$)`)})`);
   const fb = r.floats, ps = r.piles.ps || {};
   const conn = r.connections;
@@ -149,6 +167,27 @@ export function exportIFC(r, { author = "", now = new Date() } = {}) {
           contained.push(rod); (byMat[j.rod.name] ||= []).push(rod);
         }
       }
+      const fr = r.frames && (it.kind === "walkway" ? r.frames.walkway : r.frames.finger);
+      if (fr && !it.landingKind) {
+        // the frame: two stringers along the element and joists across it, at the top of the floats
+        const alongY = it.kind === "finger" || it.along === "y", [sh, sb, st] = fr.stringer, zc = it.z0 + f.sec.parts.fh + sh / 2000;
+        const len = alongY ? it.y1 - it.y0 : it.x1 - it.x0, wid = alongY ? it.x1 - it.x0 : it.y1 - it.y0;
+        const P = (a, c) => (alongY ? [it.x0 + c, it.y0 + a, zc] : [it.x0 + a, it.y0 + c, zc]);
+        const matF = { aluminium: "Aluminium 6061-T6", steel: "Steel C350L0, hot-dip galvanised", timber: `Timber ${p.section.timberGrade || "F17"}` }[fr.frame];
+        const profS = st === undefined ? solidRect(fr.stringerDesc, sh, sb) : hollow(fr.stringerDesc, sh, sb, st);
+        [sb / 2000, wid - sb / 2000].forEach((c, k) => {
+          const g = along(P(0, c), P(len, c), profS);
+          const m = element("IFCMEMBER", `stringer:${it.name}:${k}:${pname}`, `${it.name} stringer ${k + 1}`, fr.stringerDesc, g.pl, g.shape, ",.MEMBER.", matF);
+          props(m, "PT_Design", [["PT_Section", fr.stringerDesc], ["PT_DesignMoment_kNm", fr.Ms], ["PT_Joints", fr.joined], ["PT_Standard", { aluminium: "AS/NZS 1664.1", steel: "AS 4100", timber: "AS 1720.1" }[fr.frame]]]);
+        });
+        const [jh, jb, jt] = fr.joist, profJ = jt === undefined ? solidRect(fr.joistDesc, jh, jb) : hollow(fr.joistDesc, jh, jb, jt);
+        const nj = Math.max(2, Math.floor(len / fr.spacing) + 1);
+        for (let k = 0; k < nj; k++) {
+          const a0 = Math.min(len - jb / 2000, Math.max(jb / 2000, (k * len) / (nj - 1)));
+          const g = along(P(a0, sb / 1000), P(a0, wid - sb / 1000), profJ);
+          element("IFCMEMBER", `joist:${it.name}:${k}:${pname}`, `${it.name} joist ${k + 1}`, fr.joistDesc, g.pl, g.shape, ",.MEMBER.", matF);
+        }
+      }
       props(e, "MT_Common", [["MT_Kind", "pontoon"], ["MT_Material", p.type === "framed" ? "aluminium" : p.type === "modular" ? "hdpe" : "concrete"], ["MT_Zone", "splash"], ["MT_DesignUR", govRatio(f.name)]]);
     } else if (it.kind === "pile") {
       const len = it.top - it.toe, pl = placement(it.x, it.y, it.toe);
@@ -185,19 +224,65 @@ export function exportIFC(r, { author = "", now = new Date() } = {}) {
     } else if (it.kind === "chain") {
       const e = element("IFCMEMBER", `chain:${it.name}:${pname}`, it.name, `Mooring chain Ø${it.d} studless R3`, worldPl(), sweptDisk(it.pts, it.d / 1000), ",.MEMBER.", "Steel chain grade R3");
       props(e, "PT_Design", [["PT_ChainDiameter_mm", it.d], ["PT_Length_m", r.piles.chainLen], ["PT_DesignTension_kN", r.piles.gov.T], ["PT_MBL_kN", r.piles.mbl], ["PT_Standard", "DNV-OS-E302; AS 3962"]]);
+      const F = r.piles.fittings;
+      if (F) {
+        const [fx0, fy0, fz0] = it.pts[0], t = F.padeye.t / 1000, Rr = F.padeye.R / 1000;
+        const pe = element("IFCDISCRETEACCESSORY", `padeye:${it.name}:${pname}`, `Padeye ${it.name.replace("Chain ", "")}`, `Padeye ${F.padeye.t} mm G350 HDG on a base plate, 4 × M${F.padeye.rods.d}`, placement(fx0 - Rr, fy0 - t / 2, fz0 - 2 * Rr), extrude(rectProfile("Padeye", 2 * Rr, t), 2 * Rr), ",.BRACKET.", "Steel G350, hot-dip galvanised");
+        props(pe, "PT_Design", [["PT_DesignTension_kN", F.T], ["PT_PlateThickness_mm", F.padeye.t], ["PT_HoleDiameter_mm", F.padeye.dh], ["PT_Weld_mm", F.padeye.weld.leg], ["PT_Nib_mm", F.nib?.t], ["PT_Standard", "AS 4100; AS 3600"]]);
+        const c2 = add(`IFCAXIS2PLACEMENT2D(${add("IFCCARTESIANPOINT((0.,0.))")},$)`);
+        const sh = add(`IFCDISCRETEACCESSORY(${s(guid(`shackle:${it.name}:${pname}`))},${own},${s(`Shackle ${it.name.replace("Chain ", "")}`)},${s(`Bow shackle WLL ${F.shackle.wll} t, pin Ø${F.shackle.pin}`)},'Shackle',${placement(fx0, fy0, fz0 - 2 * Rr - 0.05)},${extrude(add(`IFCCIRCLEPROFILEDEF(.AREA.,'Shackle',${c2},${n(F.shackle.body / 2000)})`), F.shackle.width / 1000 * 1.6)},$,.USERDEFINED.)`);
+        contained.push(sh); (byMat["Alloy steel, galvanised (shackle)"] ||= []).push(sh);
+        props({ ref: sh, key: `shackle:${it.name}` }, "PT_Design", [["PT_WLL_t", F.shackle.wll], ["PT_MBS_kN", F.shackle.mbs], ["PT_PinDiameter_mm", F.shackle.pin]]);
+      }
     } else if (it.kind === "anchor") {
       const sd = it.side, pl = placement(it.x, it.y, it.z);
       const e = element("IFCFOOTING", `anchor:${it.name}:${pname}`, it.name, "Concrete anchor block", pl, extrude(rectProfile(it.name, sd, sd), sd), ",.PAD_FOOTING.", "Concrete N32");
       props(e, "PT_Design", [["PT_Side_m", sd], ["PT_SubmergedWeight_kN", r.piles.block.Wsub], ["PT_Friction", r.piles.block.mu]]);
     } else if (it.kind === "gangway") {
       const run = it.x1 - it.x0, rise = it.z1 - it.z0, len = Math.hypot(run, rise);
-      const dir = add(`IFCDIRECTION((${n(run / len)},0.,${n(rise / len)}))`);
-      const pl = placement(it.x0, it.y || 0, it.z0);
-      // profile in the plane normal to the gangway: width across (y), 0.15 m deep
-      const prof = rectProfile("Gangway", 0.15, it.w);
-      const e = element("IFCBEAM", `gangway:${it.name}:${pname}`, it.name, "Gangway (truss)", pl, extrude(prof, len, dir), ",.BEAM.", "Aluminium 6000 series");
       const gd = r.gangwayDesign;
-      props(e, "PT_Design", [["PT_Length_m", len], ["PT_ClearWidth_m", it.w], ["PT_SlopeAtLAT", `1:${(1 / r.gangway.slope).toFixed(2)}`], ["PT_Chords", gd?.desc], ["PT_TrussDepth_m", gd?.h], ["PT_ChordForce_kN", gd?.Nchord], ["PT_LiveDeflection_mm", gd ? gd.dLive * 1000 : undefined], ["PT_Frequency_Hz", gd?.f1], ["PT_Standard", "AS 3962 Cl 3.6, 4.5; AS/NZS 1664.1 / AS 4100"]]);
+      const u = [run / len, 0, rise / len], nrm = [-rise / len, 0, run / len];
+      const at = (xl, zl, y) => [it.x0 + u[0] * xl + nrm[0] * zl, (it.y || 0) + y, it.z0 + u[2] * xl + nrm[2] * zl];
+      const matG = gd?.alu ? "Aluminium 6061-T6" : "Steel C350L0, hot-dip galvanised";
+      const gProps = [["PT_Length_m", len], ["PT_ClearWidth_m", it.w], ["PT_SlopeAtLAT", `1:${(1 / r.gangway.slope).toFixed(2)}`], ["PT_Chords", gd?.desc], ["PT_TrussDepth_m", gd?.h], ["PT_Panels", gd?.n], ["PT_ChordForce_kN", gd?.Nchord], ["PT_LiveDeflection_mm", gd ? gd.dLive * 1000 : undefined], ["PT_Frequency_Hz", gd?.f1], ["PT_Joints", gd ? (gd.alu ? (gd.welded ? "welded (HAZ design)" : "bolted") : "welded steel") : undefined], ["PT_Standard", "AS 3962 Cl 3.6, 4.5; AS/NZS 1664.1 / AS 4100; AS/NZS 1170.1"]];
+      if (!gd?.truss) {
+        const dir = add(`IFCDIRECTION((${n(run / len)},0.,${n(rise / len)}))`);
+        const e = element("IFCBEAM", `gangway:${it.name}:${pname}`, it.name, "Gangway (truss)", placement(it.x0, it.y || 0, it.z0), extrude(rectProfile("Gangway", 0.15, it.w), len, dir), ",.BEAM.", matG);
+        props(e, "PT_Design", gProps);
+      } else {
+        const sc = len / gd.L, yc = gd.w / 2;
+        const secOf = (grp) => gd.sel[grp === "top" || grp === "bottom" ? "chord" : grp === "post" ? "post" : "diag"];
+        const profs = {};
+        const prof = (sec) => (profs[sec.join("x")] ||= hollow(`${sec[0]}x${sec[1]}x${sec[2]}`, ...sec));
+        const roleName = { top: "Top chord", bottom: "Bottom chord", post: "Post", diagonal: "Diagonal" };
+        const row = (grp) => gd.members.find((m) => m.role.toLowerCase().startsWith(grp === "top" ? "top" : grp === "bottom" ? "bottom" : grp === "post" ? "posts" : "diag"));
+        [-1, 1].forEach((side, si) => gd.truss.mem.forEach((m, k) => {
+          const [xi, zi] = gd.truss.nodes[m.i], [xj, zj] = gd.truss.nodes[m.j];
+          const g = along(at(xi * sc, zi, side * yc), at(xj * sc, zj, side * yc), prof(secOf(m.g)));
+          const e = element("IFCMEMBER", `gw:${si}:${k}:${pname}`, `${it.name} ${si ? "R" : "L"} ${roleName[m.g]} ${k + 1}`, row(m.g)?.desc || "", g.pl, g.shape, m.g === "top" || m.g === "bottom" ? ",.CHORD." : m.g === "post" ? ",.POST." : ",.BRACE.", matG);
+          props(e, "PT_Design", [["PT_Section", row(m.g)?.desc], ["PT_DesignRatio", row(m.g)?.u], ["PT_Role", roleName[m.g]]]);
+        }));
+        for (let i = 0; i <= gd.n; i++) {
+          const zb = -0.04 - gd.sel.beam[0] / 2000;
+          const g = along(at(i * gd.a * sc, zb, -yc), at(i * gd.a * sc, zb, yc), prof(gd.sel.beam));
+          element("IFCMEMBER", `gwbeam:${i}:${pname}`, `${it.name} cross beam ${i + 1}`, gd.members[4].desc, g.pl, g.shape, ",.MEMBER.", matG);
+        }
+        // deck as one plate on the cross beams
+        const dk = along(at(0, -0.02 - gd.plank.d / 2000, 0), at(len, -0.02 - gd.plank.d / 2000, 0), rectProfile("Deck", gd.plank.d / 1000, gd.w - 0.1));
+        const e = element("IFCPLATE", `gwdeck:${pname}`, `${it.name} deck`, `Extruded 6061-T6 planks ${gd.plank.d} mm`, dk.pl, dk.shape, ",.SHEET.", "Aluminium 6061-T6");
+        props(e, "PT_Design", gProps);
+        // hinge pins at the shore end, roller axles at the pontoon end
+        [-1, 1].forEach((side, si) => {
+          for (const [key, x, d, nm] of [["hinge", 0, gd.hinge.pin.d, "Hinge pin"], ["roller", len, gd.rollers.axle.d, "Roller axle"]]) {
+            const c2 = add(`IFCAXIS2PLACEMENT2D(${add("IFCCARTESIANPOINT((0.,0.))")},$)`);
+            const pr = add(`IFCCIRCLEPROFILEDEF(.AREA.,'Pin',${c2},${n(d / 2000)})`);
+            const g = along(at(x, -0.1, side * yc - 0.06), at(x, -0.1, side * yc + 0.06), pr);
+            const f = add(`IFCMECHANICALFASTENER(${s(guid(`${key}:${si}:${pname}`))},${own},${s(`${nm} ${si ? "R" : "L"}`)},${s(`Ø${d} stainless A4-70`)},'Pin',${g.pl},${g.shape},$,${n(d / 1000)},0.12,.USERDEFINED.)`);
+            contained.push(f); (byMat["Stainless steel A4-70"] ||= []).push(f);
+            props({ ref: f, key: `${key}:${si}` }, "PT_Design", key === "hinge" ? [["PT_Vertical_kN", gd.hinge.V], ["PT_Horizontal_kN", gd.hinge.Hf], ["PT_LugThickness_mm", gd.hinge.lugT]] : [["PT_Vertical_kN", gd.rollers.V], ["PT_WheelRating_kN", gd.rollers.wheelWLL], ["PT_Runway_m", gd.rollers.runway]]);
+          }
+        });
+      }
     }
   }
   add(`IFCRELCONTAINEDINSPATIALSTRUCTURE(${s(guid("cont:" + pname))},${own},$,$,(${contained.join(",")}),${storey})`);

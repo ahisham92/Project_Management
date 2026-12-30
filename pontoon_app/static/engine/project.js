@@ -18,7 +18,7 @@ export const PRACTICAL = {
 const SECTION_DEFAULTS = {
   concrete: { D: 1.00, wall: 0.05, deck: 0.09, base: 0.05, fc: 40, density: 24.5, sdl: 0.25, mesh: 252, meshCover: 30 },
   attenuator: { D: 1.80, wall: 0.08, deck: 0.12, base: 0.12, ballast: 0.10, fc: 50, density: 24.5, sdl: 0.25, mesh: 393, meshCover: 40 },
-  framed: { frame: "aluminium", deck: "timber", floats: 2, floatW: null, floatH: 0.5, cover: 0.95, frameH: 0.25, sdl: 0.30, frameI: 4.0e-5, frameMr: 60 },
+  framed: { frame: "aluminium", deck: "timber", floats: 2, floatW: null, floatH: 0.5, cover: 0.95, frameH: 0.25, sdl: 0.30, frameI: 4.0e-5, frameJoints: "welded", joistSpacing: null, deckSpan: 0.45, timberGrade: "F17", stringer: null },
   modular: { cube: 0.4, cubeMass: 7.0, sdl: 0.05, matEI: null, layers: null, ballast: null },
 };
 
@@ -48,7 +48,7 @@ export const DEFAULTS = {
   mooring: { type: "piles", spacing: 12, chainD: null, angle: 45 },
   seismic: { on: true, Z: 0.08, site: "De", Sp: 1.0, mu: 1.0 },
   connections: { grade: "A4-70", rodsPerSide: 2, rodD: null, guideGap: 0.05 },
-  gangway: { material: "aluminium", depth: null, chord: null, chordT: null, panel: 1.0, dead: 0.6, landingWidth: null },
+  gangway: { material: "aluminium", joints: "welded", depth: null, chord: null, chordT: null, panel: 1.0, dead: 0.6, landingWidth: null, deckDepth: 40, deckSkin: 3, deckPitch: 50 },
 };
 
 /** Fingers are lighter than the walkway they hang off. Concrete fingers: a shallower, thinner shell. */

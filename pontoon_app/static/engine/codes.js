@@ -239,8 +239,37 @@ export const BOLT = {
 };
 /** Square hollow sections, cold-formed C350L0 (AS/NZS 1163), for guide frames and gangway chords: [b, t]. */
 export const SHS = [[75, 4], [89, 5], [100, 5], [100, 6], [125, 6], [150, 6], [150, 9], [200, 9], [250, 9]];
-/** Aluminium 6061-T6 extrusions (AS/NZS 1664.1 Table 3.3(A)): characteristic tensile yield; φ for yield. */
-export const ALUMINIUM = { fty: 240, ftu: 260, E: 70000, phiY: 0.95, phiC: 0.85, src: "AS/NZS 1664.1 Table 3.3(A), Cl 3.4", check: true };
+/**
+ * Aluminium 6061-T6 extrusions, AS/NZS 1664.1 Table 3.3(A): unwelded and welded (within 25 mm of a
+ * weld, t ≤ 9.5 mm) strengths (MPa); resistance factors (Cl 3.4); fillet weld shear strength of the
+ * filler (Cl 7.3, Table 7.3); E for buckling.
+ */
+export const ALUMINIUM = {
+  fty: 240, ftu: 260, fsy: 140, fsu: 165, E: 70000, kt: 1.0, density: 2700,
+  ftyw: 105, ftuw: 165, fcyw: 105, fsuw: 100, haz: 25,
+  phiY: 0.95, phiU: 0.85, phiC: 0.85, phiB: 0.85, phiV: 0.90, phiW: 0.75, bearingPin: 1.5,
+  filler: { "4043": 80, "5356": 117, "5556": 138 },
+  src: "AS/NZS 1664.1 Table 3.3(A) (6061-T6 unwelded and welded), Cl 3.4, Section 7 (welded construction)",
+  check: true,
+};
+/** Aluminium SHS / RHS extrusions for gangway and frame members [h, b, t] (mm). Confirm stock with the extruder. */
+export const ALU_SHS = [[40, 40, 3], [50, 50, 3], [50, 50, 4], [65, 65, 3], [65, 65, 5], [75, 75, 4], [75, 75, 6], [100, 100, 4], [100, 100, 6], [125, 125, 6], [150, 150, 6], [150, 150, 8]];
+export const ALU_RHS = [[100, 50, 4], [125, 50, 4], [150, 50, 5], [150, 75, 5], [200, 75, 6], [200, 100, 6], [250, 100, 6], [250, 100, 8], [300, 100, 8], [300, 150, 8], [350, 150, 10]];
+/** Cold-formed C350L0 RHS / SHS (AS/NZS 1163) for steel gangways and frames [h, b, t]. */
+export const STEEL_SHS = [[50, 50, 3], [65, 65, 3], [75, 75, 4], [89, 89, 5], [100, 100, 5], [100, 100, 6], [125, 125, 6], [150, 150, 6], [150, 150, 9]];
+export const STEEL_RHS = [[100, 50, 3], [125, 75, 4], [150, 50, 5], [150, 100, 5], [200, 100, 5], [200, 100, 6], [250, 150, 6], [250, 150, 9], [300, 200, 8], [300, 200, 10]];
+/** Sawn hardwood frame members [depth, breadth] (mm), F-grade per TIMBER. */
+export const TIMBER_RECT = [[150, 50], [200, 50], [200, 75], [250, 75], [300, 75], [300, 100], [350, 100], [400, 100]];
+/** AS 4100 Cl 9.7.3.10 fillet welds: φ = 0.8 (SP), fuw = 490 MPa (E49XX), kr = 1. */
+export const STEEL_WELD = { phi: 0.8, fuw: 490, legs: [6, 8, 10, 12], src: "AS 4100 Cl 9.7.3.10 (SP category, E49XX)" };
+/** Pins and axles: stainless A4-70 (fuf 700, 0.2 % proof 450 MPa), double shear on the plain shank. */
+export const PIN = { sizes: [16, 20, 24, 30, 36, 42, 48, 56], fuf: 700, fy: 450, phiV: 0.8, phiM: 0.9, src: "AS 4100 Cl 9.3.2.1 (shank in shear, φ = 0.8), Cl 5.1 (pin in bending, φ = 0.9), stainless A4-70 (ISO 3506)", check: true };
+/** AS/NZS 1170.1 Table 3.3 barrier actions, occupancy C3 (areas open to crowds): top-edge 0.75 kN/m horizontal and vertical. */
+export const HANDRAIL = { horizontal: 0.75, vertical: 0.75, infill: 1.0, src: "AS/NZS 1170.1 Table 3.3 (C3, top edge 0.75 kN/m; infill 1.0 kPa)", check: true };
+/** Restraint of compression members, AS 4100 Cl 6.6.3: 2.5 % of the member force. Used for the gangway's U-frame posts. */
+export const RESTRAINT = { factor: 0.025, src: "AS 4100 Cl 6.6.3 (restraint force 0.025 N*); U-frame per BS 5400-3 Cl 9.6.4 / EN 1993-2 Cl 6.3.4.2" };
+/** Gangway roller and hinge friction coefficient (seized roller sliding on a stainless runway), project value. */
+export const GANGWAY_ROLLER = { mu: 0.2, margin: 0.3, src: "Project criterion: μ = 0.2 at a seized roller; 300 mm extra runway each end", check: true };
 /** Gangway serviceability and comfort, project criteria (no AS value). */
 export const GANGWAY_SLS = { deflection: 300, frequency: 3.0, deadKPa: 0.6, src: "Project criteria: live deflection ≤ span/300, first vertical frequency ≥ 3 Hz (pedestrian comfort)", check: true };
 
@@ -254,6 +283,14 @@ export const CHAIN = {
   fos: 3.0,       // MBL / maximum tension, intact, static analysis of a small-craft mooring
   src: "DNV-OS-E302 Ch 2 Sec 2 (R3 studless); FOS 3 on MBL for a static catenary", check: true,
 };
+/** Bow shackles, alloy, bolt type (Green Pin G-4163 / Crosby G-2130 class): [WLL t, body Ø, pin Ø, inside width] mm. MBS = 6 × WLL. */
+export const SHACKLE = {
+  sizes: [[2, 13, 16, 20], [3.25, 16, 19, 27], [4.75, 19, 22, 32], [6.5, 22, 25, 37], [8.5, 25, 28, 43], [9.5, 28, 32, 46], [12, 32, 35, 52], [13.5, 35, 38, 57], [17, 38, 42, 60], [25, 45, 50, 74], [35, 50, 57, 83], [42.5, 57, 65, 95], [55, 65, 70, 105], [85, 75, 83, 127], [120, 89, 95, 146]],
+  endLink: 1.6, // the pin goes through an enlarged end link, clear width about 1.6 d
+  src: "Manufacturer's tables (MBS = 6 × WLL, EN 13889 / US Fed. Spec. RR-C-271); corrosion of the body as for the chain", check: true,
+};
+/** Mooring padeye and attachment: G350 plate (AS/NZS 3678), fu = 450 MPa; through-bolted with a backing plate. */
+export const PADEYE = { fy: 350, fu: 450, plates: [16, 20, 25, 32, 40], src: "AS 4100 Cl 7.2, 9.2.2.4, 9.7.3.10; AS 3600 Cl 9.3.3 (punching), Cl 12.6 (bearing)" };
 export const ANCHOR = { mu: { sand: 0.5, clay: 0.3 }, fos: 1.5, gammaC: 24.0, src: "Dead-weight block on the seabed: sliding with friction μ, FOS 1.5", check: true };
 /** AS 3962 Cl 3.1.2 fairway between berth ends: at least 1.5 × the design vessel length (1.75 L preferred). */
 export const FAIRWAY = { factor: 1.5, preferred: 1.75, src: "AS 3962 Cl 3.1.2 (fairway ≥ 1.5 L, 1.75 L preferred)" };

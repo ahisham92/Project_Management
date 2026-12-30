@@ -167,6 +167,22 @@
       Change the plan's size under Inputs, Sensors plan.</p>
   </div>
 </div>
+<div class="card" style="margin-top:16px">
+  <div class="card-head"><div><h2>Ways to pay for it</h2>
+    <p class="small muted" style="margin-top:2px">The same plan bought outright, phased, or rented from a supplier. Present values at {{ '%.0f' | format(c['rate'] * 100) }}% a year.</p></div></div>
+  <div class="card-body table-scroll">
+    <table class="table mt-funding">
+      <thead><tr><th></th><th class="right">Up front</th><th class="right">Cost (PV)</th><th class="right">Pays back (PV)</th><th class="right">Net present value</th></tr></thead>
+      <tbody>{% for o in r['funding'] %}
+        <tr{% if o['best'] %} class="mt-options-best"{% endif %}><td><strong>{{ o['title'] }}</strong>{% if o['best'] %} <span class="badge good">Best</span>{% endif %}<br><small class="muted">{{ o['what'] }}</small></td>
+          <td class="right tabular">{{ money(o['upfront']) if o['upfront'] else '—' }}</td>
+          <td class="right tabular">{{ money(o['cost_pv']) }}</td>
+          <td class="right tabular">{{ money(o['gain_pv']) }}</td>
+          <td class="right tabular">{{ money(o['npv']) }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
 </section>
 
 <section class="mt-panel" data-tab="Assumed data" data-slug="data">

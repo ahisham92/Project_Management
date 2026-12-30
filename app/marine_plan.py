@@ -258,6 +258,10 @@ def plan_inputs() -> list[dict[str, Any]]:
          "source": "1 is the plan as laid out; 2 doubles every count."},
         {"key": "plan_platform", "label": "Software, hosting and a monitoring engineer", "unit": "USD a year", "default": PLATFORM,
          "source": "Indicative: a monitoring software licence and a share of an engineer's time."},
+        {"key": "plan_service_margin", "label": "Renting the monitoring as a service, against owning it", "unit": "% of owning",
+         "default": round(SERVICE_MARGIN * 100),
+         "source": "Monitoring as a service bundles the kit, its renewal and the watching into a yearly fee; suppliers price it "
+                   "about 10 to 30% above what owning would cost, for no money up front. Indicative."},
     ]
     for key, c in {**CATALOGUE, **SUPPORT}.items():
         out += [
@@ -456,7 +460,54 @@ def assess(asset: Any, elements: Iterable[Any], rates: dict[str, float], given: 
         nxt["marginal"] = (nxt["benefit"] - prev["benefit"]) / extra if extra > 0 else None
     best = max(options, key=lambda o: o["npv"])
     return {"layout": lay, "cost": cost, "benefit": gain, "roi": (gain["total"] - cost["total"]) / cost["total"] if cost["total"] else 0,
-            "npv": gain["pv"] - cost["pv"], "payback": payback, "options": options, "best": best}
+            "npv": gain["pv"] - cost["pv"], "payback": payback, "options": options, "best": best,
+            "funding": funding(cost, gain, life, given)}
+
+
+SERVICE_MARGIN = 1.2   # a monitoring-as-a-service fee runs about a fifth above owning the same kit
+PHASE_YEARS = 3        # a phased plan buys the rest this many years later
+PHASE_FIRST = 0.5      # and starts with this share of the kit: the sensors on the most critical elements
+PHASE_REACH = 0.6      # which see this share of what the whole plan sees, until the rest arrives
+
+
+def funding(cost: dict[str, Any], gain: dict[str, Any], life: int, given: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Ways to pay for the plan: buy it all now, phase it, or rent it as a service. Each with the
+    money up front, the cost and return in present value, and the net; the best net is marked."""
+    rate = cost["rate"]
+    annuity = sum(1 / (1 + rate) ** y for y in range(1, life + 1)) or 1
+    margin = _num(given, "plan_service_margin", SERVICE_MARGIN * 100) / 100
+    later = 1 / (1 + rate) ** PHASE_YEARS
+    early = sum(1 / (1 + rate) ** y for y in range(1, PHASE_YEARS + 1))
+    phased_cost = cost["pv"] - (1 - PHASE_FIRST) * cost["capex"] * (1 - later)
+    phased_gain = gain["pv"] - gain["per_year_in_life"] * (1 - PHASE_REACH) * early
+    fee = cost["pv"] * margin / annuity
+    out = [
+        {"key": "own", "title": "Buy it all now", "upfront": cost["capex"], "cost_pv": cost["pv"], "gain_pv": gain["pv"],
+         "what": "The whole plan from day one; you own the kit, renew it and pay the visits and data."},
+        {"key": "phased", "title": f"Phase it over {PHASE_YEARS} years", "upfront": round(PHASE_FIRST * cost["capex"]),
+         "cost_pv": phased_cost, "gain_pv": phased_gain,
+         "what": f"Half the kit now on the most critical elements, the rest in year {PHASE_YEARS}; "
+                 f"it sees about {round(PHASE_REACH * 100)}% as much until then, and the first results prove the case."},
+        {"key": "service", "title": "Rent it as a service", "upfront": 0, "cost_pv": cost["pv"] * margin, "gain_pv": gain["pv"],
+         "fee": round(fee),
+         "what": f"A supplier installs, owns, renews and watches the sensors for about {money_words(fee)} a year: "
+                 f"nothing up front, but about {round((margin - 1) * 100)}% dearer over the life."},
+    ]
+    for o in out:
+        o["cost_pv"], o["gain_pv"] = round(o["cost_pv"]), round(o["gain_pv"])
+        o["npv"] = o["gain_pv"] - o["cost_pv"]
+    best = max(out, key=lambda o: o["npv"])
+    for o in out:
+        o["best"] = o is best
+    return out
+
+
+def money_words(x: float) -> str:
+    if x >= 1e6:
+        return f"${x / 1e6:,.1f}M"
+    if x >= 1e3:
+        return f"${x / 1e3:,.0f}k"
+    return f"${x:,.0f}"
 
 
 # --- the sensors over the years: assumed readings and the maintenance check -------------------

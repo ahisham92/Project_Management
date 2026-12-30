@@ -187,3 +187,17 @@ def test_each_risk_offers_ways_to_meet_it(signed_in, berth):
     assert by["accept"]["left"] == 2_000_000 and by["early"]["left"] == 600_000
     assert by["insure"]["upfront"] == round(2 * 400_000 * 1.3)
     assert by["early"]["best"] and sum(o["best"] for o in out) == 1
+
+
+def test_sensors_plan_offers_ways_to_pay(signed_in, berth):
+    from app import marine_plan
+    demo, _, _ = berth
+    page = signed_in.get(demo + "/plan").get_data(as_text=True)
+    assert "Ways to pay for it" in page and "Rent it as a service" in page
+    cost = {"rate": 0.08, "pv": 1_000_000, "capex": 600_000}
+    gain = {"pv": 5_000_000, "per_year_in_life": 300_000}
+    out = {o["key"]: o for o in marine_plan.funding(cost, gain, 50)}
+    assert out["service"]["upfront"] == 0 and out["service"]["cost_pv"] == 1_200_000
+    assert out["phased"]["upfront"] == 300_000 and out["phased"]["cost_pv"] < 1_000_000
+    assert out["phased"]["gain_pv"] < 5_000_000
+    assert sum(o["best"] for o in out.values()) == 1

@@ -10,6 +10,7 @@ import { G, waterplane, initial } from "./hydro.js";
 import { beamWinkler } from "./fe.js";
 import { section } from "./model.js";
 import { sectionDefaults } from "./project.js";
+import { anchorDesign } from "./anchors.js";
 
 const fx = (v, d = 2) => (Number.isFinite(v) ? (+v.toFixed(d)).toString() : "–");
 const mm = (m) => `${Math.round(m * 1000)} mm`;
@@ -79,7 +80,7 @@ export function connections(p, lay, floats, loads, berth, nPiles) {
   const Nx = ulsX / 2;                               // along-arm force through a joint
   const Trod = Mj / z / perSide + Nx / (2 * perSide);
   const Vh = (wY * span) / 2 / (2 * perSide);        // horizontal shear per rod
-  const Vv = (1.5 * C.DECK_LIVE.point) / (2 * perSide); // 4.5 kN at the joint, 1.5 × Q (AS/NZS 1170.0 Cl 4.2.2)
+  const Vv = (1.5 * C.deckLive(p).point) / (2 * perSide); // 4.5 kN at the joint, 1.5 × Q (AS/NZS 1170.0 Cl 4.2.2)
   const V = Math.hypot(Vh, Vv);
   const rod = cn.rodD ? { ...boltCapacity(+cn.rodD, grade) } : sizeRod(Trod, V, grade);
   const u = (V / rod.phiVf) ** 2 + (Trod / rod.phiNtf) ** 2;
@@ -97,6 +98,7 @@ export function connections(p, lay, floats, loads, berth, nPiles) {
     ],
     note: modular ? "Modular cubes are joined by the supplier's connector pins; use these actions to choose the pin and the number of connector rows." : "",
   }));
+  if (!lay.fingers) return { checks, joint: { Mj, Nx, Trod, V, rod, perSide, z, span }, finger: null };
   // finger joints: cantilever from the walkway, worst of berthing on the tip and the moored boat's
   // beam-on wind and current shared along the finger
   const { Fb, kf, boatX, Mb, Mw, Mf } = fingerRoot(p, lay, loads, berth);
@@ -271,17 +273,12 @@ export function mooringDesign(p, lay, floats, loads, levels, gw) {
     unit: "m", sense: "min", src: "Catenary: horizontal pull only at the anchor block",
     working: [`Chain length ${fx(chainLen, 1)} m (longest suspended length + ${fx(grounded, 1)} m on the bed); anchor ${fx(radius, 1)} m from the fairlead in plan`],
   }));
-  // dead-weight anchor block: slides on the seabed
-  const mu = C.ANCHOR.mu[p.piles.soil.type === "clay" ? "clay" : "sand"];
-  const Wsub = (C.ANCHOR.fos * gov.H) / mu;
-  const vol = Wsub / (C.ANCHOR.gammaC - gw);
-  const side = Math.ceil(Math.cbrt(vol) * 10) / 10;
-  checks.push(check("Moorings", "Anchor block sliding", gov.H, (mu * (side ** 3) * (C.ANCHOR.gammaC - gw)) / C.ANCHOR.fos, {
-    unit: "kN", src: C.ANCHOR.src,
-    working: [`Required submerged weight W' = FOS·H/μ = ${C.ANCHOR.fos} × ${fx(gov.H, 2)} / ${mu} = ${fx(Wsub, 1)} kN`, `Concrete block ${fx(side, 1)} m cube (${fx(side ** 3 * C.ANCHOR.gammaC / G, 1)} t in air)`],
-  }));
+  // anchor on the seabed: the chain lies on the bed there, so the pull is horizontal
+  const anchor = anchorDesign(p, m.anchor || "block", { T: gov.H, H: gov.H, V: 0 }, gw, { life });
+  checks.push(...anchor.checks);
+  const side = anchor.side || 1, Wsub = anchor.Wsub || 0, mu = anchor.mu || 0;
   // ---- fittings: shackles at both ends, the padeye on the pontoon, the U-bar in the block
-  const fit = mooringFittings(p, gov, d, loss, life, side);
+  const fit = mooringFittings(p, gov, d, loss, life, anchor.kind === "block" ? side : null);
   checks.push(...fit.checks);
   // the hanging chain is weight on the pontoon
   const walk = floats.walkway, sec = walk.sec;
@@ -300,7 +297,7 @@ export function mooringDesign(p, lay, floats, loads, levels, gw) {
   const xOf = (H) => chainLen - catenary(gov.h, H, w).s + catenary(gov.h, H, w).x;
   const dH = H0 * 0.05, kc = dH / (xOf(H0 + dH) - xOf(H0));
   const stiffness = 2 * kc * n; // both chains of each pair, all points
-  return { type: "chains", n, d, dEnd, w, mbl, rows, gov, chainLen, radius, grounded, block: { side, Wsub, mu }, checks, stiffness, angle, Vstatic, fittings: fit };
+  return { type: "chains", n, d, dEnd, w, mbl, rows, gov, chainLen, radius, grounded, anchor, block: { side, Wsub, mu, kind: anchor.kind }, checks, stiffness, angle, Vstatic, fittings: fit };
 }
 
 /**
@@ -355,6 +352,7 @@ export function mooringFittings(p, gov, chainD, loss, life, blockSide) {
     checks.push(check("Moorings", "Mooring connector on the cubes (supplier)", T, null, { unit: "kN", src: "Supplier's rated mooring connector", working: [`The cube supplier's mooring connector must be rated for T* = ${fx(T, 2)} kN at ${fx((ang * 180) / Math.PI, 0)}° below horizontal`] }));
   }
   // U-bar cast into the anchor block: two legs, corrosion on the exposed loop, development in the block
+  if (blockSide === null) return { checks, shackle, padeye: { ...pe, R, weld, lw, rods, s }, nib, ubar: null, T, angle: ang };
   const fcB = 32, cov = 75;
   let ub = null;
   for (const db of [20, 24, 28, 32, 36, 40]) {

@@ -57,15 +57,22 @@ function panelLoads(tr, pb, pt = () => 0) {
 }
 
 export function gangwayDesign(p, lay, floats, gangway, gw, env = {}) {
+  const alu = p.gangway.material !== "steel";
+  const prev = alu ? C.setAlloy(p.gangway.alloy || "6061-T6") : null;
+  try { return gangwayCore(p, lay, floats, gangway, gw, env); } finally { if (prev) C.setAlloy(prev); }
+}
+
+function gangwayCore(p, lay, floats, gangway, gw, env = {}) {
   const g = p.gangway, L = gangway.length, w = lay.gangwayW + 0.1; // w: truss centres (clear width + chords)
   const alu = g.material !== "steel", welded = !(alu && g.joints === "bolted");
   const E = alu ? C.ALUMINIUM.E : 200000, rho = alu ? C.ALUMINIUM.density : 7850;
-  const live = C.GANGWAY_LIVE[p.access === "restricted" ? "restricted" : "unrestricted"];
+  const live0 = C.GANGWAY_LIVE[p.access === "restricted" ? "restricted" : "unrestricted"];
+  const live = C.useOf(p) === "ferry" ? { ...live0, udl: Math.max(live0.udl, +p.design.crowd || C.USES.ferry.crowd) } : live0;
   const HR = C.HANDRAIL, Q = live.udl, P = live.point;
   const SQ = byArea(alu ? C.ALU_SHS : C.STEEL_SHS), RH = byArea(alu ? C.ALU_RHS : C.STEEL_RHS);
   const PO = byArea([...SQ, ...RH]); // posts: SHS, or RHS set deep across the gangway (U-frame bending)
   const cap = ([h, b, t], o) => (alu ? aluRHS(h, b, t, { ...o, welded: welded ? o.welded : "none" }) : steelRHS(h, b, t, o));
-  const matName = alu ? "6061-T6" : "C350L0";
+  const matName = alu ? C.ALUMINIUM.name.split(" ")[0] : "C350L0";
   const n = Math.max(2, 2 * Math.ceil(L / (2 * (+g.panel || 1.0)))), a = L / n;
   const wind = env.wind ? env.wind.q : 0;
   const plank = { d: +g.deckDepth || 40, ts: +g.deckSkin || 3, pitch: +g.deckPitch || 50, bp: 200 };
@@ -175,13 +182,58 @@ export function gangwayDesign(p, lay, floats, gangway, gw, env = {}) {
     return { kgPerM, kPa: (kgPerM * G) / 1000 / w + 0.10 };
   };
 
+  // ---------------------------------------------------------------- beam gangway (short spans)
+  // Two side stringers (RHS) as simply supported beams carry the cross beams and the deck; handrail
+  // posts cantilever from the cross-beam ends. Closed stringers: no lateral-torsional buckling.
+  const beamDesign = () => {
+    const STR = byArea([...RH, ...(alu ? [] : [])]).filter(([hh]) => hh >= 100);
+    const RAIL = 1.0; // handrail height above the deck (m)
+    let Gb = +g.dead || C.GANGWAY_SLS.deadKPa, pick = null;
+    for (let iter = 0; iter < 4; iter++) {
+      const qG = (Gb * w) / 2, qQ = (Q * w) / 2;
+      const Aw = 0.2 * RAIL + 0.3 + plank.d / 1000;                            // stringer, infill and deck edge
+      const wLat = wind * C.CD_WIND.rectangular * Aw * 1.8;
+      const M1 = ((1.2 * qG + 1.5 * qQ) * L * L) / 8, M2 = (1.2 * qG * L * L) / 8 + (1.5 * P * L) / 4;
+      const Mx = Math.max(M1, M2), V = Math.max(((1.2 * qG + 1.5 * qQ) * L) / 2, (1.2 * qG * L) / 2 + 1.5 * P);
+      const MxW = ((1.2 * qG + 0.4 * qQ) * L * L) / 8, MyW = (wLat * L * L) / 8 / 2;
+      const Mpost = 1.5 * HR.horizontal * a * RAIL;
+      const post = lightest(SQ, (s0) => cap(s0, { welded: "ends" }).phiMx >= Mpost && weldU(boxWeld(s0[0], s0[1], { M: Mpost, V: 1.5 * HR.horizontal * a }).f, s0[2]) <= 1);
+      const Mdeck = Math.max(((1.2 * Gb + 1.5 * Q) * a * w * w) / 8, (1.2 * Gb * a * w * w) / 8 + (1.5 * P * w) / 4);
+      const Vdeck = Math.max(((1.2 * Gb + 1.5 * Q) * a * w) / 2, (1.2 * Gb * a * w) / 2 + 1.5 * P);
+      const beamOK = (s0) => { const u0 = cap(s0, {}), uw = cap(s0, { welded: "ends" }); return Math.max((Mdeck + Mpost) / u0.phiMx, Mpost / uw.phiMx, Vdeck / uw.phiVx) <= 1; };
+      const cb = lightest(RH, beamOK);
+      let res = null;
+      for (const st of STR) {
+        const c0 = cap(st, { welded: welded ? "within" : "none" });
+        const u = Math.max(Mx / c0.phiMx, V / c0.phiVx, MxW / c0.phiMx + MyW / c0.phiMy);
+        const dLive = (5 * qQ * L ** 4) / (384 * c0.EIx);
+        const mkg = (areaOf(st) / 1e6) * rho;
+        const kgPerM = 2 * mkg + ((n + 1) * (w * (areaOf(cb) / 1e6) * rho + 2 * RAIL * (areaOf(post) / 1e6) * rho)) / L + 2 * (areaOf([50, 50, 3]) / 1e6) * rho + (plank.kPa * 1000 / G) * w;
+        const kPa = (kgPerM * G) / 1000 / w + 0.10;
+        const f1 = (Math.PI / (2 * L * L)) * Math.sqrt((2 * c0.EIx) / ((Gb * w) / G));
+        res = { st, c0, u, dLive, f1, kgPerM, kPa, Mx, V, MxW, MyW, wLat, Aw, post, cb, Mpost, Mdeck, Vdeck, qG, qQ, Gb };
+        if (u <= 1 && dLive <= L / C.GANGWAY_SLS.deflection && f1 >= C.GANGWAY_SLS.frequency) break;
+      }
+      pick = res;
+      if (res.kPa <= Gb + 1e-9) break;
+      Gb = Math.ceil(res.kPa * 20) / 20;
+    }
+    pick.ok = pick.u <= 1 && pick.dLive <= L / C.GANGWAY_SLS.deflection && pick.f1 >= C.GANGWAY_SLS.frequency && pick.kPa <= pick.Gb + 1e-9;
+    pick.reac = pick.V; pick.reacSLS = ((pick.qG + pick.qQ) * L) / 2; pick.RAIL = RAIL;
+    return pick;
+  };
+
   // ---------------------------------------------------------------- search
   const lightest = (list, ok) => list.find(ok) || list[list.length - 1];
+  const gType = g.type === "truss" || g.type === "beam" ? g.type : "auto";
+  const beamR = gType === "beam" || (gType === "auto" && L <= C.GANGWAY_BEAM.autoSpan) ? beamDesign() : null;
+  const useBeam = !!beamR && (gType === "beam" || beamR.ok);
   const chords = SQ.filter(([h]) => h <= 150 && h >= 50);
   const given = +g.chord > 0 ? [[+g.chord, +g.chord, +g.chordT || (alu ? 6 : 5)]] : chords;
   const depths = +g.depth > 0 ? [+g.depth] : [1.1, 1.2, 1.3, 1.4, 1.5];
   let Gk = +g.dead || C.GANGWAY_SLS.deadKPa, best = null;
-  for (let iter = 0; iter < 4; iter++) {
+  if (useBeam) Gk = beamR.Gb;
+  for (let iter = 0; iter < 4 && !useBeam; iter++) {
     best = null;
     outer: for (const h of depths) {
       const T = trial(h, Gk);
@@ -214,17 +266,44 @@ export function gangwayDesign(p, lay, floats, gangway, gw, env = {}) {
     if (sw.kPa <= Gk + 1e-9) break;
     Gk = Math.ceil(sw.kPa * 20) / 20;
   }
-  const { T, sel, c: K, d: D, f1, sw } = best;
+  let T, sel, K, D, f1, sw;
+  if (useBeam) {
+    T = { reac: beamR.reac, reacSLS: beamR.reacSLS, h: beamR.RAIL, qG: beamR.qG, qQ: beamR.qQ, F: null, ld: 0 };
+    sel = { stringer: beamR.st, post: beamR.post, beam: beamR.cb, chord: beamR.st };
+    K = { wLat: beamR.wLat };
+    D = { dLive: beamR.dLive, EIeff: 2 * beamR.c0.EIx }; f1 = beamR.f1; sw = { kgPerM: beamR.kgPerM, kPa: beamR.kPa };
+  } else ({ T, sel, c: K, d: D, f1, sw } = best);
   const h = T.h, checks = [];
-  const desc = `${alu ? "SHS" : "SHS"} ${sel.chord[0]} × ${sel.chord[2]} ${matName} chords`;
-  const weldNote = alu ? (welded ? "Welded: strengths in the heat-affected zone (Ftyw 105 MPa) wherever a weld is on the member" : "Bolted: unwelded strengths, net section at the bolt holes") : "Steel C350L0, AS 4100";
+  const desc = useBeam ? `RHS ${sel.stringer.join(" × ")} ${matName} stringers (beam gangway)` : `SHS ${sel.chord[0]} × ${sel.chord[2]} ${matName} chords`;
+  const weldNote = alu ? (welded ? "Welded: strengths in the heat-affected zone (${matName} Ftyw ${C.ALUMINIUM.ftyw} MPa) wherever a weld is on the member" : "Bolted: unwelded strengths, net section at the bolt holes") : "Steel C350L0, AS 4100";
   const head = [
     `Span ${fx(L, 2)} m, truss centres ${fx(w, 2)} m, depth ${fx(h, 2)} m, ${n} panels of ${fx(a, 3)} m (Pratt truss, verticals at every panel point)`,
     `G = ${fx(Gk, 2)} kPa (self-weight ${fx(sw.kPa, 2)} kPa incl. 0.10 kPa fittings) → ${fx(T.qG, 3)} kN/m per truss; Q = ${Q} kPa → ${fx(T.qQ, 3)} kN/m per truss, or ${P} kN (AS 3962 Cl 4.5); handrail ${HR.vertical} kN/m down and ${HR.horizontal} kN/m sideways (${HR.src})`,
     `${weldNote}`,
   ];
-  // chord forces for the legacy fields
-  const Nchord = Math.max(T.F.top.c, T.F.bottom.t);
+  const Nchord = useBeam ? 0 : Math.max(T.F.top.c, T.F.bottom.t);
+  if (useBeam) {
+    const B0 = beamR, c0 = B0.c0, sm = alu ? "AS/NZS 1664.1 Cl 3.4.2, 3.4.16, 3.4.18, 3.4.20, 7.2" : "AS 4100 Cl 5.1, 5.2, 5.11, 8.3";
+    const bhead = [`Beam gangway: span ${fx(L, 2)} m, stringers ${fx(w, 2)} m apart, cross beams at ${fx(a, 3)} m (${n} bays)`,
+      `G = ${fx(Gk, 2)} kPa (self-weight ${fx(sw.kPa, 2)} kPa incl. 0.10 kPa fittings) → ${fx(B0.qG, 3)} kN/m per stringer; Q = ${Q} kPa → ${fx(B0.qQ, 3)} kN/m, or ${P} kN on one stringer (AS 3962 Cl 4.5)`, weldNote];
+    checks.push(check("Gangway", "Stringers: bending, shear and wind", B0.u, 1, {
+      src: sm,
+      working: [...bhead,
+        `M* = max[(1.2G + 1.5Q)L²/8, 1.2G L²/8 + 1.5P L/4] = ${fx(B0.Mx, 2)} kN·m; V* = ${fx(B0.V, 2)} kN`,
+        `Wind (1.2G + Wu + 0.4Q): w = ${fx(B0.wLat, 3)} kN/m on both stringers → My* = ${fx(B0.MyW, 2)} kN·m each with Mx* = ${fx(B0.MxW, 2)} kN·m`,
+        `${c0.desc}${alu && welded ? " (cross beams welded along it: HAZ strengths)" : ""}: φMx ${fx(c0.phiMx, 2)}, φMy ${fx(c0.phiMy, 2)} kN·m, φV ${fx(c0.phiVx, 1)} kN → ${fx(B0.u, 3)}`],
+    }));
+    checks.push(check("Gangway", "Handrail posts (cantilevers)", B0.Mpost, cap(B0.post, { welded: "ends" }).phiMx, {
+      unit: "kN·m", src: `${sm}; ${HR.src}`, working: [`1.5 × ${HR.horizontal} kN/m × ${fx(a, 3)} m at ${B0.RAIL} m: M* = ${fx(B0.Mpost, 3)} kN·m; ${cap(B0.post, {}).desc}`],
+    }));
+    checks.push(check("Gangway", "Cross beams under the deck", Math.max((B0.Mdeck + B0.Mpost) / cap(B0.cb, {}).phiMx, B0.Vdeck / cap(B0.cb, { welded: "ends" }).phiVx), 1, {
+      src: sm, working: [`Span ${fx(w, 2)} m at ${fx(a, 3)} m: M* = ${fx(B0.Mdeck, 3)} kN·m + post moment ${fx(B0.Mpost, 3)} kN·m; V* ${fx(B0.Vdeck, 2)} kN; ${cap(B0.cb, {}).desc}`],
+    }));
+    checks.push(check("Gangway", "Live load deflection", D.dLive, L / C.GANGWAY_SLS.deflection, { unit: "m", src: C.GANGWAY_SLS.src, working: [`δ = 5 qQ L⁴ / 384 EI = ${fx(D.dLive * 1000, 1)} mm ≤ L/${C.GANGWAY_SLS.deflection}`] }));
+    checks.push(check("Gangway", "First vertical frequency", f1, C.GANGWAY_SLS.frequency, { unit: "Hz", sense: "min", src: C.GANGWAY_SLS.src, working: [`f1 = (π/2L²)√(2EI/m) = ${fx(f1, 2)} Hz`] }));
+    checks.push(check("Gangway", "Dead load allowed covers the self-weight", sw.kPa, Gk, { unit: "kPa", src: "AS/NZS 1170.0; members as designed", working: [`${fx(sw.kgPerM, 1)} kg/m → ${fx(sw.kPa, 3)} kPa; design uses ${fx(Gk, 2)} kPa`] }));
+  }
+  if (!useBeam) {
   checks.push(check("Gangway", "Top chord: compression with handrail load (U-frame)", K.uTop, 1, {
     src: `${alu ? "AS/NZS 1664.1 Cl 3.4.7, 3.4.9, 4.1.1, 7.2.2" : "AS 4100 Cl 6.3.3, 8.4"}; ${C.RESTRAINT.src}`,
     working: [...head,
@@ -275,6 +354,7 @@ export function gangwayDesign(p, lay, floats, gangway, gw, env = {}) {
     working: [`Members, deck planks and 0.10 kPa fittings: ${fx(sw.kgPerM, 1)} kg/m → ${fx(sw.kPa, 3)} kPa over ${fx(w, 2)} m; design uses ${fx(Gk, 2)} kPa`],
   }));
 
+  }
   // ---------------------------------------------------------------- deck planks
   const U = UNWELDED(), pl = plank;
   const Ipl = 2 * pl.bp * pl.ts * ((pl.d - pl.ts) / 2) ** 2 + (2 * pl.bp * pl.ts ** 3) / 12, Zpl = Ipl / (pl.d / 2);
@@ -284,7 +364,7 @@ export function gangwayDesign(p, lay, floats, gangway, gw, env = {}) {
   const dPl = (P * 1e3 * (a * 1000) ** 3) / (48 * C.ALUMINIUM.E * Ipl) / 1000;
   checks.push(check("Gangway", "Deck planks: bending between cross beams", Mpl, phiMpl, {
     unit: "kN·m", src: "AS/NZS 1664.1 Cl 3.4.2, 3.4.16 (unwelded extrusion)",
-    working: [`Extruded 6061-T6 plank ${pl.d} mm deep, ${pl.ts} mm skins, webs at ${pl.pitch} mm; one ${pl.bp} mm plank takes the whole ${P} kN`,
+    working: [`Extruded ${alu ? matName : "6061-T6"} plank ${pl.d} mm deep, ${pl.ts} mm skins, webs at ${pl.pitch} mm; one ${pl.bp} mm plank takes the whole ${P} kN`,
       `I = ${fx(Ipl / 1e6, 3)} × 10⁶ mm⁴ (skins only), Z = ${fx(Zpl / 1e3, 1)} × 10³ mm³; skin b/t ${fx((pl.pitch - pl.ts) / pl.ts, 1)} → φF = ${fx(fpl, 0)} MPa, φM = ${fx(phiMpl, 3)} kN·m`,
       `M* = max(1.2G b a²/8 + 1.5P a/4, (1.2G + 1.5Q) b a²/8) = ${fx(Mpl, 3)} kN·m over ${fx(a, 3)} m`],
   }));
@@ -294,7 +374,11 @@ export function gangwayDesign(p, lay, floats, gangway, gw, env = {}) {
 
   // ---------------------------------------------------------------- joints
   const joints = {};
-  if (welded) {
+  if (useBeam) {
+    const pw = boxWeld(sel.post[0], sel.post[1], { M: beamR.Mpost, V: 1.5 * HR.horizontal * a }), wP = weldFor(pw.f, sel.post[2]);
+    joints.post = { ...pw, weld: wP };
+    checks.push(check("Gangway", "Post base welds", pw.f, wP.perMm, { unit: "kN/mm", src: alu ? "AS/NZS 1664.1 Cl 7.3" : C.STEEL_WELD.src, working: [`M* ${fx(beamR.Mpost, 3)} kN·m on ${sel.post[0]} × ${sel.post[1]}: ${fx(pw.f, 4)} kN/mm ≤ ${wP.leg} mm fillet ${fx(wP.perMm, 4)} kN/mm`] }));
+  } else if (welded) {
     const bd = sel.diag[1], Lw = 2 * bd + (2 * bd) / T.sinT, Nd = Math.max(T.F.diagonal.t, T.F.diagonal.c);
     const fD = Nd / Lw, wD = weldFor(fD, sel.diag[2]);
     joints.diagonal = { Lw, f: fD, weld: wD };
@@ -375,40 +459,56 @@ export function gangwayDesign(p, lay, floats, gangway, gw, env = {}) {
 
   // ---------------------------------------------------------------- the landing pontoon (as before, with the designed dead load)
   const walk = floats.walkway;
-  const acc = C.FLOTATION[p.access] || C.FLOTATION.unrestricted;
+  const acc = C.floatLoads(p);
   const qGt = Gk * w, qF = acc.flotation * w, R = ((qGt + qF) * L) / 2;
-  const landingAt = (B, kind = p.type) => {
-    const sec = B === lay.walkW && kind === p.type ? walk.sec : section(kind, kind === p.type ? p.section : sectionDefaults("concrete"), B);
+  const landingAt = (B, kind = p.type, D = null) => {
+    const base = kind === p.type ? p.section : sectionDefaults("concrete");
+    const sec = B === lay.walkW && kind === p.type && D === null ? walk.sec : section(kind, D === null ? base : { ...base, D }, B);
     const ini = initial(sec.rects, sec.w, sec.zg, gw * sec.cover);
     const kW = gw * sec.cover * waterplane(sec.rects, ini.T).b;
     const qf = acc.flotation * B;
     const r = beamWinkler({ L: lay.moduleL, EI: sec.EI, k: kW, n: 60 }, [{ x: 0, P: R }], () => qf);
-    return { B, kind, sec, T: ini.T, kW, qf, sink: r.w[0], top: sec.top - ini.T - r.w[0] };
+    return { B, kind, sec, T: ini.T, kW, qf, sink: r.w[0], top: sec.top - ini.T - r.w[0], deeper: D !== null };
   };
   const givenW = +p.gangway.landingWidth > 0;
-  const widen = (kind, Bmax) => {
-    let l = landingAt(lay.walkW, kind);
-    while (l.top < C.FREEBOARD.reserve && l.B < Bmax) l = landingAt(Math.round((l.B + 0.1) * 10) / 10, kind);
+  const widen = (kind, Bmax, D = null) => {
+    let l = landingAt(lay.walkW, kind, D);
+    while (l.top < C.FREEBOARD.reserve && l.B < Bmax) l = landingAt(Math.round((l.B + 0.1) * 10) / 10, kind, D);
     return l;
+  };
+  // a heavy crowd sinks the landing however wide it is: then a deeper landing module (box sections), up to 2.5 m
+  const deepen = (kind) => {
+    const base = kind === p.type ? p.section : sectionDefaults("concrete");
+    if (!(kind === "concrete" || kind === "attenuator" || (kind === "steel" && (base.form || "box") === "box"))) return null;
+    for (let D = Math.round(((+base.D || 1) + 0.1) * 10) / 10; D <= 2.5 + 1e-9; D = Math.round((D + 0.1) * 10) / 10) {
+      const l = widen(kind, Math.max(lay.walkW, 4), D);
+      if (l.top >= C.FREEBOARD.reserve) return l;
+    }
+    return null;
   };
   let landR;
   if (givenW) landR = landingAt(+p.gangway.landingWidth, p.gangway.landingKind || p.type);
   else {
     landR = widen(p.type, 8);
     if (landR.top < C.FREEBOARD.reserve && p.type !== "concrete" && p.type !== "attenuator") landR = widen("concrete", 8);
+    if (landR.top < C.FREEBOARD.reserve) landR = deepen(p.type) || deepen("concrete") || landR;
   }
   checks.push(check("Gangway", "Flotation reserve at the landing", landR.top, C.FREEBOARD.reserve, {
     unit: "m", sense: "min", src: "AS 3962 Cl 4.7.1(b) with the gangway reaction (Cl 4.5)",
     working: [
       `Reaction on the pontoon end with the flotation load on the gangway (Cl 4.7.3): R = (G + ${acc.flotation} kPa × w)·L/2 = (${fx(qGt, 2)} + ${fx(qF, 2)}) × ${fx(L, 2)} / 2 = ${fx(R, 2)} kN`,
-      `${landR.kind !== p.type ? "Concrete landing pontoon" : "Landing module"} ${fx(landR.B, 1)} m wide${landR.B > lay.walkW ? ` (walkway ${fx(lay.walkW, 1)} m, widened${givenW ? "" : " until it keeps the reserve"})` : ""} × ${fx(lay.moduleL, 1)} m: draft ${fx(landR.T, 4)} m, k = ${fx(landR.kW, 1)} kN/m², EI ${fx(landR.sec.EI, 0)} kN·m²`,
+      `${landR.kind !== p.type ? "Concrete landing pontoon" : "Landing module"}${landR.deeper ? ` ${fx(landR.sec.D, 2)} m deep (deepened: a crowd sinks a wider module as much)` : ""} ${fx(landR.B, 1)} m wide${landR.B > lay.walkW ? ` (walkway ${fx(lay.walkW, 1)} m, widened${givenW ? "" : " until it keeps the reserve"})` : ""} × ${fx(lay.moduleL, 1)} m: draft ${fx(landR.T, 4)} m, k = ${fx(landR.kW, 1)} kN/m², EI ${fx(landR.sec.EI, 0)} kN·m²`,
       `On the water with the flotation load ${fx(landR.qf, 2)} kN/m and R at its end: end sinkage ${fx(landR.sink * 1000, 1)} mm`,
       `Top of flotation at the landing: ${fx(landR.sec.top, 3)} − ${fx(landR.T, 4)} − ${fx(landR.sink, 4)} = ${fx(landR.top, 4)} m`,
     ],
   }));
 
   const memberRow = (role, s, Nstar, u, count, length, capTxt) => ({ role, section: s, desc: (alu ? aluRHS(...s) : steelRHS(...s)).desc, N: Nstar, u, count, length, cap: capTxt });
-  const members = [
+  const members = useBeam ? [
+    memberRow("Stringers", sel.stringer, beamR.Mx, beamR.u, 2, L, `M* ${fx(beamR.Mx, 1)} kN·m`),
+    memberRow("Posts", sel.post, 0, beamR.Mpost / cap(sel.post, { welded: "ends" }).phiMx, 2 * (n + 1), beamR.RAIL, `M* ${fx(beamR.Mpost, 2)} kN·m`),
+    memberRow("Cross beams", sel.beam, beamR.Mdeck, (beamR.Mdeck + beamR.Mpost) / cap(sel.beam, {}).phiMx, n + 1, w, `M* ${fx(beamR.Mdeck + beamR.Mpost, 2)} kN·m`),
+  ] : [
     memberRow("Top chords (handrails)", sel.chord, T.F.top.c, K.uTop, 2, L, `φNc ${fx(K.tcap.phiNc, 0)} kN, le ${fx(K.leU / 1000, 2)} m`),
     memberRow("Bottom chords", sel.chord, K.Nbt, K.uBot, 2, L, `φNt ${fx(K.bc.phiNt, 0)} kN`),
     memberRow("Posts", sel.post, T.F.post.c, K.uPost, 2 * (n + 1), h, `M* ${fx(K.Mend, 2)} kN·m`),
@@ -418,9 +518,10 @@ export function gangwayDesign(p, lay, floats, gangway, gw, env = {}) {
   ];
   const chord = alu ? aluRHS(...sel.chord) : steelRHS(...sel.chord);
   return {
-    checks, auto: !(+g.chord > 0), L, w, h, n, a, alu, welded, G: Gk, sw, Nchord, phiNt: K.bc.phiNt, phiNc: K.tcap.phiNc,
+    type: useBeam ? "beam" : "truss", beam: useBeam ? { stringer: sel.stringer, rail: beamR.RAIL } : null, alloy: alu ? matName : null,
+    checks, auto: !(+g.chord > 0), L, w, h, n, a, alu, welded, G: Gk, sw, Nchord, phiNt: useBeam ? null : K.bc.phiNt, phiNc: useBeam ? null : K.tcap.phiNc,
     dLive: D.dLive, f1, R, sink: landR.sink, desc, chord: { ...chord, b: sel.chord[0], t: sel.chord[2] }, sel, members, K, T: { F: T.F, reac: T.reac, reacSLS: T.reacSLS, ld: T.ld },
-    truss: { nodes: T.tr.nodes, mem: T.tr.mem }, plank: { ...pl, Mpl, phiMpl }, joints, hinge, rollers,
-    landing: { B: landR.B, kind: landR.kind, top: landR.top, sec: landR.sec, T: landR.T },
+    truss: useBeam ? null : { nodes: T.tr.nodes, mem: T.tr.mem }, plank: { ...pl, Mpl, phiMpl }, joints, hinge, rollers,
+    landing: { B: landR.B, kind: landR.kind, top: landR.top, sec: landR.sec, T: landR.T, D: landR.sec.D, deeper: !!landR.deeper },
   };
 }

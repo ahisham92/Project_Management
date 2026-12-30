@@ -4,7 +4,11 @@
 import { beamWinkler, modes } from "./fe.js";
 import { initial, equilibrium, wallSidedGZ, macagnoKt, waveNumber, froudeKrylovX, G } from "./hydro.js";
 import { steelCHS, chsProps, concreteSection } from "./members.js";
-import { bromsCohesionless, bromsCohesive, pileResponse } from "./geotech.js";
+import { bromsCohesionless, bromsCohesive, pileResponse, generalLateral, profile, puAt } from "./geotech.js";
+import { hProps, cfst, frpTube } from "./pilesections.js";
+import { boxGirder } from "./steelpontoon.js";
+import { screwCapacity } from "./anchors.js";
+import { H_SECTIONS } from "./codes.js";
 import { regionalSpeed, phiGb, spectralShape, kpOf, minDisplacement, berthingSpeed, gangwayWidth, walkwayWidth } from "./codes.js";
 import { catenary, boltCapacity, shs } from "./extras.js";
 import { truss2d } from "./fe.js";
@@ -250,6 +254,51 @@ export const CHECKS = [
   {
     name: "Steel RHS routine matches the SHS routine", ref: "AS 4100: steelRHS(b, b, t) gives the same φMs and φNc as the SHS routine used for the pile guides",
     run() { const a = shs(100, 5, 2000), b = steelRHS(100, 100, 5, { lex: 2000, ley: 2000 }); return [[b.phiMx, a.phiMs, "φMs (kN·m)"], [b.phiNc, a.phiNc, "φNc (kN)"]]; }, tol: 1e-6,
+  },
+  {
+    name: "Layered-ground mechanism reduces to Broms", ref: "One clay or sand layer: the general limit-equilibrium mechanism gives Broms (1964) short and long pile loads",
+    run() {
+      const clay = profile({ type: "clay", su: 50 }), sand = profile({ type: "sand", phi: 32, gamma: 9 });
+      return [
+        [generalLateral(clay, { e: 6, L: 15, D: 0.5, My: 300 }).Hl, bromsCohesive({ e: 6, L: 15, D: 0.5, su: 50, My: 300 }).Hl, "clay, long pile Hu (kN)"],
+        [generalLateral(clay, { e: 2, L: 4, D: 0.6, My: 1e6 }).Hs, bromsCohesive({ e: 2, L: 4, D: 0.6, su: 50, My: 1e6 }).Hs, "clay, short pile Hu (kN)"],
+        [generalLateral(sand, { e: 6, L: 15, D: 0.5, My: 300 }).Hl, bromsCohesionless({ e: 6, L: 15, D: 0.5, gs: 9, phi: 32, My: 300 }).Hl, "sand, long pile Hu (kN)"],
+      ];
+    }, tol: 0.005,
+  },
+  {
+    name: "Weak rock lateral resistance", ref: "Reese (1997): pu = αr qur D (1 + 1.4 zr/D) ≤ 5.2 αr qur D, αr = 1 − ⅔ RQD/100",
+    run() {
+      const r = profile({ type: "rock", ucs: 5, rqd: 60 }), ar = 1 - (2 / 3) * 0.6, D = 0.6;
+      return [[puAt(r, 0.3, D), ar * 5000 * D * (1 + (1.4 * 0.3) / D), "pu at 0.3 m (kN/m)"], [puAt(r, 10, D), 5.2 * ar * 5000 * D, "pu deep, capped (kN/m)"]];
+    }, tol: 1e-9,
+  },
+  {
+    name: "H-pile section properties", ref: "310UC158 (AS/NZS 3679.1 tables): A 20 100 mm², Ix 388 × 10⁶, Iy 125 × 10⁶ mm⁴; fillets left out of I (conservative, within 2 %)",
+    run() { const g = hProps(H_SECTIONS.find((x) => x.name === "310UC158")); return [[g.A, 20100, "A (mm²)"], [g.Ix, 388e6, "Ix (mm⁴)"], [g.Iy, 125e6, "Iy (mm⁴)"]]; }, tol: 0.02,
+  },
+  {
+    name: "Concrete-filled tube, plastic moment", ref: "With no concrete the plastic stress block gives the hollow tube's fy S, S = (d³ − (d − 2t)³)/6",
+    run() { const d = 457, t = 12.7; return [[cfst({ d, t, fy: 350, fc: 1e-6 }).Mpl, (350 * (d ** 3 - (d - 2 * t) ** 3)) / 6 / 1e6, "Mpl (kN·m)"]]; }, tol: 0.005,
+  },
+  {
+    name: "FRP tube, hollow", ref: "φM = φ λ CE Ff Z for a compact wall (ACI 440.1R CE; ASCE LRFD pre-standard φ, λ)",
+    run() {
+      const r = frpTube({ d: 406, t: 25, Ff: 350, E: 25000, fill: 0 }), Z = (Math.PI * (406 ** 4 - 356 ** 4)) / (32 * 406);
+      return [[r.phiM, (0.65 * 0.8 * Math.min(0.7 * 350, r.sigCr) * Z) / 1e6, "φM (kN·m)"]];
+    }, tol: 1e-6,
+  },
+  {
+    name: "Steel box hull girder", ref: "Fully effective box (plates within λey): Z = [B D³ − (B − 2ts)(D − 2t)³] / 6D",
+    run() { const B = 2400, D = 700, t = 8, ts = 6; return [[boxGirder({ B, D, td: t, tb: t, ts, stiff: 100, fy: 250 }).Zsag, (B * D ** 3 - (B - 2 * ts) * (D - 2 * t) ** 3) / (6 * D), "Z (mm³)"]]; }, tol: 1e-9,
+  },
+  {
+    name: "Screw anchor, individual bearing", ref: "One helix in clay: Qu = Ah 9 su; in sand: Qu = Ah σ'v Nq",
+    run() {
+      const Dh = 0.4, Ah = (Math.PI * Dh * Dh) / 4;
+      const c = screwCapacity(profile({ type: "clay", su: 40 }), Dh, 1, 3), s = screwCapacity(profile({ type: "sand", phi: 30, gamma: 9 }), Dh, 1, 3);
+      return [[c.Qu, Ah * 9 * 40, "clay Qu (kN)"], [s.Qu, Ah * 9 * 3 * s.rows[0].Nq, "sand Qu (kN)"]];
+    }, tol: 1e-9,
   },
 ];
 

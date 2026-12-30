@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS versions (
 CREATE INDEX IF NOT EXISTS idx_versions_project ON versions(project_id);
 """
 
-KINDS = ("concrete", "framed", "modular", "attenuator")
+KINDS = ("concrete", "framed", "modular", "attenuator", "steel")
 
 
 class StoreError(Exception):

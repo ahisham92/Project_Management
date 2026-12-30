@@ -99,6 +99,10 @@
     {% endfor %}
   </nav>
   {% endif %}
+  {% if asset and g.asset_role and not g.asset_may_edit %}
+  <p class="flash" role="status" style="margin:0 0 12px">You can view this asset. A manager of it or an administrator can give you edit access.</p>
+  <style>.mt-panels form[method=post i], .card form[method=post i], form[method=post i][action*="/assets/"] { display: none !important; }</style>
+  {% endif %}
   <script src="{{ url_for('static', filename='marinetwin-ui.js') }}" defer></script>
 {% endmacro %}
 

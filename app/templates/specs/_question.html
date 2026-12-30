@@ -15,7 +15,10 @@
     <label class="spec-pill"><input type="radio" name="q_{{ name }}" value="{{ NONE }}"{% if '' in picks %} checked{% endif %}> No{% if q['suggested'] == '' and not allow_same %} <span class="spec-suggested">suggested</span>{% endif %}</label>
     {% else %}
     {% for c in q['choices'] %}
-    <label class="spec-pill"><input type="{{ kind }}" name="q_{{ name }}" value="{{ c }}"{% if c in picks %} checked{% endif %}> {{ c }}{% if c == q['suggested'] and not allow_same %} <span class="spec-suggested">suggested</span>{% endif %}</label>
+    {#- A choice with a place of its own to fill ("As per drawing no. <Insert number>")
+        is copied into the box to finish, not taken with the place left open. #}
+    {%- set fill = '<' in c and '>' in c %}
+    <label class="spec-pill{{ ' spec-pill-fill' if fill }}"><input type="{{ kind }}" name="q_{{ name }}" value="{{ c }}"{% if c in picks %} checked{% endif %}{% if fill %} data-fill title="Picking it copies it into the box, to fill in"{% endif %}> {{ c }}{% if fill %} <span class="spec-fill-chip">fill in</span>{% endif %}{% if c == q['suggested'] and not allow_same %} <span class="spec-suggested">suggested</span>{% endif %}</label>
     
     {% endfor %}{# choices #}
     {% endif %}

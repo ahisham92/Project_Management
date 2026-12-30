@@ -1033,6 +1033,7 @@
     // On the story a single answer picked is the answer: on to the next card.
     var card = story && e.target.closest("[data-card]");
     if (!card || bar || e.target.type !== "radio" || e.target.value === "__free__" || e.target.name.indexOf("@") >= 0) return;
+    if (e.target.hasAttribute("data-fill")) return;   // copied into the box to finish (spec-fill.js)
     if (card.querySelector("[data-split] input[value='1']:checked, input[type=checkbox]:not([hidden])")) return;
     if (picking) clearTimeout(picking);
     picking = setTimeout(function () { picking = null; if (body.querySelector("[data-card]:not([hidden])") === card) next(); }, still ? 150 : 350);

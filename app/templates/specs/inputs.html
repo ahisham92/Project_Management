@@ -55,6 +55,7 @@
 </div>
 <script type="application/json" id="spec-scene-data">{{ scene | tojson }}</script>
 <script src="{{ url_for('static', filename='spec-inputs.js') }}" defer></script>
+<script src="{{ url_for('static', filename='spec-fill.js') }}" defer></script>
 
 <aside class="spec-explain" id="spec-explain" hidden data-url="{{ url_for('specs.explain', set_id=spec['id'], key='KEY') }}">
   <div class="spec-explain-head">

@@ -1,7 +1,7 @@
 // A GeoProMax project: the inputs only. Everything shown is worked out again
 // from these, in the browser.
 
-import { parsePoints, equivalentRaft, grossPressure, appliedPressure, loadForce } from "./stress.js";
+import { parsePoints, equivalentRaft, grossPressure, appliedPressure, loadForce, outline, foundingDepth } from "./stress.js";
 import { initialStress } from "./settlement.js";
 
 const CLAY = (name, gamma, gammaSat, E, nu, Cc, Cr, e0, OCR, cv, Ca) => ({ name, gamma, gammaSat, E, nu, consolidating: true, Cc, Cr, e0, OCR, cv, Ca });
@@ -101,9 +101,10 @@ export function loadFrom(type, at = {}) {
 export function padGrid({ nx = 4, ny = 3, sx = 6, sy = 6, B = 2.5, P = 1500, Df = 1.5, x = 0, y = 0, t0 = 0 } = {}) {
   const out = [];
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    // edge and corner columns carry about half and a quarter of an inner one
-    const edge = (i === 0 || i === nx - 1 ? 1 : 0) + (j === 0 || j === ny - 1 ? 1 : 0);
-    const share = nx > 2 && ny > 2 ? [1, 0.6, 0.4][edge] : 1;
+    // edge and corner columns carry about half and a quarter of an inner one; with one or
+    // two rows there is no inner row to compare with, so only the ends of the rows get less
+    const edge = (nx > 2 && (i === 0 || i === nx - 1) ? 1 : 0) + (ny > 2 && (j === 0 || j === ny - 1) ? 1 : 0);
+    const share = [1, 0.6, 0.4][edge];
     out.push(loadFrom("pad", { name: `${String.fromCharCode(65 + (i % 26))}${j + 1}`, B, L: B, P: Math.round(P * share), Df, t0,
       x: +(x + (i - (nx - 1) / 2) * sx).toFixed(3), y: +(y + (j - (ny - 1) / 2) * sy).toFixed(3) }));
   }
@@ -127,7 +128,7 @@ export const STRUCTURES = [
   ["bridge", "Bridge pier or abutment", 50, 250, "1/250 between supports of continuous decks; 1/200 for simple spans"],
   ["machine", "Machine sensitive to settlement", 15, 750, "1/750: Bjerrum's limit for sensitive machinery"],
   ["crane", "Crane rails or gantry", 50, 300, "1/300: where overhead cranes start to give trouble"],
-  ["embankment", "Embankment, road or yard", 300, 0, "judged on the settlement left after construction; tilt is not checked"],
+  ["embankment", "Embankment, road or yard", 300, 0, "judged on the whole settlement, what happens during construction included; tilt is not checked"],
   ["custom", "My own limits", 50, 500, ""],
 ];
 export const bearingLimit = (key) => (key === "embankment" ? 1.5 : 3);
@@ -139,7 +140,7 @@ export const TEMPLATES = {
   building: {
     name: "Building on pad footings", waterTable: 3, limits: limitsFor("frame-pads"),
     layers: [layerFrom("fill", 1.5), layerFrom("stiffClay", 6), layerFrom("sand", 8), layerFrom("rock", 4)],
-    loads: padGrid({ nx: 4, ny: 3, sx: 6, sy: 6, B: 3, P: 900, Df: 1.5 }),
+    loads: padGrid({ nx: 4, ny: 3, sx: 6, sy: 6, B: 3, P: 850, Df: 1.5 }),
   },
   foundation: {
     name: "Building on a raft", waterTable: 2, limits: limitsFor("frame-raft"),
@@ -185,7 +186,7 @@ export const DEFAULTS = {
   subLayers: null, // null: refine until the answer converges
   t: 1,            // years: the time the plan and the cards show
   life: 50,        // years: design life, the right-hand end of the time axis
-  grid: { n: 41, margin: null },
+  grid: { n: null, margin: null }, // null: fine enough for the smallest foundation
   section: "x",    // the cross-section runs along x (through the query point's y) or along y
   limits: limitsFor("frame-pads"),
   query: { x: 0, y: 0 },
@@ -194,6 +195,19 @@ export const DEFAULTS = {
 };
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
+
+// The inputs that are words or lists. Everything else in a layer or a load is a number, a switch or blank.
+const WORDS = new Set(["name", "preset", "pattern", "model", "drainage", "type", "pts", "pileType", "install", "axis"]);
+function tidy(o, list) {
+  const out = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (WORDS.has(k)) out[k] = k === "pts" && Array.isArray(v) ? v.map((p) => [].concat(p).join(", ")).join("\n") : String(v ?? "");
+    else if (k === list || typeof v === "boolean" || v === null) out[k] = v;
+    else if (Number.isFinite(+v) && v !== "") out[k] = +v;
+  }
+  return out;
+}
+const items = (a) => (Array.isArray(a) ? a.filter((o) => o && typeof o === "object") : []);
 
 /** A project with every field it needs, from whatever was saved. */
 export function complete(p = {}) {
@@ -208,8 +222,8 @@ export function complete(p = {}) {
   out.safe = { ...clone(DEFAULTS.safe), ...(out.safe || {}) };
   // a layer saved before strengths existed takes them from the typical soil it started from
   const strength = (l) => (l.phi === undefined && l.su === undefined && STRENGTH[l.preset] ? { phi: STRENGTH[l.preset][0], c: STRENGTH[l.preset][1], su: STRENGTH[l.preset][2] } : {});
-  out.layers = (out.layers || []).map((l) => ({ ...LAYER_DEFAULTS, ...strength(l), ...l, drains: { ...DRAINS, ...(l.drains || {}) } }));
-  out.loads = (out.loads || []).map((l) => ({ ...loadFrom(l.type || "rect"), ...l }));
+  out.layers = items(out.layers).map((l) => ({ ...LAYER_DEFAULTS, ...strength(l), ...tidy(l), drains: { ...DRAINS, ...tidy(l.drains || {}) } }));
+  out.loads = items(out.loads).map((l) => ({ ...loadFrom(l.type || "rect"), ...tidy(l, "cells") }));
   if (!out.name) out.name = tpl.name;
   return out;
 }
@@ -234,6 +248,24 @@ export function describeLoad(l) {
   }
 }
 
+/** About how far apart a group's piles stand: a square grid of them, the outer ones on the group's edges. */
+export function pileSpacing(l) {
+  const n = Math.round(+l.nPiles || 0), B = +l.B || 0, L = +l.L || 0;
+  if (n < 2 || !(B > 0) || !(L > 0)) return null;
+  return (B + L + Math.sqrt((B + L) ** 2 + 4 * (n - 1) * B * L)) / (2 * (n - 1));
+}
+
+// Whether two convex outlines overlap by more than a hair (separating axes).
+function overlap(a, b) {
+  for (const poly of [a, b]) for (let i = 0; i < poly.length; i++) {
+    const [x1, y1] = poly[i], [x2, y2] = poly[(i + 1) % poly.length], len = Math.hypot(x2 - x1, y2 - y1) || 1, nx = (y1 - y2) / len, ny = (x2 - x1) / len;
+    const span = (q) => { const d = q.map(([x, y]) => x * nx + y * ny); return [Math.min(...d), Math.max(...d)]; };
+    const [p1, p2] = span(a), [q1, q2] = span(b);
+    if (Math.min(p2, q2) - Math.max(p1, q1) < 0.01) return false;
+  }
+  return true;
+}
+
 /** Things worth telling the user before they trust a result. */
 export function checks(p) {
   const out = [];
@@ -254,6 +286,7 @@ export function checks(p) {
         if (!(+l.mv > 0)) out.push({ level: "warning", text: `${n}: mv is zero, so the layer does not consolidate.` });
       } else {
         if (+l.Cr > +l.Cc) out.push({ level: "warning", text: `${n}: Cr is larger than Cc. Recompression is normally 5 to 10 times stiffer.` });
+        if (+l.OCR < 1) out.push({ level: "warning", text: `${n}: OCR is below 1. It is taken as 1, so soil still settling under its own weight is not covered.` });
         if (!(+l.e0 > 0)) out.push({ level: "critical", text: `${n}: the initial void ratio e0 must be more than zero.` });
       }
       if (!(+l.cv > 0) && !(l.drains && l.drains.on)) out.push({ level: "warning", text: `${n}: no cv, so consolidation is taken as immediate.` });
@@ -263,6 +296,7 @@ export function checks(p) {
     if (l.preset === "loess") out.push({ level: "warning", text: `${n}: loess can collapse when it is wetted under load. That is not part of this analysis.` });
     if (l.preset === "peat") out.push({ level: "warning", text: `${n}: peat creeps a great deal and its properties change as it compresses. Treat the result as a first estimate.` });
   });
+  if (+p.waterTable < 0) out.push({ level: "warning", text: "The water table is above the ground: it is taken at the surface." });
   if (+p.waterTable > D) out.push({ level: "warning", text: "The water table is below the bottom of the soil profile." });
   const ob = (z) => initialStress(p.layers, +p.waterTable || 0, z).total;
   p.loads.forEach((l, i) => {
@@ -277,10 +311,20 @@ export function checks(p) {
       const e = equivalentRaft(l);
       if (e.zf >= D) out.push({ level: "critical", text: `${n}: the equivalent raft is at ${+e.zf.toFixed(1)} m, below the bottom of the soil profile (${+D.toFixed(1)} m). Add the soil below the piles.` });
     } else if (+l.Df >= D && D > 0 && l.type !== "embankment") out.push({ level: "critical", text: `${n}: it is founded below the bottom of the soil profile.` });
+    if (+l.t0 > +p.life) out.push({ level: "critical", text: `${n}: it goes on after ${+l.t0} years, past the design life, so its settlement is not judged. Lengthen the design life under Analysis.` });
+    const gap = l.type === "pilegroup" ? pileSpacing(l) : null;
+    if (gap !== null && +l.pileD > 0 && gap < 2.5 * +l.pileD) out.push({ level: "warning", text: `${n}: ${Math.round(+l.nPiles)} piles in ${+l.B} × ${+l.L} m stand about ${gap.toFixed(1)} m apart, under 2.5 pile diameters (${(2.5 * +l.pileD).toFixed(1)} m). Enlarge the group or use fewer piles.` });
     const q = grossPressure(l), qa = appliedPressure(l, ob);
     if (l.net && qa < 0) out.push({ level: "warning", text: `${n}: it weighs less than the soil dug out for it (${+q.toFixed(0)} kPa against ${+(q - qa).toFixed(0)} kPa), so the ground heaves.` });
     if (q > 1000 && l.type !== "pilegroup") out.push({ level: "warning", text: `${n}: ${+q.toFixed(0)} kPa is a very high bearing pressure. Look at the bearing safety first.` });
   });
+  const feet = p.loads.filter((l) => l.on !== false && ["pad", "strip", "rect", "building"].includes(l.type) && +l.B > 0 && +l.L > 0);
+  const clash = [];
+  for (let i = 0; i < feet.length; i++) for (let j = i + 1; j < feet.length; j++) {
+    const a = feet[i], b = feet[j];
+    if ((a.type === "pad" || a.type === "strip" || b.type === "pad" || b.type === "strip") && Math.abs(foundingDepth(a) - foundingDepth(b)) < 1e-6 && overlap(outline(a)[0], outline(b)[0])) clash.push(`${a.name} and ${b.name}`);
+  }
+  if (clash.length) out.push({ level: "warning", text: `${clash.slice(0, 4).join("; ")}${clash.length > 4 ? ` and ${clash.length - 4} more pairs` : ""} overlap on the plan, so the ground between them carries both. Check their sizes and positions.` });
   if (!(+p.limits.total > 0)) out.push({ level: "warning", text: "Set a settlement limit to judge the result against." });
   return out;
 }

@@ -2,7 +2,9 @@
 
 A project is the handful of inputs the page sends (JSON); every calculation is
 done again from them, so nothing computed is stored. Each save keeps the one
-before it, up to ``KEEP`` versions, so any of them can be brought back.
+before it, so any of them can be brought back. The page saves every second or
+two while someone types, so the history is thinned: the last ``RECENT`` saves,
+then one for every ``SPACING`` seconds of work, ``KEEP`` in all.
 """
 
 from __future__ import annotations
@@ -14,7 +16,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-KEEP = 30
+KEEP = 40
+RECENT = 10
+SPACING = 600
 MAX_BYTES = 512 * 1024
 
 SCHEMA = """
@@ -123,11 +127,23 @@ class Store:
                 return self._row(row)
             db.execute("INSERT INTO versions (project_id, version, data, saved) VALUES (?, ?, ?, ?)",
                        (pid, row["version"], row["data"], row["updated"]))
-            db.execute("DELETE FROM versions WHERE project_id = ? AND id NOT IN "
-                       "(SELECT id FROM versions WHERE project_id = ? ORDER BY id DESC LIMIT ?)", (pid, pid, KEEP))
+            self._thin(db, pid)
             db.execute("UPDATE projects SET name = ?, kind = ?, data = ?, version = version + 1, updated = ? WHERE id = ?",
                        (name, kind, text, time.time(), pid))
             return self._row(self._own(db, owner, pid))
+
+    @staticmethod
+    def _thin(db: sqlite3.Connection, pid: int) -> None:
+        # Oldest first, so what is kept stays kept: a version goes when it is within
+        # SPACING of the kept one before it, unless it is one of the last RECENT.
+        rows = db.execute("SELECT id, saved FROM versions WHERE project_id = ? ORDER BY id", (pid,)).fetchall()
+        old, kept, last = rows[:-RECENT], [], None
+        for r in old:
+            if last is None or r["saved"] - last >= SPACING:
+                kept.append(r["id"])
+                last = r["saved"]
+        stay = set(kept[-(KEEP - RECENT):])
+        db.executemany("DELETE FROM versions WHERE id = ?", [(r["id"],) for r in old if r["id"] not in stay])
 
     def delete(self, owner: str, pid: int) -> None:
         with self._db() as db:

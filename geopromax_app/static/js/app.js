@@ -4,24 +4,24 @@
 // plan grid and the section in a worker.
 
 import { PRESETS, PRESET_GROUPS, LOAD_TYPES, LOAD_NAMES, STRUCTURES, structureOf, bearingLimit, layerFrom, loadFrom, padGrid, complete, checks, resultChecks, depthOf, describeLoad, TEMPLATES } from "../engine/project.js";
-import { solvePoint, settlementAt, timeCurve, timeTo, initialStress, foundationResults, summarize, betweenFoundations, gridSubLayers, prepare } from "../engine/settlement.js";
-import { extents, grossPressure, appliedPressure, foundingDepth, loadForce, loadCentre, equivalentRaft, parsePoints } from "../engine/stress.js";
+import { solvePoint, settlementAt, timeCurve, timeTo, initialStress } from "../engine/settlement.js";
+import { extents, buildRects, outline, grossPressure, appliedPressure, foundingDepth, loadForce, loadCentre, equivalentRaft, parsePoints } from "../engine/stress.js";
 import { runChecks } from "../engine/verify.js";
 import { bearingAll } from "../engine/bearing.js";
-import { readSafe, toCells, round as safeRound, springs, zonesOf, exportTables, springsFile, parseDelimited, UNIT_SYSTEMS, unitSystem } from "../engine/ssi.js";
+import { readSafe, toCells, round as safeRound, springs, zonesOf, exportTables, springsFile, compare, settled, parseDelimited, UNIT_SYSTEMS, unitSystem } from "../engine/ssi.js";
 import { readXlsx } from "../engine/xlsx.js";
-import { drawPlan, sample, rampCSS } from "./plan.js";
+import { drawPlan, sample, rampCSS, planScale } from "./plan.js";
 import { timeChart, depthChart, sectionView, soilColour, esc } from "./charts.js";
 
 const G = window.__GEOPROMAX || { api: "api", base: "./", static: "static/", openId: null };
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-const fmt = (v, d = 1) => (Number.isFinite(v) ? (+v.toFixed(d)).toLocaleString(undefined, { maximumFractionDigits: d }) : "–");
+const fmt = (v, d = 1) => (Number.isFinite(v) ? (+v.toFixed(d) || 0).toLocaleString(undefined, { maximumFractionDigits: d }) : "–");
 const mm = (m, d = 0) => fmt(m * 1000, d);
 const yrs = (t) => (!Number.isFinite(t) ? "–" : t < 1 / 12 ? `${fmt(t * 365, 0)} days` : t < 1 ? `${fmt(t * 12, 1)} months` : `${fmt(t, t < 10 ? 1 : 0)} year${t === 1 ? "" : "s"}`);
 
 const state = {
-  project: null, id: null, version: null, offline: false, dirty: false,
+  project: null, doc: { id: null, version: null }, dirty: false,
   res: null, grid: null, gridAsk: 0, view: "plan", tab: "found", depthMode: "stress",
   verify: null, playing: false, snap: null, found: null, summaryNow: [], summaryLife: [],
   gridForm: { nx: 4, ny: 3, sx: 6, sy: 6, B: 2.5, P: 1500, Df: 1.5 },
@@ -89,7 +89,7 @@ function num(k, label, unit, o = {}) {
   const v = get(state.project, k);
   const val = v === null || v === undefined ? "" : v;
   const sub = typeof o.sub === "function" ? o.sub(state.project) : o.sub;
-  return `<div class="f"><span class="lab">${label}${sub ? `<small data-sub="${k}">${esc(sub)}</small>` : ""}</span><span class="num"><input type="number" inputmode="decimal" data-k="${k}" value="${val}" step="${o.step ?? "any"}" ${o.min !== undefined ? `min="${o.min}"` : ""} ${o.max !== undefined ? `max="${o.max}"` : ""} ${o.blank ? `placeholder="${o.ph || "auto"}"` : ""} aria-label="${esc(label.replace(/<[^>]+>/g, ""))}"><span class="unit">${esc(unit || "")}</span></span>${o.picks ? `<div class="picks" style="grid-column:1/-1">${o.picks.map((p) => `<button type="button" data-pick="${k}" data-v="${p}">${p}</button>`).join("")}</div>` : ""}</div>`;
+  return `<div class="f"><span class="lab">${label}${sub ? `<small data-sub="${k}">${esc(sub)}</small>` : ""}</span><span class="num"><input type="number" inputmode="decimal" data-k="${k}" value="${esc(val)}" step="${o.step ?? "any"}" ${o.min !== undefined ? `min="${o.min}"` : ""} ${o.max !== undefined ? `max="${o.max}"` : ""} ${o.blank ? `placeholder="${o.ph || "auto"}"` : ""} aria-label="${esc(label.replace(/<[^>]+>/g, ""))}"><span class="unit">${esc(unit || "")}</span></span>${o.picks ? `<div class="picks" style="grid-column:1/-1">${o.picks.map((p) => `<button type="button" data-pick="${k}" data-v="${p}">${p}</button>`).join("")}</div>` : ""}</div>`;
 }
 function seg(k, label, options) {
   const v = String(get(state.project, k));
@@ -226,18 +226,28 @@ function loadsWidget(p) {
         ${gf("B", "Footing size", "m", 0.1)}${gf("P", "Inner column load", "kN", 50)}
         ${gf("Df", "Founded at", "m", 0.25)}
       </div>
-      <div class="note">Edge columns get 60% and corner columns 40% of the inner load. Each footing can be changed after.</div>
+      <div class="note">With three or more rows, edge columns get 60% and corner columns 40% of the inner load; in one or two rows, only the end columns get 60%. Each footing can be changed after.</div>
       <div class="addrow"><button type="button" class="btn btn-ghost btn-sm" data-act="grid-add">Add ${g.nx * g.ny} footings</button>
       <button type="button" class="btn btn-ghost btn-sm" data-act="grid-replace">Replace all loads with them</button></div>
     </details>`;
 }
 // ---- the loop with CSI SAFE
 const fieldIndex = () => state.project.loads.findIndex((l) => l.type === "field");
+/** The springs for the inputs as they are now. The worker works them out after every change; this only fills in when it has not got there yet. */
 function safeList() {
   const i = fieldIndex();
   if (i < 0) return [];
-  if (!state.safeList) state.safeList = springs(state.project, state.project.loads[i], life());
+  if (!state.safeList || !state.safeFresh) { state.safeList = springs(state.project, state.project.loads[i], life()); state.safeFresh = true; }
   return state.safeList;
+}
+const safeTol = () => (+state.project.safe.tol || 5) / 100;
+/** Where the rounds stand: converged only if the last round did and nothing has changed under it since. */
+function safeStatus() {
+  const s = state.project.safe, last = s.rounds.at(-1);
+  if (!last) return { none: true };
+  const drift = state.safeList && state.safeFresh && !last.redone ? compare(state.safeList, s.k) : null;
+  const moved = !!last.redone || (!!drift && drift.max > 0.005);
+  return { last, moved, converged: !moved && settled(last, safeTol()) };
 }
 function zoneMap(list, size, zoning) {
   if (!list.length) return "";
@@ -262,8 +272,9 @@ function safeWidget(p) {
   const last = s.rounds.at(-1), i = fieldIndex();
   let out = "";
   if (last && i >= 0) {
-    const list = safeList(), zoning = zonesOf(list, +s.zones || 5);
-    out = `${last.converged ? `<div class="ok">✓ Converged: the springs moved by ${fmt(last.mean * 100, 1)}% on average since the round before, under the ${fmt(+s.tol, 0)}% asked for. SAFE and the ground agree.</div>`
+    const list = state.safeList || [], zoning = zonesOf(list, +s.zones || 5), st = safeStatus();
+    out = !list.length ? `<div class="note">${p.loads[i].on === false ? "The raft from SAFE is switched off, so there are no springs to show." : "Working out the springs…"}</div>` : `${st.moved ? `<div class="warn">▲ The inputs have changed since round ${s.rounds.length}. These are the springs for the ground as it is now: put them into SAFE, run it again, and bring the new soil pressures in.</div>`
+      : st.converged ? `<div class="ok">✓ Converged: the springs moved by ${fmt(last.mean * 100, 1)}% on average since the round before, under the ${fmt(+s.tol, 0)}% asked for. SAFE and the ground agree.</div>`
       : `<div class="warn">▲ ${last.mean === null ? "First round." : `The springs moved by ${fmt(last.mean * 100, 1)}% on average (most ${fmt(last.max * 100, 1)}%).`} Put these springs into SAFE, run it again, and bring the new soil pressures in.</div>`}
       ${zoneMap(list, +p.loads[i].size, zoning)}
       <div class="table-scroll"><table class="tight"><thead><tr><th>Soil property</th><th class="num">Subgrade modulus (${u[5]})</th><th class="num">Cells</th></tr></thead><tbody>${zoning.zones.map((z) => `<tr><td>${z.name}</td><td class="num"><b>${kf(z.k)}</b></td><td class="num">${z.n}</td></tr>`).join("")}</tbody></table></div>
@@ -305,16 +316,27 @@ function safeRun() {
   p.safe.k = r.list.map((x) => [x.x, x.y, x.k === null ? 0 : +x.k.toPrecision(6)]);
   p.safe.kase = d.info.kase; p.safe.step = d.info.step;
   state.safeDraft = null;
+  if ($("#safePaste")) $("#safePaste").value = "";
   const others = p.loads.filter((l, n) => n !== i && l.on !== false).length;
-  changed(true);
-  state.safeList = r.list;
+  changed();
+  state.safeList = r.list; state.safeFresh = true;
+  renderInputs();
   toast(r.summary.converged ? "Converged: SAFE and the ground agree." : first && others ? `Round 1 done. ${others} other load${others === 1 ? " is" : "s are"} still switched on: switch off any that SAFE's raft replaces.` : `Round ${p.safe.rounds.length} done. Put the springs into SAFE and run it again.`);
+}
+/** Springs that leave for SAFE are what the next round is measured against. */
+function safeSent(list) {
+  const s = state.project.safe, last = s.rounds.at(-1);
+  if (!last || !safeStatus().moved) return;
+  last.redone = true;
+  s.k = list.map((x) => [x.x, x.y, x.k === null ? 0 : +x.k.toPrecision(6)]);
+  scheduleSave(); renderInputs();
 }
 function safeDownload(which) {
   const p = state.project, i = fieldIndex();
   if (i < 0) return;
   const list = safeList(), t = exportTables(list, +p.loads[i].size, zonesOf(list, +p.safe.zones || 5), p.safe.units);
   download(`${safeName()} springs round ${p.safe.rounds.length} ${which === "props" ? "properties" : "cells"}.csv`, which === "props" ? t.props : t.cells, "text/csv");
+  safeSent(list);
 }
 
 const gf = (k, label, unit, step) => `<div class="f"><span class="lab">${label}</span><span class="num"><input type="number" inputmode="decimal" data-grid="${k}" value="${state.gridForm[k]}" min="${k === "nx" || k === "ny" ? 1 : 0}" step="${step}" aria-label="${label}"><span class="unit">${unit}</span></span></div>`;
@@ -329,13 +351,14 @@ const GROUPS = [
   { g: "Groundwater", icon: "water", open: false, sum: (p) => `${fmt(+p.waterTable, 2)} m deep`,
     body: () => num("waterTable", "Water table depth", "m", { min: 0, step: 0.25, sub: "below ground; hydrostatic below it" }) },
   { g: "Foundations and loads", icon: "load", open: true, sum: (p) => `${p.loads.filter((l) => l.on !== false).length} on`, body: loadsWidget },
-  { g: "CSI SAFE link", icon: "link", open: false, sum: (p) => { const r = p.safe.rounds; return !r.length ? "not used" : r.at(-1).converged ? `converged, round ${r.length}` : `round ${r.length}`; }, body: safeWidget },
+  { g: "CSI SAFE link", icon: "link", open: false, sum: (p) => { const r = p.safe.rounds, st = safeStatus(); return !r.length ? "not used" : st.moved ? "inputs changed" : st.converged ? `converged, round ${r.length}` : `round ${r.length}`; }, body: safeWidget },
   { g: "Analysis", icon: "calc", open: false, sum: (p) => `${p.method === "westergaard" ? "Westergaard" : "Boussinesq"} · ${fmt(+p.life, 0)} yr`,
     body: (p) => seg("method", "Stress distribution", [["boussinesq", "Boussinesq"], ["westergaard", "Westergaard"]])
       + `<div class="note">${p.method === "westergaard" ? "Westergaard: a soil reinforced by thin stiff layers (varved clays). It spreads the load more, so stresses under the centre are lower." : "Boussinesq: a uniform elastic half-space. The usual choice."}</div>`
       + num("life", "Design life", "years", { min: 0.1, step: 1, picks: [10, 25, 50, 100], sub: "the end of the time axis" })
+      + num("t", "Time shown", "years", { min: 0.01, step: 0.5, picks: [0.5, 1, 5, 10], sub: "the same as the time bar" })
       + num("subLayers", "Sub-layers per layer", "", { min: 2, max: 200, step: 1, blank: true, ph: "auto", sub: "blank refines until the answer stops changing" })
-      + num("grid.n", "Plan grid", "pts", { min: 11, max: 81, step: 2, sub: "points along the longer side" })
+      + num("grid.n", "Plan grid", "pts", { min: 11, max: 81, step: 2, blank: true, ph: "auto", sub: "points along the longer side; blank suits the smallest foundation" })
       + num("grid.margin", "Plan margin", "m", { min: 0, step: 1, blank: true, ph: "auto", sub: "around the loads; blank = soil depth" })
       + seg("section", "Section A–A′ runs along", [["x", "x"], ["y", "y"]]) },
   { g: "Query point", icon: "point", open: false, sum: (p) => `(${fmt(+p.query.x, 1)}, ${fmt(+p.query.y, 1)})`,
@@ -351,20 +374,51 @@ function renderInputs() {
   const first = !host.dataset.ready;
   host.dataset.ready = "1";
   const scroll = host.scrollTop;
-  host.innerHTML = GROUPS.map((G2) => {
+  morph(host, GROUPS.map((G2) => {
     const open = first ? G2.open : openNow.has(G2.g);
     return `<details class="group" data-g="${G2.g}" ${open ? "open" : ""}><summary>${icon(G2.icon)}${G2.g}<span class="sum">${esc(G2.sum(p))}</span></summary><div class="group-body">${G2.body(p)}</div></details>`;
-  }).join("");
+  }).join(""));
   host.scrollTop = scroll;
 }
-function refreshSums() {
-  for (const d of $$("details.group", $("#inputs"))) {
-    const G2 = GROUPS.find((x) => x.g === d.dataset.g);
-    d.querySelector(".sum").textContent = G2.sum(state.project);
-  }
-  state.project.loads.forEach((l, i) => { const el = $(`[data-loadsub="${i}"]`); if (el) el.textContent = loadSub(l); });
-}
 
+/**
+ * Make an element's content match the HTML, changing only what differs. The box
+ * being typed in keeps its focus, its cursor and its half-typed number, so every
+ * note, choice and total around it can follow each keystroke.
+ */
+function morph(host, html) {
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  morphKids(host, t.content);
+}
+const morphKey = (n) => n.id || n.dataset?.k || n.dataset?.g || n.dataset?.safe || n.dataset?.act || "";
+function morphKids(a, b) {
+  const old = [...a.childNodes], next = [...b.childNodes];
+  next.forEach((n, i) => {
+    const o = old[i];
+    if (!o) a.appendChild(n);
+    else if (o.nodeType !== n.nodeType || o.nodeName !== n.nodeName || (o.nodeType === 1 && morphKey(o) !== morphKey(n))) a.replaceChild(n, o);
+    else if (o.nodeType !== 1) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; }
+    else morphOne(o, n);
+  });
+  for (let i = next.length; i < old.length; i++) old[i].remove();
+}
+function morphOne(o, n) {
+  for (const at of [...o.attributes]) if (!n.hasAttribute(at.name) && at.name !== "open") o.removeAttribute(at.name);
+  for (const at of [...n.attributes]) if (o.getAttribute(at.name) !== at.value && at.name !== "open") o.setAttribute(at.name, at.value);
+  if (o.nodeName === "TEXTAREA") {
+    if (o.id !== "safePaste" && o !== document.activeElement && o.value !== n.value) o.value = n.value;
+    return;
+  }
+  if (o.nodeName === "INPUT") {
+    if (o.type === "checkbox") o.checked = n.hasAttribute("checked");
+    else if (o.type !== "file" && o !== document.activeElement && o.value !== n.value) o.value = n.value;
+    return;
+  }
+  const picked = o.nodeName === "SELECT" && /^add/.test(o.id) ? o.value : null; // what to add next stays as chosen
+  morphKids(o, n);
+  if (o.nodeName === "SELECT") o.value = picked ?? n.value;
+}
 function onInput(ev) {
   const el = ev.target;
   const p = state.project;
@@ -372,7 +426,7 @@ function onInput(ev) {
     if (!el.value) return;
     const i = +el.dataset.preset, old = p.layers[i];
     p.layers[i] = { ...layerFrom(el.value, old.thickness), name: PRESETS[el.value].name };
-    changed(true);
+    changed();
     return;
   }
   if (el.dataset.loadtype !== undefined) {
@@ -383,23 +437,24 @@ function onInput(ev) {
     if (old.name && old.name !== loadFrom(old.type).name) next.name = old.name;
     for (const key of ["B", "L", "R"]) if (key in next && +old[key] > 0 && !["strip"].includes(el.value) && !["strip"].includes(old.type)) next[key] = old[key];
     p.loads[i] = next;
-    changed(true);
+    changed();
     return;
   }
   if (el.dataset.structure !== undefined) {
     const st = structureOf(el.value);
     p.limits = el.value === "custom" ? { ...p.limits, preset: "custom" } : { preset: st[0], total: st[2], tilt: st[3], fos: bearingLimit(st[0]), fosPile: p.limits.fosPile ?? 2.5 };
-    changed(true);
+    changed();
     return;
   }
   if (el.dataset.grid) {
-    const v = +el.value;
+    const v = el.value === "" ? NaN : +el.value;
     if (Number.isFinite(v)) state.gridForm[el.dataset.grid] = ["nx", "ny"].includes(el.dataset.grid) ? Math.max(1, Math.min(20, Math.round(v))) : Math.max(0, v);
     const b = $('[data-act="grid-add"]'); if (b) b.textContent = `Add ${state.gridForm.nx * state.gridForm.ny} footings`;
     return;
   }
   if (el.id === "safeFile") {
     const f = el.files?.[0];
+    el.value = ""; // so the same file can be opened again after SAFE writes over it
     if (!f) return;
     (async () => {
       if (/\.xls$/i.test(f.name)) { state.safeDraft = { name: f.name, error: "this is an old .xls workbook. Save it as .xlsx (or CSV) in Excel and open that." }; renderInputs(); return; }
@@ -421,12 +476,13 @@ function onInput(ev) {
   else if (el.type === "text" || el.tagName === "SELECT" || el.tagName === "TEXTAREA") v = el.value;
   else v = el.value === "" ? null : +el.value;
   set(p, el.dataset.k, v);
-  if (/^layers\.\d+\.name$/.test(el.dataset.k) || /^loads\.\d+\.name$/.test(el.dataset.k)) { changed(false, true); return; }
+  if (/^(layers|loads)\.\d+\.name$/.test(el.dataset.k)) { changed(true); return; }
   if (/^limits\.(total|tilt)$/.test(el.dataset.k)) {
     const st = structureOf(p.limits.preset);
     if (+p.limits.total !== st[2] || +p.limits.tilt !== st[3]) p.limits.preset = "custom";
   }
-  changed(el.type === "checkbox" || /\.thickness$/.test(el.dataset.k));
+  if (/^safe\./.test(el.dataset.k)) { remember(); renderInputs(); scheduleSave(); return; } // nothing to solve again
+  changed();
 }
 
 function onClick(ev) {
@@ -435,10 +491,10 @@ function onClick(ev) {
   const p = state.project;
   if (b.dataset.seg) {
     set(p, b.dataset.seg, b.dataset.v);
-    changed(true);
+    changed();
     return;
   }
-  if (b.dataset.pick) { set(p, b.dataset.pick, +b.dataset.v); changed(true); return; }
+  if (b.dataset.pick) { set(p, b.dataset.pick, +b.dataset.v); changed(); return; }
   const act = b.dataset.act, i = +b.dataset.i;
   if (!act) return;
   if (act === "layer-add") { const key = $("#addPreset").value; p.layers.push({ ...layerFrom(key, 3), name: PRESETS[key].name }); }
@@ -454,7 +510,12 @@ function onClick(ev) {
     p.loads.push(l); state.openLoad = p.loads.length - 1;
   }
   else if (act === "grid-add" || act === "grid-replace") {
-    const pads = padGrid(state.gridForm);
+    const pads = padGrid(state.gridForm), taken = new Set(act === "grid-add" ? p.loads.map((l) => l.name) : []);
+    if (pads.some((l) => taken.has(l.name))) { // a second grid: 2-A1, 2-A2...
+      let n = 2;
+      while (pads.some((l) => taken.has(`${n}-${l.name}`))) n++;
+      for (const l of pads) l.name = `${n}-${l.name}`;
+    }
     if (act === "grid-replace") p.loads = pads;
     else {
       const e = p.loads.length ? extents(p.loads, 0) : null, w = (state.gridForm.nx - 1) * state.gridForm.sx;
@@ -467,12 +528,13 @@ function onClick(ev) {
   else if (act === "safe-run") { safeRun(); return; }
   else if (act === "safe-json") {
     const fi = fieldIndex(); if (fi < 0) return;
-    const list = safeList(), last = p.safe.rounds.at(-1);
-    download(`${safeName()} springs round ${p.safe.rounds.length}.gpmsprings.json`, JSON.stringify(springsFile(list, +p.loads[fi].size, zonesOf(list, +p.safe.zones || 5), { project: p.name, round: p.safe.rounds.length, converged: last?.converged, time: life(), depth: +p.loads[fi].Df || 0 }), null, 1), "application/json");
+    const list = safeList();
+    download(`${safeName()} springs round ${p.safe.rounds.length}.gpmsprings.json`, JSON.stringify(springsFile(list, +p.loads[fi].size, zonesOf(list, +p.safe.zones || 5), { project: p.name, round: p.safe.rounds.length, converged: !!safeStatus().converged, time: life(), depth: +p.loads[fi].Df || 0 }), null, 1), "application/json");
+    safeSent(list);
     return;
   }
   else if (act === "safe-props" || act === "safe-cells") { safeDownload(act === "safe-props" ? "props" : "cells"); return; }
-  else if (act === "safe-reset") { p.safe.rounds = []; p.safe.k = null; }
+  else if (act === "safe-reset") { p.safe.rounds = []; p.safe.k = null; toast("Rounds cleared. Undo brings them back."); }
   else if (act === "load-open") { state.openLoad = i; renderInputs(); return; }
   else if (act === "load-del") { p.loads.splice(i, 1); state.openLoad = null; }
   else if (act === "load-dup") {
@@ -489,7 +551,7 @@ function onClick(ev) {
     p.query = { x: +(g.x1 + ((g.x2 - g.x1) * (k % g.nx)) / (g.nx - 1)).toFixed(2), y: +(g.y1 + ((g.y2 - g.y1) * Math.floor(k / g.nx)) / (g.ny - 1)).toFixed(2) };
   }
   else return;
-  changed(true);
+  changed();
 }
 
 // ------------------------------------------------------------------ undo, redo, saving
@@ -515,47 +577,116 @@ function stepHistory(back) {
   state.snap = from.pop();
   state.project = complete(JSON.parse(state.snap));
   $("#projectName").value = state.project.name;
+  document.activeElement?.blur?.();
+  state.safeFresh = false;
   renderInputs(); analyse(); scheduleSave(); undoButtons();
 }
 function resetHistory() { undo.length = 0; redo.length = 0; clearTimeout(burst); burst = null; state.snap = snapNow(); undoButtons(); }
 
-function changed(structural, nameOnly) {
+function changed(nameOnly) {
   remember();
-  if (structural) renderInputs(); else refreshSums();
   scheduleSave();
-  if (nameOnly) { renderView(); renderPanel(); return; }
+  if (nameOnly) { renderInputs(); renderView(); renderPanel(); return; }
+  state.safeFresh = false;
+  renderInputs();
   analyse();
 }
 
 async function api(path, opt = {}) {
   const r = await fetch(G.api + path, { credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, ...opt });
-  if (!r.ok) throw Object.assign(new Error((await r.json().catch(() => ({}))).error || r.statusText), { status: r.status });
-  return r.json();
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw Object.assign(new Error(data?.error || (r.status === 401 ? "sign in again" : r.statusText || `error ${r.status}`)), { status: r.status, data });
+  if (data === null) throw Object.assign(new Error("the site did not answer as expected; you may need to sign in again"), { status: 401 });
+  return data;
 }
+
+// Each open project has a document: its id and version on the site, and the
+// edits still waiting to go. One request at a time per document, so a slow
+// connection can neither make two copies of a new project nor put one project's
+// edits into another that was opened meanwhile.
 let saveTimer;
+const LAST = "geopromax-last";
+function keepHere(doc, text, unsaved) {
+  try { localStorage.setItem(LAST, JSON.stringify({ id: doc.id, version: doc.version, unsaved, data: JSON.parse(text) })); } catch (e) { /* private mode, or full */ }
+}
+function saveSays(doc, html, cls = "") {
+  if (doc !== state.doc) return;
+  $("#saveState").innerHTML = html;
+  $("#saveState").className = `save-state ${cls}`;
+}
 function scheduleSave() {
   state.dirty = true;
-  $("#saveState").textContent = "Editing…";
-  $("#saveState").className = "save-state";
+  if (!state.doc.conflict) saveSays(state.doc, "Editing…");
   clearTimeout(saveTimer);
   saveTimer = setTimeout(save, 1200);
 }
-async function save() {
-  const data = state.project;
-  try { localStorage.setItem("geopromax-last", JSON.stringify({ id: state.id, data })); } catch (e) { /* private mode */ }
-  if (state.offline) { $("#saveState").textContent = "Saved on this device"; return; }
-  try {
-    const r = state.id ? await api(`/projects/${state.id}`, { method: "PUT", body: JSON.stringify({ data }) })
-      : await api(`/projects`, { method: "POST", body: JSON.stringify({ data }) });
-    state.id = r.id; state.version = r.version; state.dirty = false;
-    history.replaceState(null, "", `${G.base}p/${r.id}`);
-    $("#saveState").textContent = "Saved";
-    $("#saveState").className = "save-state saved";
-  } catch (e) {
-    $("#saveState").textContent = "Not saved: " + e.message;
-  }
+/** Send the open project as it is now. Resolves to whether it got there. */
+function save() {
+  clearTimeout(saveTimer);
+  const doc = state.doc;
+  doc.waiting = JSON.stringify(state.project);
+  state.dirty = false;
+  keepHere(doc, doc.waiting, true);
+  return pump(doc);
 }
-window.addEventListener("beforeunload", (ev) => { if (state.dirty && !state.offline) { save(); } });
+function pump(doc) {
+  clearTimeout(doc.retry);
+  if (doc.conflict || doc.gone) return Promise.resolve(false);
+  doc.sending ||= (async () => {
+    try {
+      while (doc.waiting) {
+        const text = doc.waiting;
+        doc.waiting = null;
+        try {
+          const force = doc.force ? `,"force":true` : doc.version ? `,"base_version":${+doc.version}` : "";
+          const r = await (doc.id ? api(`/projects/${doc.id}`, { method: "PUT", body: `{"data":${text}${force}}` }) : api("/projects", { method: "POST", body: `{"data":${text}}` }));
+          doc.id = r.id; doc.version = r.version; doc.force = false; doc.tries = 0;
+          if (doc === state.doc && !doc.gone) {
+            history.replaceState(null, "", `${G.base}p/${r.id}`);
+            if (!doc.waiting && !state.dirty) { keepHere(doc, text, false); saveSays(doc, "Saved", "saved"); }
+          }
+        } catch (e) {
+          const theirs = e.status === 409 ? e.data?.current : null;
+          // our own save, whose answer was lost on the way back
+          if (theirs && JSON.stringify(theirs.data) === text) { doc.version = theirs.version; doc.waiting ||= text; continue; }
+          doc.waiting ||= text;
+          if (doc.gone) return false;
+          if (theirs) {
+            doc.conflict = theirs;
+            saveSays(doc, `Changed in another window. <button type="button" class="btn btn-ghost btn-sm" data-conflict="mine">Keep this one</button> <button type="button" class="btn btn-ghost btn-sm" data-conflict="theirs">Open the other</button>`);
+            return false;
+          }
+          if (e.status && e.status < 500 && e.status !== 401) { saveSays(doc, `Not saved: ${esc(e.message)}`); return false; }
+          doc.tries = (doc.tries || 0) + 1;
+          saveSays(doc, `Kept on this device, not on the site yet (${esc(e.status ? e.message : "no connection")})`);
+          doc.retry = setTimeout(() => pump(doc), Math.min(60000, 5000 * 2 ** (doc.tries - 1)));
+          return false;
+        }
+      }
+      return true;
+    } finally { doc.sending = null; }
+  })();
+  return doc.sending;
+}
+/** Before another project takes the page: send what this one still has. */
+const flush = () => (state.dirty ? save() : state.doc.sending || Promise.resolve(true));
+$("#saveState").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-conflict]"), doc = state.doc, theirs = doc.conflict;
+  if (!b || !theirs) return;
+  doc.conflict = null;
+  if (b.dataset.conflict === "theirs") { state.dirty = false; clearTimeout(saveTimer); loadProject(theirs); return; }
+  doc.force = true; // the other one stays in History
+  save();
+});
+window.addEventListener("online", () => pump(state.doc));
+window.addEventListener("beforeunload", () => {
+  const doc = state.doc;
+  if (!state.dirty || doc.gone) return;
+  const text = JSON.stringify(state.project);
+  keepHere(doc, text, true);
+  // a small project can still be sent as the page goes; a large one is picked up from this device next time
+  if (doc.id && !doc.sending && !doc.conflict && text.length < 60000) fetch(`${G.api}/projects/${doc.id}`, { method: "PUT", keepalive: true, credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: `{"data":${text},"base_version":${+doc.version}}` }).catch(() => {});
+});
 
 // ------------------------------------------------------------------ calculating
 
@@ -583,6 +714,16 @@ function gridBox() {
   return { x1: Math.min(e.x1, qx - pad), x2: Math.max(e.x2, qx + pad), y1: Math.min(e.y1, qy - pad), y2: Math.max(e.y2, qy + pad) };
 }
 
+/** Points enough to show the smallest foundation's own dish, as long as the plan stays quick. */
+function autoGrid(p, span) {
+  const live = p.loads.filter((l) => l.on !== false), sizes = live.map((l) => outline(l)[0]).filter(Boolean).map((o) => {
+    const xs = o.map((q) => q[0]), ys = o.map((q) => q[1]);
+    return Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+  }).filter((v) => v > 0);
+  const want = sizes.length ? (4 * span) / Math.min(...sizes) + 1 : 41, rects = buildRects(live).length || 1;
+  return Math.max(41, Math.min(want, 81, Math.sqrt(250000 / rects)));
+}
+
 let worker = null, gridTimer = null, waitingTime = false, pendingTime = null;
 function newWorker() {
   if (worker) worker.terminate();
@@ -594,17 +735,15 @@ function askGrid() {
   clearTimeout(gridTimer);
   gridTimer = setTimeout(() => {
     const p = state.project;
-    const n = Math.max(11, Math.min(81, Math.round(+p.grid.n || 41)));
-    const b = gridBox();
+    const b = gridBox(), span = Math.max(b.x2 - b.x1, b.y2 - b.y1);
     // equal spacing in x and y, with about n points along the longer side
-    const span = Math.max(b.x2 - b.x1, b.y2 - b.y1), d = span / (n - 1);
+    const n = Math.max(11, Math.min(81, Math.round(+p.grid.n || autoGrid(p, span)))), d = span / (n - 1);
     const g = { ...b, nx: Math.max(5, Math.round((b.x2 - b.x1) / d) + 1), ny: Math.max(5, Math.round((b.y2 - b.y1) / d) + 1) };
     newWorker();
     state.gridAsk++;
     waitingTime = false;
     setBusy(true, "Working out the plan…");
-    worker.postMessage({ id: state.gridAsk, kind: "grid", project: JSON.parse(JSON.stringify(p)), g, t: nowT(), life: life(), section: sectionLine(),
-      sub: gridSubLayers(p, state.res?.subLayers) });
+    worker.postMessage({ id: state.gridAsk, kind: "grid", project: JSON.parse(JSON.stringify(p)), g, t: nowT(), life: life(), section: sectionLine() });
   }, 180);
 }
 function askTime() {
@@ -618,11 +757,12 @@ function onWorker(ev) {
   if (m.id !== state.gridAsk) return;
   if (m.kind === "progress") { $("#busyText").textContent = `Working out the plan… ${Math.round(m.done * 100)}%`; return; }
   if (m.kind === "error") { setBusy(false); toast("The plan could not be worked out: " + m.message, true); return; }
-  if (m.kind === "found") { state.found = m; renderVerdict(); renderKpis(); if (state.tab === "found") renderPanel(); return; }
+  if (m.kind === "found") { state.found = m; renderVerdict(); renderKpis(); renderTabs(); if (["found", "checks"].includes(state.tab)) renderPanel(); return; }
+  if (m.kind === "springs") { state.safeList = m.list; state.safeFresh = true; renderInputs(); return; }
   if (m.kind === "grid") { state.grid = m; setBusy(false); }
   if (m.kind === "time") {
     state.grid = { ...state.grid, values: m.values, min: m.min, max: m.max, tilt: m.tilt, line: m.line };
-    state.found = m.found;
+    state.found = { ...state.found, ...m.found };
     waitingTime = false;
     if (pendingTime !== null) { pendingTime = null; askTime(); }
     if (state.tab === "found" && !state.playing) renderPanel();
@@ -643,7 +783,7 @@ function analyse() {
     toast("Could not work out the settlement: " + e.message, true);
   }
   state.curve = state.res ? timeCurve(state.res, life()) : null;
-  state.found = null; state.safeList = null;
+  state.found = null;
   try { state.bearing = bearingAll(p); } catch (e) { state.bearing = []; }
   syncTimebar();
   renderVerdict(); renderKpis(); renderTabs(); renderPanel();
@@ -663,7 +803,8 @@ function judge() {
   if (!f) return null;
   const live = f.life.filter((x) => !x.off);
   if (!live.length) return null;
-  const worst = live.reduce((a, b) => (b.governing > a.governing ? b : a));
+  const size = (x) => Math.abs(x.governing);
+  const worst = live.reduce((a, b) => (size(b) > size(a) ? b : a));
   const within = live.reduce((a, b) => (b.tilt > a.tilt ? b : a));
   const between = f.betweenLife;
   const tilt = Math.max(within.tilt, between.tilt);
@@ -673,9 +814,13 @@ function judge() {
   const bear = (state.bearing || []).map((b, i) => b && b.checked ? { ...b, need: needOf(b), name: names[i]?.name || `Load ${i + 1}` } : null).filter(Boolean)
     .reduce((a, b) => (!a || b.fos / (b.need || 1) < a.fos / (a.need || 1) ? b : a), null);
   const limB = bear ? bear.need : 0;
+  const okS = size(worst) <= limS + 1e-9, okT = tilt <= limT + 1e-12, okB = !bear || !limB || bear.fos >= limB - 1e-9;
+  // inputs that cannot be solved give no verdict, and a foundation left out of the bearing check is said
+  const stop = checks(state.project).find((c) => c.level === "critical")?.text || (live.every((x) => [x.governing, x.tilt].every(Number.isFinite)) ? "" : "The numbers do not work out. Check the inputs.");
+  const unchecked = +lim.fos > 0 ? (state.bearing || []).map((b, i) => (b && !b.checked ? names[i]?.name || `Load ${i + 1}` : null)).filter(Boolean) : [];
   return {
-    worst, within, between, tilt, limS, limT, bear, limB, okB: !bear || !limB || bear.fos >= limB - 1e-9,
-    okS: worst.governing <= limS + 1e-9, okT: tilt <= limT + 1e-12,
+    stop, unchecked, ok: !stop && okS && okT && okB, heave: worst.governing < 0,
+    worst, within, between, tilt, limS, limT, bear, limB, okB, okS, okT,
     tiltWhere: between.tilt > within.tilt ? `between ${between.a} and ${between.b}` : `across ${within.name}`,
   };
 }
@@ -697,12 +842,18 @@ function renderVerdict() {
     pill.innerHTML = `<b>${mm(now.total)} mm</b><span>after ${yrs(nowT())}</span>`;
     return;
   }
-  const ok = j.okS && j.okT && j.okB;
-  host.innerHTML = `<div class="glass verdict ${ok ? "pass" : "fail"}"><div class="fos">${mm(j.worst.governing)}<span class="unit">mm</span></div>
-    <div class="lines"><b>${ok ? "✓ Within the limits" : "✕ Over the limits"}</b> at ${yrs(life())}<br>
-    ${esc(j.worst.name)} settles most (limit ${fmt(+lim.total, 0)} mm) · steepest tilt ${oneIn(j.tilt)} (${+lim.tilt > 0 ? `limit ${tiltLimit()}` : "not checked"})${j.bear ? ` · bearing safety ${fosText(j.bear.fos)}${j.limB ? ` (at least ${fmt(j.limB, 1)})` : ""}` : ""}</div></div>`;
+  const ok = j.ok, size = mm(Math.abs(j.worst.governing));
+  if (j.stop) {
+    host.innerHTML = `<div class="glass verdict fail"><div class="fos">–</div><div class="lines"><b>✕ Not judged: an input needs fixing first</b><br>${esc(j.stop)}</div></div>`;
+    pill.className = "fpill fail" + (pill.classList.contains("on") ? " on" : "");
+    pill.innerHTML = `<b>–</b><span>✕ an input needs fixing</span>`;
+    return;
+  }
+  host.innerHTML = `<div class="glass verdict ${ok ? "pass" : "fail"}"><div class="fos">${size}<span class="unit">mm</span></div>
+    <div class="lines"><b>${ok ? "✓ Within the limits" : "✕ Over the limits"}</b> at ${yrs(life())}${j.unchecked.length ? ` · bearing not checked for ${esc(j.unchecked.slice(0, 2).join(", "))}${j.unchecked.length > 2 ? ` and ${j.unchecked.length - 2} more` : ""}` : ""}<br>
+    ${esc(j.worst.name)} ${j.heave ? "heaves" : "settles"} most (${+lim.total > 0 ? `limit ${fmt(+lim.total, 0)} mm` : "no limit set"}) · steepest tilt ${oneIn(j.tilt)} (${+lim.tilt > 0 ? `limit ${tiltLimit()}` : "not checked"})${j.bear ? ` · bearing safety ${fosText(j.bear.fos)}${j.limB ? ` (at least ${fmt(j.limB, 1)})` : ""}` : ""}</div></div>`;
   pill.className = `fpill ${ok ? "pass" : "fail"}` + (pill.classList.contains("on") ? " on" : "");
-  pill.innerHTML = `<b>${mm(j.worst.governing)} mm</b><span>${ok ? "✓ within" : "✕ over"} the limits at ${yrs(life())}</span>`;
+  pill.innerHTML = `<b>${size} mm${j.heave ? " heave" : ""}</b><span>${ok ? "✓ within" : "✕ over"} the limits at ${yrs(life())}</span>`;
 }
 
 const verdictBadge = (ok, yes, no) => (ok ? `<span class="badge good">✓ ${yes}</span>` : `<span class="badge critical">✕ ${no}</span>`);
@@ -711,14 +862,16 @@ function renderKpis() {
   const r = state.res;
   if (!r) { host.innerHTML = ""; return; }
   const now = settlementAt(r, nowT()), fin = settlementAt(r, life());
-  const t90 = Math.max(0, ...r.layers.filter((l) => l.layer.consolidating && l.primary > 0).map((l) => timeTo(l.layer, 0.9)));
-  const j = judge(), lim = state.project.limits;
+  const t90 = Math.max(0, ...r.layers.filter((l) => l.layer.consolidating && Math.abs(l.primary) > 1e-9).map((l) => timeTo(l.layer, 0.9)));
+  let j = judge();
+  const lim = state.project.limits, none = state.found && !j ? "no loads switched on" : j?.stop ? "an input needs fixing: see Checks" : "working it out";
+  if (j?.stop) j = null;
   host.innerHTML = [
-    [`Largest settlement`, j ? `${mm(j.worst.governing)} mm` : "…", j ? `${esc(j.worst.name)} at ${yrs(life())} ${verdictBadge(j.okS, `within ${fmt(+lim.total, 0)} mm`, `over ${fmt(+lim.total, 0)} mm`)}` : "working it out", j ? (j.okS ? "main" : "main bad") : ""],
-    [`Steepest tilt`, j ? oneIn(j.tilt) : "…", j ? `${esc(j.tiltWhere)} ${+lim.tilt > 0 ? verdictBadge(j.okT, `flatter than ${tiltLimit()}`, `steeper than ${tiltLimit()}`) : `<span class="badge">no limit set</span>`}` : "working it out", j ? (j.okT ? "main" : "main bad") : ""],
-    [`Bearing safety`, j ? (j.bear ? fosText(j.bear.fos) : "–") : "…", j ? (j.bear ? `${esc(j.bear.name)}${j.bear.pile ? `, ${j.bear.mode}` : j.bear.layer ? `, ${j.bear.mode} in ${esc(j.bear.layer)}` : ""} ${j.limB ? verdictBadge(j.okB, `at least ${fmt(j.limB, 1)}`, `under ${fmt(j.limB, 1)}`) : ""}` : "not checked: see Checks") : "working it out", j ? (j.okB ? "main" : "main bad") : ""],
+    [j?.heave ? "Largest heave" : "Largest settlement", j ? `${mm(Math.abs(j.worst.governing))} mm` : none === "working it out" ? "…" : "–", j ? `${esc(j.worst.name)} at ${yrs(life())} ${+lim.total > 0 ? verdictBadge(j.okS, `within ${fmt(+lim.total, 0)} mm`, `over ${fmt(+lim.total, 0)} mm`) : `<span class="badge">no limit set</span>`}` : none, j ? (j.okS ? "main" : "main bad") : ""],
+    [`Steepest tilt`, j ? oneIn(j.tilt) : none === "working it out" ? "…" : "–", j ? `${esc(j.tiltWhere)} ${+lim.tilt > 0 ? verdictBadge(j.okT, `within ${tiltLimit()}`, `over ${tiltLimit()}`) : `<span class="badge">no limit set</span>`}` : none, j ? (j.okT ? "main" : "main bad") : ""],
+    [`Bearing safety`, j ? (j.bear ? fosText(j.bear.fos) : "–") : none === "working it out" ? "…" : "–", j ? (j.bear ? `${esc(j.bear.name)}${j.bear.pile ? `, ${j.bear.mode}` : j.bear.layer ? `, ${j.bear.mode} in ${esc(j.bear.layer)}` : ""} ${j.limB ? verdictBadge(j.okB, `at least ${fmt(j.limB, 1)}`, `under ${fmt(j.limB, 1)}`) : ""}` : "not checked: see Checks") : none, j ? (j.okB ? "main" : "main bad") : ""],
     [`At the query point`, `${mm(now.total)} mm`, `after ${yrs(nowT())} · ${mm(fin.total)} mm at ${yrs(life())}`],
-    [`Immediate`, `${mm(r.immediate)} mm`, `elastic, as the loads go on`],
+    [`Immediate`, `${mm(r.immediate)} mm`, `elastic, as each load goes on`],
     [`Primary consolidation`, `${mm(r.primary)} mm`, Math.abs(r.primary) > 1e-9 ? `${fmt(now.U * 100, 0)}% done now · 90% ${t90 > 0 ? `after ${yrs(t90 + (r.stages.at(-1)?.t || 0))}` : "straight away"}` : "no consolidating layer under load"],
     [`Creep`, `${mm(fin.secondary)} mm`, `secondary compression by ${yrs(life())}`],
   ].map(([k, v, s, cls]) => `<div class="kpi ${cls || ""}"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("");
@@ -727,7 +880,7 @@ function renderKpis() {
 function renderLegend() {
   const g = state.grid;
   $("#legend").innerHTML = state.view === "plan" && g
-    ? `<div><div>Total settlement after ${yrs(nowT())} (mm)</div><div class="ramp" style="background:${rampCSS()}"></div><div class="ends"><span>0</span><span>${mm(g.max)}</span></div></div>`
+    ? `<div><div>Total settlement after ${yrs(nowT())} (mm)</div><div class="ramp" style="background:${rampCSS()}"></div><div class="ends"><span>0</span><span>${mm(planScale(g))}</span></div></div>${g.min < -5e-4 ? `<div><div>Heave (mm)</div><div class="ramp" style="background:${rampCSS(true)}"></div><div class="ends"><span>${mm(planScale(g))}</span><span>0</span></div></div>` : ""}`
     : `<span><b>A–A′</b> ${sectionLine().along === "x" ? `along x at y = ${fmt(sectionLine().at, 1)} m` : `along y at x = ${fmt(sectionLine().at, 1)} m`}</span><span><i style="background:var(--critical)"></i>Settled ground after ${yrs(nowT())}, drawn deeper than scale</span><span><i style="background:var(--series-2)"></i>Δσ as a share of the largest on the section</span><span><i style="background:var(--water)"></i>Water table</span>`;
 }
 
@@ -772,28 +925,31 @@ const bearingNotes = () => (state.bearing || []).flatMap((b, i) => {
   if (b.partial) out.push({ level: "warning", text: `${n}: a layer under it has no strength given, so it was left out of the bearing check.` });
   return out;
 });
-const allChecks = () => [...checks(state.project), ...bearingNotes(), ...resultChecks(state.project, state.res)];
+const solveNotes = () => (state.found?.solved?.rough || []).slice(0, 5).map((f) => ({ level: "warning", text: `${f.name}: its settlement was still changing by ${(f.change * 100).toFixed(1)}% at the finest sub-layers. Split thick layers in two.` }));
+const allChecks = () => [...checks(state.project), ...bearingNotes(), ...solveNotes(), ...resultChecks(state.project, state.res)];
 
 function foundationsHTML(which = "life") {
   const f = state.found, p = state.project, lim = p.limits;
   if (!f) return `<div class="note">Working out the foundations…</div>`;
   const t = which === "life" ? life() : nowT(), rows = f[which], between = which === "life" ? f.betweenLife : f.betweenNow;
   const limS = +lim.total > 0 ? +lim.total / 1000 : Infinity, limT = +lim.tilt > 0 ? 1 / +lim.tilt : Infinity;
+  const stop = judge()?.stop;
   const body = rows.map((x) => {
     const l = p.loads[x.index];
     if (x.off) return `<tr class="muted"><td>${esc(x.name)}</td><td colspan="9">switched off</td></tr>`;
-    const okS = x.governing <= limS + 1e-9, okT = x.tilt <= limT + 1e-12;
+    if (x.late) return `<tr class="muted"><td>${esc(x.name)}</td><td colspan="9">not built yet: it goes on after ${yrs(+l.t0)}</td></tr>`;
+    const okS = Math.abs(x.governing) <= limS + 1e-9, okT = x.tilt <= limT + 1e-12;
     const b = (state.bearing || [])[x.index], okB = !b || !b.checked || !needOf(b) || b.fos >= needOf(b) - 1e-9;
     return `<tr><td><b>${esc(x.name)}</b><div class="note">${esc(LOAD_NAMES[l.type] || l.type)}${l.rigid && x.rigid !== null ? ", rigid" : ""}</div></td>
       <td class="num">${fmt(foundingDepth(l), 2)}</td><td class="num">${fmt(appliedPressure(l, overburden), 0)}</td>
       <td class="num">${x.rigid !== null ? mm(x.rigid, 1) : mm(x.centre, 1)}</td><td class="num">${mm(x.max, 1)}</td><td class="num">${mm(x.min, 1)}</td><td class="num">${mm(x.diff, 1)}</td>
-      <td class="num">${oneIn(x.tilt)}</td><td class="num">${b && b.checked ? `${fosText(b.fos)}${b.pile ? `<div class="note">${b.mode}</div>` : b.layer ? `<div class="note">${b.mode}, ${esc(b.layer)}</div>` : ""}` : "–"}</td><td>${okS && okT && okB ? `<span class="pill good">✓ within</span>` : `<span class="pill bad">✕ ${!okB ? "bearing" : !okS ? "settlement" : "tilt"}</span>`}</td></tr>`;
+      <td class="num">${oneIn(x.tilt)}</td><td class="num">${b && b.checked ? `${fosText(b.fos)}${b.pile ? `<div class="note">${b.mode}</div>` : b.layer ? `<div class="note">${b.mode}, ${esc(b.layer)}</div>` : ""}` : "–"}</td><td>${stop ? `<span class="pill">not judged</span>` : okS && okT && okB ? `<span class="pill good">✓ within</span>` : `<span class="pill bad">✕ ${!okB ? "bearing" : !okS ? "settlement" : "tilt"}</span>`}</td></tr>`;
   }).join("");
   const live = rows.filter((x) => !x.off);
-  const bt = live.length > 1 ? `<p class="explain" style="margin-top:10px">Between foundations, the steepest slope is <b>${oneIn(between.tilt)}</b>${between.a ? `, from ${esc(between.a)} to ${esc(between.b)} (${mm(between.diff, 1)} mm over ${fmt(between.d, 1)} m)` : ""}. ${!(+lim.tilt > 0) ? "" : between.tilt <= limT + 1e-12 ? `<span class="pill good">✓ flatter than ${tiltLimit()}</span>` : `<span class="pill bad">✕ steeper than ${tiltLimit()}</span>`}</p>` : "";
-  return `<div class="table-scroll"><table class="tight"><thead><tr><th>Foundation</th><th class="num">Founded at (m)</th><th class="num">Pressure (kPa)</th><th class="num">Settlement (mm)</th><th class="num">Most (mm)</th><th class="num">Least (mm)</th><th class="num">Differential (mm)</th><th class="num">Tilt</th><th class="num">Bearing safety</th><th>Against ${fmt(+lim.total, 0)} mm${+lim.tilt > 0 ? `, ${tiltLimit()}` : ""}${+lim.fos > 0 ? `, ${fmt(+lim.fos, 1)}` : ""}</th></tr></thead><tbody>${body}</tbody></table></div>
+  const bt = live.length > 1 ? `<p class="explain" style="margin-top:10px">Between foundations, the steepest slope is <b>${oneIn(between.tilt)}</b>${between.a ? `, from ${esc(between.a)} to ${esc(between.b)} (${mm(between.diff, 1)} mm over ${fmt(between.d, 1)} m)` : ""}. ${!(+lim.tilt > 0) || stop ? "" : between.tilt <= limT + 1e-12 ? `<span class="pill good">✓ flatter than ${tiltLimit()}</span>` : `<span class="pill bad">✕ steeper than ${tiltLimit()}</span>`}</p>` : "";
+  return `<div class="table-scroll"><table class="tight"><thead><tr><th>Foundation</th><th class="num">Founded at (m)</th><th class="num">Pressure (kPa)</th><th class="num">Settlement (mm)</th><th class="num">Most (mm)</th><th class="num">Least (mm)</th><th class="num">Differential (mm)</th><th class="num">Tilt</th><th class="num">Bearing safety</th><th>Against ${+lim.total > 0 ? `${fmt(+lim.total, 0)} mm` : "no settlement limit"}${+lim.tilt > 0 ? `, ${tiltLimit()}` : ""}${+lim.fos > 0 ? `, ${fmt(+lim.fos, 1)}` : ""}</th></tr></thead><tbody>${body}</tbody></table></div>
     ${bt}
-    <p class="note" style="margin-top:8px">After ${yrs(t)}. Settlement is at the centre of a flexible foundation and the even settlement of a rigid one. Tilt is the steepest slope from the centre to an edge, or the lean of a rigid foundation. Bearing safety is the net pressure the ground can carry over the net pressure applied. The plan and the section show the ground as it would settle under flexible loads.</p>`;
+    <p class="note" style="margin-top:8px">After ${yrs(t)}. Settlement is at the centre of a flexible foundation and the even settlement of a rigid one; a minus sign is heave. A foundation built later is judged on what it settles from then on. Tilt is the steepest slope from the centre to an edge, or the lean of a rigid foundation. Bearing safety is the net pressure the ground can carry over the net pressure applied. The plan and the section show the ground as it would settle under flexible loads.</p>`;
 }
 
 function panelHTML(tab) {
@@ -818,7 +974,7 @@ function panelHTML(tab) {
     const fin = (lr) => { const one = { ...r, layers: [lr] }; return settlementAt(one, life()); };
     const total = settlementAt(r, life()).total || 1;
     return `<div class="table-scroll"><table class="tight"><thead><tr><th>Layer</th><th class="num">Depth (m)</th><th class="num">Immediate (mm)</th><th class="num">Primary (mm)</th><th class="num">Creep at ${yrs(life())} (mm)</th><th class="num">90% consolidated</th><th class="num">Share</th></tr></thead><tbody>
-      ${r.layers.map((lr, i) => { const f = fin(lr); const share = (f.total / total) * 100; return `<tr><td><span class="swatch" style="background:${soilColour(lr.layer, i)}"></span>${esc(lr.name)}</td><td class="num">${fmt(lr.top, 2)}–${fmt(lr.bottom, 2)}</td><td class="num">${mm(lr.immediate, 1)}</td><td class="num">${mm(lr.primary, 1)}</td><td class="num">${mm(f.secondary, 1)}</td><td class="num">${lr.layer.consolidating && lr.primary > 0 ? yrs(timeTo(lr.layer, 0.9)) : "–"}</td><td class="num">${fmt(share, 0)}%</td></tr>`; }).join("")}
+      ${r.layers.map((lr, i) => { const f = fin(lr); const share = (f.total / total) * 100; return `<tr><td><span class="swatch" style="background:${soilColour(lr.layer, i)}"></span>${esc(lr.name)}</td><td class="num">${fmt(lr.top, 2)}–${fmt(lr.bottom, 2)}</td><td class="num">${mm(lr.immediate, 1)}</td><td class="num">${mm(lr.primary, 1)}</td><td class="num">${mm(f.secondary, 1)}</td><td class="num">${lr.layer.consolidating && Math.abs(lr.primary) > 1e-9 ? yrs(timeTo(lr.layer, 0.9)) : "–"}</td><td class="num">${fmt(share, 0)}%</td></tr>`; }).join("")}
       </tbody><tfoot><tr><td>All layers</td><td></td><td class="num">${mm(r.immediate, 1)}</td><td class="num">${mm(r.primary, 1)}</td><td class="num">${mm(settlementAt(r, life()).secondary, 1)}</td><td></td><td class="num">100%</td></tr></tfoot></table></div>
       <p class="note" style="margin-top:8px">Times to 90% are from when each load goes on. Creep starts once a layer is 95% consolidated under the last stage.</p>`;
   } else if (tab === "rows") {
@@ -828,7 +984,7 @@ function panelHTML(tab) {
   } else if (tab === "checks") {
     const c = allChecks();
     const conv = r.converged === null ? `<div class="note">Using ${r.subLayers} sub-layers per layer, as set in Analysis.</div>`
-      : r.converged ? `<div class="ok">✓ Converged: with ${r.subLayers} sub-layers per layer the settlement changes by ${(r.change * 100).toFixed(2)}% on refining, under the 0.5% asked for.</div>` : "";
+      : r.converged ? `<div class="ok">✓ Converged: with ${r.subLayers} sub-layers per layer the settlement changes by ${(r.change * 100).toFixed(2)}% on refining at the query point, under the 0.5% asked for.${state.found?.solved && !state.found.solved.rough.length ? ` Every foundation converged too, with up to ${state.found.solved.subLayers}.` : ""}</div>` : "";
     return `<div class="checks">${conv}${c.length ? c.map((x) => `<div class="${x.level === "critical" ? "warn bad-text" : x.level === "info" ? "note" : "warn"}">${x.level === "critical" ? "✕" : x.level === "info" ? "ⓘ" : "▲"} ${esc(x.text)}</div>`).join("")
       : `<div class="ok">✓ Nothing to flag in the inputs.</div>`}</div>`;
   } else if (tab === "verify") {
@@ -846,7 +1002,7 @@ function panelHTML(tab) {
 const fmtCheck = (v) => (Math.abs(v) < 1 ? v.toFixed(4) : v.toFixed(2));
 
 const METHODS = `<div class="explain" style="display:grid;gap:10px;max-width:820px">
-  <p><b>Stresses.</b> The increase in vertical stress Δσ is found from <b>Boussinesq</b> (a uniform elastic half-space) or <b>Westergaard</b> (a half-space reinforced by thin stiff layers, using the layer's Poisson's ratio). Rectangles are solved exactly with the corner method (Newmark 1935), so points outside a load are as exact as points under it. Circles, rings, polygons, turned footings and embankment side slopes are split into thin strips of the same area. Loads add together.</p>
+  <p><b>Stresses.</b> The increase in vertical stress Δσ is found from <b>Boussinesq</b> (a uniform elastic half-space) or <b>Westergaard</b> (a half-space reinforced by thin stiff layers, using the layer's Poisson's ratio). Rectangles, turned ones included, are solved exactly with the corner method (Newmark 1935), so points outside a load are as exact as points under it. Circles, rings, polygons and embankment side slopes are split into thin strips of the same area. Loads add together.</p>
   <p><b>Foundations.</b> A pad carries a column load P and a strip a wall load per metre; a building is storeys times a load per storey. A foundation below ground spreads its stress from its <b>founding depth</b>, and the soil above that level is not compressed by it. With <b>net pressure</b> on, the weight of the soil dug out is taken off; a load lighter than that soil makes the ground heave along Cr.</p>
   <p><b>Pile groups.</b> Tomlinson's equivalent raft: for friction piles the load acts at two thirds of the pile length, spread at 1 in 4 from the group; for end-bearing piles it acts at the toes over the group's own area.</p>
   <p><b>Rigid foundations.</b> A flexible load dishes; a stiff raft or footing settles evenly. A rigid foundation's even settlement is read at its characteristic points (0.74 of the half-width from the centre, 0.845 R for a circle), where flexible and rigid settlements agree, and its tilt is the lean between them.</p>
@@ -855,7 +1011,8 @@ const METHODS = `<div class="explain" style="display:grid;gap:10px;max-width:820
   <p><b>Primary consolidation.</b> For layers that consolidate: σ'p = OCR·σ'v0 + POP. Then <code>Δe = Cr·log(σ'f/σ'v0)</code> while σ'f ≤ σ'p, <code>Cc·log(σ'f/σ'v0)</code> when the soil is normally consolidated, and <code>Cr·log(σ'p/σ'v0) + Cc·log(σ'f/σ'p)</code> across σ'p; the settlement is <code>Δe·h/(1+e0)</code>. A layer can use <code>mv·Δσ·h</code> instead, from oedometer tests.</p>
   <p><b>Rate.</b> Terzaghi's one-dimensional theory for each layer: <code>Tv = cv·t / Hdr²</code>, with Hdr half the layer for drainage through both faces and the whole layer for one. With <b>wick drains</b>, water also flows sideways to the drains (Hansbo 1981) and the two add by Carrillo's rule: <code>U = 1 − (1−Uv)(1−Ur)</code>. Loads that go on later (Applied at) are stages: each stage's extra settlement consolidates from its own time.</p>
   <p><b>Creep.</b> Once a layer is 95% consolidated under the last stage (at t95), it keeps settling by <code>Cα·h/(1+ep)·log(t/t95)</code>. Where the soil stays overconsolidated it creeps less, by Cα·Cr/Cc, because Cα/Cc is a constant of the soil (Mesri and Castro 1987).</p>
-  <p><b>Convergence.</b> With sub-layers on automatic, each layer is cut finer and finer until the settlement changes by less than 0.5% from one refinement to the next. The Checks tab says how many it took, or warns if it did not get there.</p>
+  <p><b>Convergence.</b> With sub-layers on automatic, each layer is cut finer and finer until the settlement changes by less than 0.5% from one refinement to the next. This is done for the query point and for every foundation by itself, with a cut at each founding level, so the verdict never depends on where the query point is. The Checks tab says how many it took, or warns if it did not get there.</p>
+  <p><b>Loads that go on later.</b> A foundation with a later "Applied at" is judged on what it settles from the day it is built: ground that settled before then does not strain it. The plan and the query point show the ground's own total.</p>
   <p><b>CSI SAFE link.</b> SAFE solves a raft on springs, and the right springs depend on how the ground settles under the raft's own pressures. So the two are solved in turn: SAFE's soil pressures become the load here (gathered into square cells that keep the total load), the settlement under each cell at the design life gives its spring, <code>k = pressure / settlement</code>, and SAFE runs again on those springs. The rounds stop when the springs change by less than the tolerance on average, and by less than three times it anywhere. Springs are banded into a few soil properties, because SAFE takes one subgrade modulus per property.</p>
   <p><b>Bearing capacity.</b> Before settlement, each foundation is checked against the ground failing under it, with the general bearing capacity equation: <code>q = c'·Nc·sc·dc + q'·Nq·sq·dq + ½·γ'·B·Nγ·sγ</code> drained, and <code>(π+2)·su·sc·dc</code> undrained for clays, the lower of the two governing (factors of Prandtl, Reissner and Vesic; depth factors of Hansen). The water table comes in through the effective stresses. Weaker layers within one footing width below the base are checked with the load spread at 2 to 1. The safety factor is the net pressure the ground can carry over the net pressure applied; 3 is usual for buildings and 1.5 for embankments. A load placed on top of an earlier one, such as a second stage of fill, is checked with both on the ground, and the clay below is given the strength it has gained by then: <code>Δsu = 0.22·U·Δσ</code> (Ladd 1991). Loads are taken as vertical and central, on level ground.</p>
   <p><b>Pile capacity.</b> One pile's capacity is its shaft friction, layer by layer, plus its end bearing. In clay <code>fs = α·su</code> with α from su/σ'v, and <code>qb = 9·su</code>; in sand <code>fs = K·σ'v·tanδ</code> and <code>qb = Nq·σ'v</code>, both with the limits of API RP 2A (1993). Driven piles use K = 1 and δ = φ' − 5°; bored piles K = 0.7, δ = φ' and half the end bearing in sand. A group carries the sum of its piles or, in clay, what the block of soil they enclose can carry as one pier, whichever is less. The safety factor is that capacity over the load on the group; 2.5 is usual. Negative skin friction, lateral load and the piles' own strength are not checked.</p>
@@ -881,7 +1038,7 @@ $("#plan").addEventListener("click", (ev) => {
   const g = state.grid.g;
   if (x < g.x1 || x > g.x2 || y < g.y1 || y > g.y2) return;
   state.project.query = { x: +x.toFixed(1), y: +y.toFixed(1) };
-  changed(true);
+  changed();
 });
 $("#plan").addEventListener("mousemove", (ev) => {
   const hv = $("#hover");
@@ -903,21 +1060,23 @@ $("#tSlider").addEventListener("input", (ev) => {
   askTime();
   scheduleSave();
 });
+$("#tSlider").addEventListener("change", () => renderInputs());
 let playStart = 0;
 function playFrame(now) {
   if (!state.playing) return;
   const u = Math.min(1000, ((now - playStart) / 7000) * 1000);
   state.project.t = +tFromSlider(u).toPrecision(3);
   syncTimebar(); renderVerdict(); renderKpis(); askTime();
-  if (u >= 1000) { stopPlay(); if (state.tab === "time") renderPanel(); return; }
+  if (u >= 1000) { stopPlay(); renderInputs(); scheduleSave(); if (state.tab === "time") renderPanel(); return; }
   requestAnimationFrame(playFrame);
 }
 function stopPlay() { state.playing = false; $("#btnPlay").setAttribute("aria-pressed", "false"); }
 $("#btnPlay").addEventListener("click", () => {
-  if (state.playing) { stopPlay(); return; }
+  if (state.playing) { stopPlay(); renderInputs(); scheduleSave(); return; }
   state.playing = true; $("#btnPlay").setAttribute("aria-pressed", "true");
-  state.view = "plan"; renderView();
-  playStart = performance.now();
+  // from the time shown, or from the start when that is already the end
+  const from = sliderFromT(nowT());
+  playStart = performance.now() - (from >= 995 ? 0 : from * 7);
   requestAnimationFrame(playFrame);
 });
 
@@ -934,10 +1093,10 @@ async function openDrawer() {
   $("#drawer").classList.remove("hidden");
   const list = $("#projList");
   list.innerHTML = `<div class="note">Loading…</div>`;
-  if (state.offline) { list.innerHTML = `<div class="note">Projects are kept on this device only here: the site could not be reached.</div>`; return; }
   try {
+    await flush();
     const { projects } = await api("/projects");
-    list.innerHTML = projects.length ? projects.map((p) => `<div class="proj ${p.id === state.id ? "current" : ""}" data-open="${p.id}"><span class="pn">${esc(p.name)}</span><span class="pm">version ${p.version}</span><span class="pm">${new Date(p.updated * 1000).toLocaleString()}</span><span><button class="btn btn-ghost btn-sm" data-hist="${p.id}">History</button> <button class="btn btn-ghost btn-sm" data-dup="${p.id}">Copy</button> <button class="btn btn-danger btn-sm" data-del="${p.id}">Delete</button></span></div>`).join("")
+    list.innerHTML = projects.length ? projects.map((p) => `<div class="proj ${p.id === state.doc.id ? "current" : ""}" data-open="${p.id}"><span class="pn">${esc(p.name)}</span><span class="pm">version ${p.version}</span><span class="pm">${new Date(p.updated * 1000).toLocaleString()}</span><span><button class="btn btn-ghost btn-sm" data-hist="${p.id}">History</button> <button class="btn btn-ghost btn-sm" data-dup="${p.id}">Copy</button> <button class="btn btn-danger btn-sm" data-del="${p.id}">Delete</button></span></div>`).join("")
       : `<div class="note">No projects yet. Everything you do is saved as you go.</div>`;
   } catch (e) { list.innerHTML = `<div class="note">Projects could not be listed (${esc(e.message)}).</div>`; }
 }
@@ -954,11 +1113,12 @@ $("#drawer").addEventListener("click", async (ev) => {
       const row = hist.closest(".proj"), old = row.nextElementSibling;
       if (old?.classList.contains("versions")) { old.remove(); return; }
       const { versions } = await api(`/projects/${hist.dataset.hist}/versions`);
-      row.insertAdjacentHTML("afterend", `<div class="versions">${versions.length ? versions.map((v) => `<div class="ver"><span>Version ${v.version}</span><span class="pm">${new Date(v.saved * 1000).toLocaleString()}</span><button class="btn btn-ghost btn-sm" data-restore="${hist.dataset.hist}:${v.id}">Bring back</button></div>`).join("") : `<div class="note">No earlier versions yet: each save keeps the one before it (up to 30).</div>`}</div>`);
+      row.insertAdjacentHTML("afterend", `<div class="versions">${versions.length ? versions.map((v) => `<div class="ver"><span>Version ${v.version}</span><span class="pm">${new Date(v.saved * 1000).toLocaleString()}</span><button class="btn btn-ghost btn-sm" data-restore="${hist.dataset.hist}:${v.id}">Bring back</button></div>`).join("") : `<div class="note">No earlier versions yet. The last 10 saves are kept, then one for every 10 minutes of work.</div>`}</div>`);
       return;
     }
     if (back) {
       ev.stopPropagation();
+      if (+back.dataset.restore.split(":")[0] === state.doc.id) await flush();
       const [pid, vid] = back.dataset.restore.split(":");
       const r = await api(`/projects/${pid}/versions/${vid}/restore`, { method: "POST", body: "{}" });
       loadProject(r); $("#drawer").classList.add("hidden"); toast("Earlier version brought back. The one before is in History too."); return;
@@ -966,12 +1126,19 @@ $("#drawer").addEventListener("click", async (ev) => {
     if (del) {
       ev.stopPropagation();
       if (!confirm("Delete this project? Its earlier versions go with it.")) return;
+      const mine = +del.dataset.del === state.doc.id;
+      if (mine) { clearTimeout(saveTimer); await state.doc.sending; }
       await api(`/projects/${del.dataset.del}`, { method: "DELETE" });
-      if (+del.dataset.del === state.id) state.id = null;
+      if (mine) { // the page moves to the next project, so the next edit cannot bring the deleted one back
+        state.doc.gone = true; state.dirty = false;
+        const { projects } = await api("/projects");
+        if (projects.length) loadProject(await api(`/projects/${projects[0].id}`)); else newProject("building");
+        $("#drawer").classList.remove("hidden");
+      }
       openDrawer(); return;
     }
-    if (dup) { ev.stopPropagation(); const r = await api(`/projects/${dup.dataset.dup}/duplicate`, { method: "POST", body: "{}" }); loadProject(r); $("#drawer").classList.add("hidden"); return; }
-    if (open) { const r = await api(`/projects/${open.dataset.open}`); loadProject(r); $("#drawer").classList.add("hidden"); }
+    if (dup) { ev.stopPropagation(); await flush(); const r = await api(`/projects/${dup.dataset.dup}/duplicate`, { method: "POST", body: "{}" }); loadProject(r); $("#drawer").classList.add("hidden"); return; }
+    if (open) { await flush(); const r = await api(`/projects/${open.dataset.open}`); loadProject(r); $("#drawer").classList.add("hidden"); }
   } catch (e) { toast(e.message, true); }
 });
 $("#fileOpen").addEventListener("change", async (ev) => {
@@ -981,7 +1148,8 @@ $("#fileOpen").addEventListener("change", async (ev) => {
   try {
     const data = JSON.parse(await f.text());
     if (!Array.isArray(data.layers) || !Array.isArray(data.loads)) throw new Error("this is not a GeoProMax project file");
-    state.id = null;
+    flush();
+    state.doc = { id: null, version: null };
     state.project = complete(data);
     startOver();
     $("#drawer").classList.add("hidden");
@@ -991,19 +1159,22 @@ $("#fileOpen").addEventListener("change", async (ev) => {
 });
 
 function startOver() {
-  state.grid = null; state.verify = null; state.openLoad = null; state.safeDraft = null;
+  state.grid = null; state.safeList = null; state.safeFresh = false; state.verify = null; state.openLoad = null; state.safeDraft = null;
   $("#projectName").value = state.project.name;
   renderInputs(); analyse(); resetHistory();
 }
 function loadProject(r) {
-  state.id = r.id; state.version = r.version;
+  clearTimeout(saveTimer);
+  state.dirty = false;
+  state.doc = { id: r.id, version: r.version };
   state.project = complete(r.data);
   history.replaceState(null, "", `${G.base}p/${r.id}`);
   $("#saveState").textContent = "Saved"; $("#saveState").className = "save-state saved";
   startOver();
 }
 function newProject(template) {
-  state.id = null;
+  if (!state.doc.gone) flush();
+  state.doc = { id: null, version: null };
   state.project = complete({ template });
   $("#drawer").classList.add("hidden");
   startOver(); save();
@@ -1023,12 +1194,15 @@ const safeName = () => (state.project.name || "GeoProMax").replace(/[^\w\- ]+/g,
 
 function csv() {
   const r = state.res, q = (v) => (typeof v === "string" ? `"${v.replace(/"/g, '""')}"` : Number.isFinite(v) ? +v.toPrecision(6) : "");
-  const lines = [[`GeoProMax settlement: ${state.project.name}`], [`Query point x (m)`, +state.project.query.x, `y (m)`, +state.project.query.y], [],
+  const f = state.found, b = state.bearing || [];
+  const found = f ? [[`Foundations at the design life (${life()} years)`], ["Foundation", "Kind", "Founded at (m)", "Pressure (kPa)", "Settlement (mm)", "Most (mm)", "Least (mm)", "Differential (mm)", "Tilt (1 in)", "Safety factor", "Governed by"],
+    ...f.life.filter((x) => !x.off && !x.late).map((x) => { const l = state.project.loads[x.index], c = b[x.index]; return [x.name || "", LOAD_NAMES[l.type] || l.type, foundingDepth(l), appliedPressure(l, overburden), (x.rigid ?? x.centre) * 1000, x.max * 1000, x.min * 1000, x.diff * 1000, x.tilt > 1e-7 ? Math.round(1 / x.tilt) : "none", c?.checked ? (Number.isFinite(c.fos) ? c.fos : "no net load") : "not checked", c?.checked ? c.mode : ""]; }), []] : [];
+  const lines = [[`GeoProMax settlement: ${state.project.name}`], [], ...found, [`Query point x (m)`, +state.project.query.x, `y (m)`, +state.project.query.y], [],
     ["Layer", "z (m)", "u0 (kPa)", "sv0' (kPa)", "sp' (kPa)", "dsigma (kPa)", "sf' (kPa)", "strain immediate (%)", "strain consolidation (%)", "settlement (mm)"],
     ...r.rows.map((x) => [x.name, x.z, x.u0, x.sv0, x.sp ?? "", x.dsig, x.svf, x.epsImm * 100, x.epsCons * 100, (x.sImm + x.sCons) * 1000]),
     [], ["Time (years)", "Immediate (mm)", "Primary (mm)", "Creep (mm)", "Total (mm)", "Primary done (%)"],
     ...state.curve.map((s) => [s.t, s.immediate * 1000, s.primary * 1000, s.secondary * 1000, s.total * 1000, s.U * 100])];
-  download(`${safeName()}.csv`, lines.map((l) => l.map(q).join(",")).join("\r\n"), "text/csv");
+  download(`${safeName()}.csv`, "\ufeff" + lines.map((l) => l.map(q).join(",")).join("\r\n"), "text/csv");
 }
 
 function printReport() {
@@ -1054,7 +1228,7 @@ function printReport() {
   const kv = (k, v) => `<div>${k}<b>${v}</b></div>`;
   const layerRows = p.layers.map((l) => {
     const cons = !l.consolidating ? "–" : `${l.model === "mv" ? `mv ${l.mv} m²/MN` : `Cc ${l.Cc}, Cr ${l.Cr}, e0 ${l.e0}, OCR ${l.OCR}${+l.POP ? `, POP ${l.POP} kPa` : ""}`}, cv ${l.cv} m²/yr, Cα ${l.Ca}, ${l.drainage === "single" ? "one face" : "both faces"}${l.drains?.on ? `, wick drains at ${l.drains.spacing} m (${l.drains.pattern === "square" ? "square" : "triangular"}), ch ${l.drains.ch} m²/yr` : ""}`;
-    return `<tr><td>${esc(l.name)}</td><td>${fmt(+l.thickness, 2)}</td><td>${l.gamma} / ${l.gammaSat}</td><td>${l.E}${+l.Einc ? ` + ${l.Einc}/m` : ""}</td><td>${l.nu}</td><td>φ' ${+l.phi || 0}°, c' ${+l.c || 0} kPa${l.consolidating && +l.su > 0 ? `, su ${l.su} kPa` : ""}</td><td>${cons}</td></tr>`;
+    return `<tr><td>${esc(l.name)}</td><td>${fmt(+l.thickness, 2)}</td><td>${fmt(+l.gamma, 2)} / ${fmt(+l.gammaSat, 2)}</td><td>${fmt(+l.E, 0)}${+l.Einc ? ` + ${fmt(+l.Einc, 0)}/m` : ""}</td><td>${fmt(+l.nu, 2)}</td><td>φ' ${+l.phi || 0}°, c' ${+l.c || 0} kPa${l.consolidating && +l.su > 0 ? `, su ${l.su} kPa` : ""}</td><td>${cons}</td></tr>`;
   }).join("");
   const loadRows = p.loads.map((l) => { const [cx, cy] = loadCentre(l); return `<tr><td>${esc(l.name)}${l.on === false ? " (off)" : ""}</td><td>${esc(LOAD_NAMES[l.type] || l.type)}${l.rigid ? ", rigid" : ""}</td><td>(${fmt(cx, 2)}, ${fmt(cy, 2)})</td><td>${esc(describeLoad(l))}</td><td>${fmt(foundingDepth(l), 2)}</td><td>${fmt(grossPressure(l), 1)}${l.net ? ` (net ${fmt(appliedPressure(l, overburden), 1)})` : ""}</td><td>${fmt(+l.t0 || 0, 2)}</td></tr>`; }).join("");
   const c2 = allChecks();
@@ -1065,8 +1239,8 @@ function printReport() {
     <h1>${esc(p.name)}</h1>
     <p class="rnote">GeoProMax ${esc(G.version || "")} · settlement analysis · ${new Date().toLocaleDateString()}${G.me?.name ? ` · ${esc(G.me.name)}` : ""}</p>
     ${j ? `<h2>Against the limits at ${yrs(life())}</h2>
-    <p class="rverdict ${j.okS && j.okT && j.okB ? "pass" : "fail"}"><b>${j.okS && j.okT && j.okB ? "✓ Within the limits" : "✕ Over the limits"}</b> · ${esc(st[1])}: ${fmt(+lim.total, 0)} mm${+lim.tilt > 0 ? ` and ${tiltLimit()}` : ", tilt not checked"}${+lim.fos > 0 ? `, bearing safety at least ${fmt(+lim.fos, 1)}` : ""}</p>
-    <div class="kv">${kv("Largest settlement", `${mm(j.worst.governing)} mm`)}${kv("Where", esc(j.worst.name))}${kv("Steepest tilt", oneIn(j.tilt))}${kv("Where", esc(j.tiltWhere))}${j.bear ? kv("Lowest bearing safety", fosText(j.bear.fos)) + kv("Where", esc(j.bear.name)) : ""}</div>
+    <p class="rverdict ${j.ok ? "pass" : "fail"}"><b>${j.stop ? `✕ Not judged: ${esc(j.stop)}` : j.ok ? "✓ Within the limits" : "✕ Over the limits"}</b> · ${esc(st[1])}: ${fmt(+lim.total, 0)} mm${+lim.tilt > 0 ? ` and ${tiltLimit()}` : ", tilt not checked"}${+lim.fos > 0 ? `, bearing safety at least ${fmt(+lim.fos, 1)}` : ""}</p>
+    <div class="kv">${kv(j.heave ? "Largest heave" : "Largest settlement", `${mm(Math.abs(j.worst.governing))} mm`)}${kv("Where", esc(j.worst.name))}${kv("Steepest tilt", oneIn(j.tilt))}${kv("Where", esc(j.tiltWhere))}${j.bear ? kv("Lowest bearing safety", fosText(j.bear.fos)) + kv("Where", esc(j.bear.name)) : ""}${j.unchecked.length ? kv("Bearing not checked for", esc(j.unchecked.join(", "))) : ""}</div>
     <h2>Foundations at ${yrs(life())}</h2>${foundationsHTML("life")}` : ""}
     <h2>At the query point (${fmt(+p.query.x, 2)}, ${fmt(+p.query.y, 2)})</h2>
     <div class="kv">${kv(`After ${yrs(nowT())}`, `${mm(now.total)} mm`)}${kv(`At design life (${yrs(life())})`, `${mm(fin.total)} mm`)}${kv("Immediate", `${mm(r.immediate)} mm`)}${kv("Primary consolidation", `${mm(r.primary)} mm`)}${kv(`Creep by ${yrs(life())}`, `${mm(fin.secondary)} mm`)}${kv("Largest on the plan now", state.grid ? `${mm(state.grid.max)} mm` : "–")}</div>
@@ -1104,7 +1278,10 @@ $("#reportMenu").addEventListener("click", (ev) => {
 
 const inputs = $("#inputs");
 inputs.addEventListener("input", (ev) => { if (ev.target.tagName === "SELECT" || ev.target.type === "checkbox") return; onInput(ev); });
-inputs.addEventListener("change", (ev) => { if (ev.target.tagName === "SELECT" || ev.target.type === "checkbox") onInput(ev); });
+inputs.addEventListener("change", (ev) => {
+  if (ev.target.dataset.grid) ev.target.value = state.gridForm[ev.target.dataset.grid]; // show the number that will be used
+  if (ev.target.tagName === "SELECT" || ev.target.type === "checkbox") onInput(ev);
+});
 inputs.addEventListener("click", onClick);
 $("#btnUndo").addEventListener("click", () => stepHistory(true));
 $("#btnRedo").addEventListener("click", () => stepHistory(false));
@@ -1117,22 +1294,30 @@ document.addEventListener("keydown", (ev) => {
 });
 
 async function start() {
-  let opened = null;
+  let opened = null, last = null, reached = false;
+  try { last = JSON.parse(localStorage.getItem(LAST) || "null"); } catch (e) { /* none */ }
   try {
-    if (G.openId) opened = await api(`/projects/${G.openId}`);
-    else {
-      const { projects } = await api("/projects");
-      if (projects.length) opened = await api(`/projects/${projects[0].id}`);
+    const { projects } = await api("/projects");
+    reached = true;
+    if (G.openId) {
+      try { opened = await api(`/projects/${G.openId}`); }
+      catch (e) { if (e.status !== 404) throw e; toast("That project is not among yours, or was deleted.", true); }
     }
-  } catch (e) {
-    state.offline = true;
+    if (!opened && projects.length) opened = await api(`/projects/${projects[0].id}`);
+  } catch (e) { /* the page still works: it keeps the project here and sends it when the site answers */ }
+  const kept = last?.unsaved && last.data ? last : null;
+  if (opened) {
+    // edits this device never got to send, on top of the version they were made from
+    const mine = kept && kept.id === opened.id && kept.version === opened.version && JSON.stringify(kept.data) !== JSON.stringify(opened.data);
+    loadProject(mine ? { ...opened, data: kept.data } : opened);
+    if (mine) { save(); toast("Edits kept on this device were put back."); }
+    return;
   }
-  if (opened) { loadProject(opened); return; }
-  let last = null;
-  try { last = JSON.parse(localStorage.getItem("geopromax-last") || "null"); } catch (e) { /* none */ }
-  state.project = complete(last?.data || { template: "building" });
+  const use = reached ? (kept && !kept.id ? kept : null) : last;
+  state.doc = { id: use?.id ?? null, version: use?.version ?? null };
+  state.project = complete(use?.data || { template: "building" });
   startOver();
-  if (!state.offline) save();
+  save();
 }
 start();
 

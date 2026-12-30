@@ -20,7 +20,7 @@
 // Units: m, kPa, kN.
 
 import { initialStress, layerTops, layerDegree } from "./settlement.js";
-import { grossPressure, foundingDepth, footprintArea, outline, loadCentre } from "./stress.js";
+import { grossPressure, foundingDepth, footprintArea, outline, loadCentre, insidePolygon } from "./stress.js";
 
 const num = (v) => (Number.isFinite(+v) ? +v : 0);
 const rad = (deg) => (deg * Math.PI) / 180;
@@ -72,20 +72,11 @@ export function bearingShape(l) {
   return { B: Math.min(num(l.B), num(l.L)), L: Math.max(num(l.B), num(l.L)) };
 }
 
-const inside = (poly, [x, y]) => {
-  let hit = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, yi] = poly[i], [xj, yj] = poly[j];
-    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
-  }
-  return hit;
-};
-
 /** The loads this one stands on: switched on, founded at the same level, no later than it, and under its centre. */
 export function loadsBelow(project, l) {
   const c = loadCentre(l), Df = foundingDepth(l), t0 = num(l.t0);
   return (project.loads || []).filter((o) => o !== l && o.on !== false && o.type !== "pilegroup" && Math.abs(foundingDepth(o) - Df) < 1e-6
-    && (num(o.t0) < t0 || (num(o.t0) === t0 && project.loads.indexOf(o) < project.loads.indexOf(l))) && (outline(o)[0] ? inside(outline(o)[0], c) : false));
+    && (num(o.t0) < t0 || (num(o.t0) === t0 && project.loads.indexOf(o) < project.loads.indexOf(l))) && (outline(o)[0] ? insidePolygon(outline(o)[0], c) : false));
 }
 
 /**
@@ -101,6 +92,7 @@ export function bearingCheck(project, l) {
   if (!(shape.B > 0)) return { checked: false, why: "no size" };
   const tops = layerTops(layers), D = tops.length ? tops[tops.length - 1] + num(layers[layers.length - 1].thickness) : 0;
   const Df = foundingDepth(l);
+  if (Df >= D) return { checked: false, why: "it is founded below the soil profile" };
   const st = (z) => initialStress(layers, wt, Math.min(z, D));
   const under = loadsBelow(project, l);
   const applied = grossPressure(l) + under.reduce((a, o) => a + grossPressure(o), 0) - st(Df).total;

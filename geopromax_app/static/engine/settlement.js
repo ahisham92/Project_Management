@@ -7,7 +7,7 @@
 // is worked out from the stresses of every load on by then; the increase it
 // brings consolidates from that stage's time.
 
-import { buildRects, deltaSigma, checkPoints, foundingDepth } from "./stress.js";
+import { buildRects, deltaSigma, checkPoints, foundingDepth, outline, insidePolygon } from "./stress.js";
 
 export const GAMMA_W = 9.81;
 const log10 = Math.log10;
@@ -96,7 +96,8 @@ export function initialStress(layers, waterTable, z) {
 export function voidRatioChange(l, s0, sf, sp) {
   if (!(s0 > 0) || sf === s0) return 0;
   const Cc = +l.Cc || 0, Cr = +l.Cr || 0;
-  sf = Math.max(sf, 0.05 * s0, 1);          // the soil cannot go into tension
+  // unloading cannot take the soil into tension; the floor never lifts σ'f above σ'0
+  if (sf < s0) sf = Math.max(sf, 0.05 * s0, Math.min(1, s0));
   if (sf <= sp) return Cr * log10(sf / s0);
   if (s0 >= sp) return Cc * log10(sf / s0);
   return Cr * log10(sp / s0) + Cc * log10(sf / sp);
@@ -120,7 +121,23 @@ export function stagesOf(loads) {
 export function prepare(project) {
   const layers = project.layers || [], wt = +project.waterTable || 0;
   const overburden = (z) => initialStress(layers, wt, z).total;
-  return stagesOf(project.loads).map((s) => ({ ...s, rects: buildRects(s.loads, overburden) }));
+  let before = new Set();
+  return stagesOf(project.loads).map((s) => {
+    const added = buildRects(s.loads.filter((l) => !before.has(l)), overburden); // what this stage adds to the one before
+    before = new Set(s.loads);
+    return { ...s, added, rects: buildRects(s.loads, overburden) };
+  });
+}
+
+/** A layer cut into sub-layers: `n` of them, with a cut at every founding level
+ *  inside it, so that no sub-layer is part above and part below a foundation. */
+export function cutLayer(top, bottom, levels, n) {
+  const cuts = [top, ...levels.filter((z) => z > top + 1e-6 && z < bottom - 1e-6), bottom], out = [];
+  for (let i = 0; i + 1 < cuts.length; i++) {
+    const a = cuts[i], H = cuts[i + 1] - a, k = Math.max(1, Math.ceil((n * H) / (bottom - top) - 1e-9));
+    for (let j = 0; j < k; j++) out.push({ z: a + (H * (j + 0.5)) / k, h: H / k });
+  }
+  return out;
 }
 
 /**
@@ -135,6 +152,7 @@ export function computePoint(project, px, py, opts = {}) {
   const nSub = Math.max(1, Math.round(num(opts.subLayers) || num(project.subLayers) || 10));
   const stages = opts.stages || prepare(project);
   const tops = layerTops(layers);
+  const levels = [...new Set((stages.at(-1)?.rects || []).map((q) => q.zf || 0))].sort((a, b) => a - b);
   const rows = [];
   const perLayer = layers.map((l, i) => ({
     index: i, name: l.name, layer: l, top: tops[i], bottom: tops[i] + (+l.thickness || 0),
@@ -145,18 +163,17 @@ export function computePoint(project, px, py, opts = {}) {
   layers.forEach((l, li) => {
     const H = +l.thickness || 0;
     if (!(H > 0)) return;
-    const h = H / nSub, nu = +l.nu || 0, E0 = +l.E || 0, Einc = num(l.Einc);
+    const nu = +l.nu || 0, E0 = +l.E || 0, Einc = num(l.Einc);
     const lr = perLayer[li];
     const useMv = l.consolidating && l.model === "mv";
-    for (let k = 0; k < nSub; k++) {
-      const z = tops[li] + h * (k + 0.5);
+    for (const { z, h } of cutLayer(tops[li], tops[li] + H, levels, nSub)) {
       const st = initialStress(layers, wt, z);
       const E = E0 > 0 ? Math.max(1, E0 + Einc * (z - tops[li])) : 0;
       const M = E > 0 ? constrainedModulus(E, nu) : 0;
       const sp = l.consolidating && !useMv ? st.eff * Math.max(1, +l.OCR || 1) + Math.max(0, +l.POP || 0) : null;
-      let row = null;
+      let row = null, ds = 0;
       stages.forEach((sg, si) => {
-        const ds = deltaSigma(sg.rects, px, py, z, method, nu);
+        ds += deltaSigma(sg.added || sg.rects, px, py, z, method, nu);
         const imm = M > 0 ? (ds / M) * h : 0;
         let de = 0, cons = 0;
         if (l.consolidating && st.eff > 0 && ds !== 0) {
@@ -278,8 +295,8 @@ export function settlementGrid(project, g, t, onRow) {
   return { ...g, values, min, max, t };
 }
 
-/** Sub-layers for the many points of the plan: the project's, within reason. */
-export const gridSubLayers = (project, found) => Math.max(4, Math.min(num(project.subLayers) || found || 10, 16));
+/** Sub-layers for the many points of the plan: the project's own number, or what the foundations needed, within reason. */
+export const gridSubLayers = (project, found) => Math.max(4, Math.min(num(project.subLayers) || found || 10, 24));
 
 /** Δσz on a vertical section, for the stress bulbs. `along` "x": the section
  *  runs along x at y = at; "y": along y at x = at. */
@@ -301,51 +318,73 @@ export function stressSection(project, along, at, a1, a2, depth, nx = 61, nz = 4
 
 /**
  * Each foundation's settlement at the points it is judged at, ready to be read
- * at any time with `summarize`.
+ * at any time with `summarize`. Every point is refined until it converges by
+ * itself (or uses the project's own number of sub-layers), so the verdict does
+ * not depend on where the query point is.
  */
 export function foundationResults(project, opts = {}) {
   const stages = opts.stages || prepare(project);
-  const subLayers = opts.subLayers || gridSubLayers(project);
-  const at = ([x, y]) => computePoint(project, x, y, { stages, subLayers });
   return (project.loads || []).map((l, index) => {
     if (l.on === false) return { index, load: l, off: true };
+    let subLayers = 0, change = 0, converged = true;
+    const at = ([x, y]) => {
+      const r = opts.subLayers ? computePoint(project, x, y, { stages, subLayers: opts.subLayers }) : solvePoint(project, x, y, { stages });
+      subLayers = Math.max(subLayers, r.subLayers);
+      if (r.converged === false) { converged = false; change = Math.max(change, r.change); }
+      return r;
+    };
     const p = checkPoints(l);
-    return {
+    const out = {
       index, load: l, centre: at(p.centre),
-      edges: p.edge.map((e) => ({ res: at(e), d: Math.hypot(e[0] - p.centre[0], e[1] - p.centre[1]) })),
+      edges: p.edge.map((e) => ({ q: e, res: at(e), d: Math.hypot(e[0] - p.centre[0], e[1] - p.centre[1]) })),
       rigid: l.rigid && p.rigid ? p.rigid.map((q) => ({ q, res: at(q) })) : null,
     };
+    return { ...out, subLayers, change, converged };
   });
+}
+
+// The plane s = mean + gx·(x − cx) + gy·(y − cy) that fits the settlements best, (cx, cy) being the middle of the points.
+function fitPlane(pts) {
+  let xx = 0, xy = 0, yy = 0, xs = 0, ys = 0;
+  const avg = (f) => pts.reduce((a, p) => a + f(p), 0) / pts.length;
+  const mean = avg((p) => p.s), cx = avg((p) => p.q[0]), cy = avg((p) => p.q[1]);
+  for (const p of pts) {
+    const x = p.q[0] - cx, y = p.q[1] - cy;
+    xx += x * x; xy += x * y; yy += y * y; xs += x * (p.s - mean); ys += y * (p.s - mean);
+  }
+  const det = xx * yy - xy * xy;
+  return det > 1e-12 ? { mean, gx: (xs * yy - ys * xy) / det, gy: (ys * xx - xs * xy) / det, cx, cy } : { mean, gx: 0, gy: 0, cx, cy };
 }
 
 /**
  * How each foundation has settled at time t: at its centre, around its edge,
  * or as a rigid body; the differential settlement across it and its tilt.
+ * A foundation built later is judged on what it settles from then on: ground
+ * that moved before it was there does not strain it. `governing` is the largest
+ * movement either way: negative where the foundation heaves.
  */
 export function summarize(results, t) {
   return results.map((f) => {
     const l = f.load, base = { index: f.index, name: l.name, type: l.type };
     if (f.off) return { ...base, off: true };
-    const centre = settlementAt(f.centre, t).total;
-    const edges = f.edges.map((e) => ({ s: settlementAt(e.res, t).total, d: e.d }));
+    const t0 = Math.max(0, num(l.t0)), late = t < t0;
+    const read = (res) => (late ? 0 : settlementAt(res, t).total - (t0 > 0 ? settlementAt(res, t0 * (1 - 1e-9)).total : 0));
+    const centre = read(f.centre);
     const depth = foundingDepth(l);
+    const furthest = (max, min) => (-min > max ? min : max);
     if (f.rigid) {
-      // A rigid body settles evenly and tilts as a plane through its characteristic points.
-      const r = f.rigid.map((x) => ({ q: x.q, s: settlementAt(x.res, t).total }));
-      const rigid = r.reduce((a, b) => a + b.s, 0) / r.length;
-      let rt = 0, half = 0;
-      for (let i = 0; i < r.length; i++) for (let j = i + 1; j < r.length; j++) {
-        const d = Math.hypot(r[i].q[0] - r[j].q[0], r[i].q[1] - r[j].q[1]);
-        if (d > 1e-6) rt = Math.max(rt, Math.abs(r[i].s - r[j].s) / d);
-      }
-      for (const e of edges) half = Math.max(half, e.d);
-      return { ...base, depth, centre, max: rigid + rt * half, min: rigid - rt * half, diff: 2 * rt * half, tilt: rt, rigid, governing: rigid + rt * half };
+      // A rigid body settles evenly and tilts as the plane through its characteristic points.
+      const { mean: rigid, gx, gy, cx, cy } = fitPlane(f.rigid.map((x) => ({ q: x.q, s: read(x.res) })));
+      const rim = f.edges.map((e) => rigid + gx * (e.q[0] - cx) + gy * (e.q[1] - cy));
+      const max = Math.max(rigid, ...rim), min = Math.min(rigid, ...rim);
+      return { ...base, late, depth, centre, max, min, diff: max - min, tilt: Math.hypot(gx, gy), rigid, governing: furthest(max, min) };
     }
+    const edges = f.edges.map((e) => ({ s: read(e.res), d: e.d }));
     const all = [centre, ...edges.map((e) => e.s)];
     const max = Math.max(...all), min = Math.min(...all);
     let tilt = 0;
     for (const e of edges) if (e.d > 1e-6) tilt = Math.max(tilt, Math.abs(centre - e.s) / e.d);
-    return { ...base, depth, centre, max, min, diff: max - min, tilt, rigid: null, governing: max };
+    return { ...base, late, depth, centre, max, min, diff: max - min, tilt, rigid: null, governing: furthest(max, min) };
   });
 }
 
@@ -355,14 +394,16 @@ export const foundationSummary = (project, t, opts = {}) => summarize(foundation
  * Differential settlement between neighbouring foundations: for each one, the
  * steepest slope to another foundation (difference in settlement over the
  * distance between their centres). This is the angular distortion of a frame.
+ * Loads stacked on one another (stages of a fill) and loads not there yet are left out.
  */
 export function betweenFoundations(project, summary) {
-  const live = summary.filter((f) => !f.off);
+  const live = summary.filter((f) => !f.off && !f.late);
+  const shape = live.map((f) => outline(project.loads[f.index])[0] || []);
   const c = (f) => checkPoints(project.loads[f.index]).centre;
   let worst = { tilt: 0, a: null, b: null, diff: 0 };
   for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
     const [x1, y1] = c(live[i]), [x2, y2] = c(live[j]), d = Math.hypot(x1 - x2, y1 - y2);
-    if (!(d > 1e-6)) continue;
+    if (!(d > 1e-6) || insidePolygon(shape[i], [x2, y2]) || insidePolygon(shape[j], [x1, y1])) continue;
     const sa = live[i].rigid ?? live[i].centre, sb = live[j].rigid ?? live[j].centre;
     const tilt = Math.abs(sa - sb) / d;
     if (tilt > worst.tilt) worst = { tilt, a: live[i].name, b: live[j].name, diff: Math.abs(sa - sb), d };

@@ -4,8 +4,9 @@
 // pressure at a founding depth. A rectangle is solved exactly by the corner
 // method (superposing four signed rectangles that share a corner above the
 // field point), so a point outside a load is as exact as one inside it.
-// Circles, rings, rotated footings, polygons and embankment side slopes are
-// split into strips; the tests hold them to the closed forms.
+// A turned rectangle is solved exactly too, in its own axes. Circles, rings,
+// polygons and embankment side slopes are split into strips; the tests hold
+// them to the closed forms.
 //
 // A load founded at depth Df acts on the soil below Df as a surface load would
 // (the usual, slightly conservative, simplification). Net pressure takes off
@@ -51,6 +52,10 @@ function signedCorner(method, a, b, z, nu) {
 
 /** Influence factor of the rectangle [x1,x2] x [y1,y2] at (px, py), z below it. */
 export function rectInfluence(method, r, px, py, z, nu) {
+  if (r.turn) { // a turned rectangle: look at the point in the rectangle's own axes
+    const { x, y, c, s } = r.turn, u = px - x, v = py - y;
+    px = u * c + v * s; py = v * c - u * s;
+  }
   const a1 = r.x1 - px, a2 = r.x2 - px, b1 = r.y1 - py, b2 = r.y2 - py;
   return signedCorner(method, a2, b2, z, nu) - signedCorner(method, a1, b2, z, nu)
        - signedCorner(method, a2, b1, z, nu) + signedCorner(method, a1, b1, z, nu);
@@ -176,6 +181,16 @@ export function outline(l) {
   return [box(num(l.B) / 2, num(l.L) / 2)];
 }
 
+/** Whether a plan point is inside a closed polygon. */
+export function insidePolygon(poly, [x, y]) {
+  let hit = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
+  }
+  return hit;
+}
+
 /** Where the load's centre is, for labels and "go to" buttons. */
 export function loadCentre(l) {
   if (l.type === "field") {
@@ -225,7 +240,7 @@ function circleRects(x, y, R, q, zf, out) {
   }
 }
 
-/** The load as uniformly loaded rectangles: [{x1, x2, y1, y2, q, zf}]. */
+/** The load as uniformly loaded rectangles: [{x1, x2, y1, y2, q, zf}], with `turn` when it is in its own axes. */
 export function loadToRects(l, overburden) {
   const out = [];
   const q = appliedPressure(l, overburden), zf = foundingDepth(l);
@@ -254,6 +269,11 @@ export function loadToRects(l, overburden) {
     }
   } else {
     // rectangles (footings, rafts, buildings, the equivalent raft of a pile group) and polygons
+    if (l.type !== "polygon" && num(l.angle) % 180) {
+      const e = l.type === "pilegroup" ? equivalentRaft(l) : { B: num(l.B), L: num(l.L) };
+      if (e.B > 0 && e.L > 0 && q) out.push({ x1: -e.B / 2, x2: e.B / 2, y1: -e.L / 2, y2: e.L / 2, q, zf, turn: { x: num(l.x), y: num(l.y), c: Math.cos(rad(l)), s: Math.sin(rad(l)) } });
+      return out;
+    }
     const o = outline(l);
     if (o.length) polygonRects(o[0], q, zf, out);
   }

@@ -211,6 +211,14 @@
 .mt-life-choices button[data-act="fix"] { border-color: #43a047; }
 .mt-life-choices button[data-act="close"] { border-color: #e64a19; }
 .mt-life-choices button small { color: #cfd8e3; font-size: 12.5px; }
+.mt-life-card { max-height: calc(100% - 24px); overflow-y: auto; }
+.mt-life-choices button[data-act="quick"] { border-color: #fbc02d; }
+.mt-life-choices button[data-act="better"] { border-color: #26a69a; }
+.mt-life-choices button[data-best] { background: rgba(67, 209, 122, .16); border-width: 2px; }
+.mt-life-best { font-style: normal; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+  background: #43d17a; color: #0a121c; border-radius: 999px; padding: 1px 8px; margin-left: 6px; vertical-align: 1px; }
+.mt-life-card p.mt-life-advice { margin: 10px 0 0; font-size: 13px; color: #c8f0d6; }
+@media (min-width: 900px) { .mt-life-card { width: min(720px, calc(100% - 24px)); } .mt-life-choices { grid-template-columns: 1fr 1fr; } }
 .mt-life-open { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .mt-life-open li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 @media (max-width: 640px) {

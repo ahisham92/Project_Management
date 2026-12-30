@@ -72,6 +72,11 @@ def fields(terminal: str = "container") -> list[dict[str, Any]]:
     out.append({"key": "rebuild_months", "group": "Repairs", "label": "A new quay: months the berth stands idle", "unit": "months",
                 "default": marine_life.REBUILD_MONTHS,
                 "source": "Design, tender and building a replacement quay: 24 to 36 months is usual; ships go elsewhere meanwhile."})
+    for key, (default, label, unit) in marine_life.CHOICE_RATES.items():
+        out.append({"key": key, "group": "Repairs", "label": label, "unit": unit, "default": default,
+                    "source": "Indicative. A quick repair (pads, sealing, clamps, local plates) is usually a quarter to a third "
+                              "of a like-for-like repair and buys a few years; a better one (a higher-spec part, cathodic "
+                              "protection, bigger silt traps) is usually 1.3 to 2 times the price and lasts longer."})
     for key, (default, label, unit) in marine_life.DREDGE.items():
         out.append({"key": key, "group": "Seabed and dredging", "label": label, "unit": unit, "default": default,
                     "source": DREDGE_SOURCES.get(key, INDICATIVE)})

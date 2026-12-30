@@ -1,0 +1,98 @@
+"""The lifecycle's answers to an issue beyond fix, close and wait: a quick repair, fixing it better,
+and the best-value answer the page recommends."""
+
+import pytest
+
+from app import marine_life
+
+
+@pytest.fixture()
+def berth(app, signed_in):
+    answer = signed_in.post("/marinetwin/demo")
+    demo = answer.headers["Location"]
+    with app.app_context():
+        from app.db import query, query_one
+        asset_id = int(demo.rstrip("/").split("/")[-1])
+        asset = query_one("SELECT * FROM marine_assets WHERE id = ?", (asset_id,))
+        elements = query("SELECT * FROM marine_elements WHERE asset_id = ?", (asset_id,))
+    return demo, asset, [dict(e) for e in elements]
+
+
+def _first_issue(asset, elements, kinds=("fender", "wall", "deck")):
+    """The first issue on a part of one of ``kinds``, waiting on any other until then."""
+    choices = []
+    run = marine_life.run(asset, elements, "game", choices)
+    while run["pending"]:
+        issue = run["pending"][0]
+        if issue["kind"] in kinds:
+            return run, issue, choices
+        choices.append([issue["id"], "wait", issue["m"]])
+        run = marine_life.run(asset, elements, "game", choices)
+    pytest.fail("no issue on a fender, the wall or the deck")
+
+
+def test_an_issue_offers_a_quick_and_a_better_repair_with_best_value_advice(berth):
+    _, asset, elements = berth
+    _, issue, before = _first_issue(asset, elements)
+    o = issue["options"]
+    assert {"fix", "close", "wait"} <= set(o)
+    assert "quick" in o or "better" in o
+    if "quick" in o:
+        assert o["quick"]["days"] <= o["fix"]["days"] and o["quick"]["buys"] > 0
+    if "better" in o and o["fix"]["price"]:
+        assert o["better"]["price"] > o["fix"]["price"]
+    advice = issue["advice"]
+    assert advice["act"] in ("quick", "fix", "better", "wait") and advice["why"]
+    assert advice["act"] == "wait" or advice["est"][advice["act"]] == min(advice["est"].values())
+
+
+def test_every_answer_is_played_and_logged(berth):
+    _, asset, elements = berth
+    for act in ("quick", "better", "fix"):
+        _, issue, before = _first_issue(asset, elements)
+        if act not in issue["options"]:
+            continue
+        after = marine_life.run(asset, elements, "game", before + [[issue["id"], act, issue["m"]]])
+        fixed = [e for e in after["events"] if e.get("issue") == issue["id"] and e["kind"] == "fix"]
+        assert fixed and fixed[0]["how"] == act
+        key = {"quick": "quick_fixes", "better": "better_fixes", "fix": "fixes"}[act]
+        if after["finished"]:
+            assert after["totals"][key] >= 1
+
+
+def test_a_quick_repair_comes_back_sooner_than_a_better_one(berth):
+    _, asset, elements = berth
+    _, issue, before = _first_issue(asset, elements)
+    if not {"quick", "better"} <= set(issue["options"]):
+        pytest.skip("this issue has no quick and better repair")
+
+    def back(act):
+        choices = before + [[issue["id"], act, issue["m"]]]
+        run = marine_life.run(asset, elements, "game", choices)
+        # Wait on everything else, so only this part's story matters.
+        while run["pending"]:
+            nxt = run["pending"][0]
+            if nxt["part"] == issue["part"]:
+                return nxt["m"]
+            choices.append([nxt["id"], "wait", nxt["m"]])
+            run = marine_life.run(asset, elements, "game", choices)
+        return run["months"]
+
+    assert back("quick") < back("better")
+
+
+def test_best_value_costs_no_more_than_fixing_as_you_go(berth):
+    _, asset, elements = berth
+    both = marine_life.compare(asset, elements)
+    smart, fixing = both["smart"]["totals"], both["fix"]["totals"]
+    assert both["smart"]["finished"] and both["smart"]["policy_name"] == "Best value"
+    assert smart["quick_fixes"] + smart["better_fixes"] > 0
+    assert smart["cost_moves"] <= fixing["cost_moves"] * 1.02
+
+
+def test_the_lifecycle_page_shows_best_value(signed_in, berth):
+    demo, _, _ = berth
+    page = signed_in.get(demo + "/lifecycle").get_data(as_text=True)
+    assert "Best value" in page
+    run = signed_in.get(demo + "/lifecycle.json?policy=smart").get_json()
+    assert run["policy"] == "smart" and run["finished"]

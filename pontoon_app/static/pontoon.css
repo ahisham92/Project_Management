@@ -524,3 +524,20 @@ svg .lbl.sm { font-size: 11px; fill: var(--ink-2); }
   .verdict .lines { font-size: 0.6875rem; }
   .verdict .fos { font-size: 1.5rem; }
 }
+
+/* drawings tab: sheet details, downloads, sheet list and a true-proportion preview */
+.dw-bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin-bottom: 12px; }
+.dw-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.75rem; color: var(--muted); font-weight: 500; }
+.dw-field input, .dw-field select { width: 9.5rem; padding: 6px 8px; font: inherit; font-size: 0.8125rem; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 8px; }
+.dw-field input:focus, .dw-field select:focus { outline: 2px solid var(--series-1); outline-offset: 0; }
+.dw-dl { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.dw-sheets { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; }
+.dw-sheets button { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; max-width: 13rem; padding: 6px 10px;
+  font: inherit; text-align: left; color: var(--ink-2); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; cursor: pointer; }
+.dw-sheets button b { font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.dw-sheets button small { font-size: 0.6875rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.dw-sheets button[aria-selected="true"] { border-color: var(--series-1); box-shadow: 0 0 0 1px var(--series-1) inset; color: var(--ink); }
+.dw-preview { border: 1px solid var(--border); border-radius: 12px; overflow: auto; background: #fff; }
+.dw-preview .sheet-svg { display: block; width: 100%; height: auto; aspect-ratio: 841 / 594; }
+@media (max-width: 720px) { .dw-dl { margin-left: 0; } .dw-preview .sheet-svg { width: 200%; } }

@@ -29,6 +29,25 @@
 
 </section>
 
+<section class="mt-panel" data-tab="Ways to cut it" data-slug="cut">
+<div class="card">
+  <div class="card-head"><div><h2>Ways to cut the carbon, cheapest per tonne first</h2>
+    <p class="small muted" style="margin-top:2px">What each saves a year against the {{ '{:,}'.format(co2['total']) }} t emitted, what it costs up front, and what each tonne costs over its life: below zero, it pays for itself in fuel and power. Solar and a green power contract both cut the electricity, so their savings do not add. Prices are indicative.</p></div></div>
+  <div class="card-body table-scroll">
+    <table class="table mt-levers">
+      <thead><tr><th></th><th class="right">CO₂e saved a year</th><th class="right">Up front</th><th class="right">Fuel and power saved a year</th><th class="right">Cost per tonne</th></tr></thead>
+      <tbody>{% for o in levers %}
+        <tr{% if o.get('best') %} class="mt-options-best"{% endif %}><td><strong>{{ o['title'] }}</strong>{% if o.get('best') %} <span class="badge good">Best</span>{% endif %}<br><small class="muted">{{ o['what'] }}</small></td>
+          <td class="right tabular">{{ '{:,}'.format(o['t']) }} t<div class="small muted">{{ o['share'] }}% of the total</div></td>
+          <td class="right tabular">{{ '$' ~ '{:,}'.format(o['capex']) if o['capex'] else '—' }}</td>
+          <td class="right tabular">{% if o['saving'] >= 0 %}${{ '{:,}'.format(o['saving']) }}{% else %}costs ${{ '{:,}'.format(-o['saving']) }}{% endif %}</td>
+          <td class="right tabular {{ 'state-good' if o['per_t'] is not none and o['per_t'] < 0 }}">{% if o['per_t'] is none %}—{% elif o['per_t'] < 0 %}saves ${{ '{:,}'.format(-o['per_t']) }}{% else %}${{ '{:,}'.format(o['per_t']) }}{% endif %}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+</section>
+
 <section class="mt-panel" data-tab="Compliance" data-slug="compliance" {% if rules['overdue'] %}data-count="{{ rules['overdue'] }}" data-state="critical"{% endif %}>
 <div class="grid grid-3">
   {{ tile('Overdue', rules['overdue'], 'inspections, examinations and reports past their date', 'critical' if rules['overdue'] else 'good', 'act now' if rules['overdue'] else 'none') }}

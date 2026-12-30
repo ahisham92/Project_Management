@@ -580,3 +580,116 @@ def safety(asset: Any, now: datetime | None = None, twin: dict[str, Any] | None 
                                     "text": f"Quay ladder {e['element']['name']} is graded for attention. It is a means of escape from the water: repair it, and until then mark it out of use and point to the nearest other ladder."})
     return {"kpis": kpis, "log": log, "permits": permits, "level": level, "cameras": cameras, "access": access,
             "alarms": alarms, "proximity": proximity, "structural": structural, "actions": _sorted(actions)}
+
+
+# --- choices: renewing the equipment, and cutting the carbon --------------------------------
+
+# Litres of diesel a year per unit, for the kinds that could run on electricity instead, and what
+# changing over costs against a like-for-like diesel unit. Indicative.
+DIESEL_PER_UNIT = {"TT": 22_000, "TM": 20_000, "TK": 25_000, "RS": 30_000, "WL": 35_000, "FL": 12_000, "RTG": 60_000}
+ELECTRIC_PREMIUM = {"TT": 0.6, "TM": 0.6, "TK": 0.7, "RS": 0.5, "WL": 0.6, "FL": 0.3, "RTG": 0.2}
+FUEL_PRICE = 1.0          # USD a litre of diesel
+KWH_PER_LITRE = 3.5       # the electricity that does a litre of diesel's work, motors being about 3× as efficient
+POWER_PRICE = 0.12        # USD a kWh
+REFURB_SHARE = 0.35       # a mid-life overhaul costs about a third of a new unit
+REFURB_LIFE = 0.4         # and buys about 40% more life
+RUN_ON_UPKEEP = 0.12      # past its life a unit costs about 12% of its value a year in repairs and breakdowns
+
+
+def _per_litre_saving() -> float:
+    return FUEL_PRICE - KWH_PER_LITRE * POWER_PRICE
+
+
+def renewals(asset: Any) -> list[dict[str, Any]]:
+    """For each kind of equipment, the ways to renew it when its oldest unit reaches the end of its
+    life: like for like, a mid-life overhaul, electric where diesel runs it now, or running it on.
+    Each with what it costs a unit a year; the cheapest is marked."""
+    by: dict[str, list[dict[str, Any]]] = {}
+    for u in register(asset):
+        by.setdefault(u["prefix"], []).append(u)
+    out = []
+    for prefix, units in by.items():
+        u = max(units, key=lambda x: x["life_used"])
+        v, life = u["value"], u["life"]
+        options = [
+            {"key": "replace", "title": "Replace like for like", "upfront": v, "a_year": v / life,
+             "what": f"A new {u['model']}: about {_m(v)} a unit, good for {life} years."},
+            {"key": "refurb", "title": "Mid-life overhaul", "upfront": REFURB_SHARE * v,
+             "a_year": REFURB_SHARE * v / (REFURB_LIFE * life),
+             "what": f"Overhaul its main parts: about {_m(REFURB_SHARE * v)}, buying about "
+                     f"{round(REFURB_LIFE * life)} more years. Once; after that it is replaced."},
+        ]
+        if prefix in DIESEL_PER_UNIT:
+            litres = DIESEL_PER_UNIT[prefix]
+            extra = 1 + ELECTRIC_PREMIUM[prefix]
+            saving = litres * _per_litre_saving()
+            t = litres * (DIESEL - KWH_PER_LITRE * GRID) / 1000
+            what = ("Replace it with an electric RTG on a cable reel, running on grid power" if prefix == "RTG"
+                    else "Buy the battery-electric model, with chargers")
+            options.append({"key": "electric", "title": "Go electric", "upfront": extra * v, "a_year": extra * v / life - saving,
+                            "what": f"{what}: about {_m(saving)} a year less fuel and {t:,.0f} t less CO₂ a unit."})
+        options.append({"key": "run_on", "title": "Run it on", "upfront": 0, "a_year": RUN_ON_UPKEEP * v,
+                        "what": "Keep it past its life with more repairs, more breakdowns and parts getting harder to find."})
+        years_left = max(0.0, life - u["age"])
+        if years_left > 0.25 * life:
+            # Long before its end, running on is not yet a choice and an overhaul comes too early.
+            options = [o for o in options if o["key"] not in ("run_on", "refurb")]
+        best = min(options, key=lambda o: o["a_year"])
+        for o in options:
+            o["upfront"], o["a_year"], o["best"] = round(o["upfront"]), round(o["a_year"]), o is best
+        out.append({"prefix": prefix, "kind": u["kind"], "units": len(units), "oldest": u["tag"],
+                    "life_used": u["life_used"], "years_left": round(years_left, 1), "options": options, "best": best})
+    return sorted(out, key=lambda r: r["years_left"])
+
+
+def levers(asset: Any, co2: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Ways to cut the terminal's carbon, cheapest per tonne first: what each saves a year, what it
+    costs up front and what each tonne costs over its life (below zero: it saves money too)."""
+    co2 = co2 or carbon(asset)
+    units = register(asset)
+    count = {}
+    for u in units:
+        count[u["prefix"]] = count.get(u["prefix"], 0) + 1
+    value = {u["prefix"]: u["value"] for u in units}
+    mwh = sum(m["electricity"] for m in co2["months"]) / 1000
+    out = []
+    for prefix in ("TT", "TM", "TK", "RS", "WL", "FL"):
+        n = count.get(prefix)
+        if not n:
+            continue
+        litres = n * DIESEL_PER_UNIT[prefix]
+        out.append({"key": f"electric_{prefix}", "title": f"Electric {next(u['kind'] for u in units if u['prefix'] == prefix).lower()}s",
+                    "t": litres * (DIESEL - KWH_PER_LITRE * GRID) / 1000, "capex": n * value[prefix] * ELECTRIC_PREMIUM[prefix],
+                    "saving": litres * _per_litre_saving(), "life": 10,
+                    "what": f"{n} units at their next renewal, with chargers: the extra price over diesel."})
+    if count.get("RTG"):
+        n = count["RTG"]
+        litres = n * DIESEL_PER_UNIT["RTG"]
+        out.append({"key": "erTG", "title": "RTGs on cable reel", "t": litres * (DIESEL - KWH_PER_LITRE * GRID) / 1000,
+                    "capex": n * 400_000, "saving": litres * _per_litre_saving(), "life": 20,
+                    "what": f"{n} RTGs onto grid power with cable reels and yard feeders, about $400k each."})
+    lights = count.get("HM", 0)
+    if lights:
+        cut = mwh * 0.08 * 0.5
+        out.append({"key": "lighting", "title": "Smart lighting controls", "t": cut * GRID, "capex": lights * 15_000,
+                    "saving": cut * 1000 * POWER_PRICE, "life": 15,
+                    "what": f"Dim the {lights} masts where no one is working: lighting is about 8% of the power, and controls halve it."})
+    solar_mwh = 1_700
+    out.append({"key": "solar", "title": "Solar on roofs and canopies (1 MWp)", "t": solar_mwh * GRID, "capex": 800_000,
+                "saving": solar_mwh * 1000 * POWER_PRICE, "life": 25,
+                "what": "About 1,700 MWh a year in a sunny climate, on warehouse roofs and car park canopies."})
+    out.append({"key": "ppa", "title": "Green power contract", "t": co2["scope2"], "capex": 0, "saving": -mwh * 10, "life": 1,
+                "what": "Buy renewable electricity under a power purchase agreement: about $10 a MWh above the grid, and scope 2 close to zero."})
+    for o in out:
+        cost_a_year = o["capex"] / o["life"] - o["saving"]
+        o["per_t"] = round(cost_a_year / o["t"]) if o["t"] else None
+        o["t"], o["capex"], o["saving"] = round(o["t"]), round(o["capex"]), round(o["saving"])
+        o["share"] = round(100 * o["t"] / co2["total"]) if co2["total"] else 0
+    out.sort(key=lambda o: (o["per_t"] is None, o["per_t"]))
+    if out:
+        out[0]["best"] = True
+    return out
+
+
+def _m(x: float) -> str:
+    return f"${x / 1e6:,.1f}M" if x >= 1e6 else f"${x / 1e3:,.0f}k" if x >= 1e3 else f"${x:,.0f}"

@@ -680,6 +680,7 @@ system Python. Without it, `pip install -r requirements.txt` still works.
 | `python run.py create-user` | Add another account, prompting for the details |
 | `python run.py init-db` | Create an empty database with no demo data |
 | `python run.py alerts` | Send the morning e-mails of what is late or due (`--now` to send straight away) |
+| `python run.py marine-alarms` | Check every MarineTwin asset's alarms and e-mail the people who asked for them |
 
 Your data lives in one file: **`data/pm.sqlite`**. Copy it to back the whole system up.
 
@@ -745,6 +746,19 @@ on the host:
 Run `python run.py alerts` hourly from the host's scheduler (it sends each person once a day,
 however often it runs). Without a scheduler, the first page opened after the hour sends them;
 `ALERTS_ON_REQUEST=off` stops that.
+
+**MarineTwin alarm e-mails** use the same mail server. Each person chooses, on an asset's
+Alarms tab, to get its alarms (critical only, or warning and critical); nobody is signed up by
+default. An e-mail goes out as soon as a logger's readings or a CSV import open an alarm or make
+one worse, again every `MARINE_REMIND_HOURS` (4) while a critical one is not acknowledged (three
+times at most), and once it closes. Simulated sensors never raise one; alarms from the fake logger
+or the demonstration berth say "Test data" in the subject. Run `python run.py marine-alarms`
+every 15 minutes or hourly so reminders go out with nobody on the site; without a scheduler the
+first page opened after a quarter of an hour sends them.
+
+On a PythonAnywhere free account only Gmail's SMTP server can be reached (`SMTP_HOST=smtp.gmail.com`,
+port 587, an app password as `SMTP_PASSWORD`), and new free accounts have no scheduled tasks; a
+paid account can use any server, such as `smtp.office365.com`.
 
 ### Minutes of meeting
 

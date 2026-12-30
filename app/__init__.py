@@ -42,6 +42,7 @@ def create_app(database: str | None = None, testing: bool = False) -> Flask:
         load_user()
         _nightly(app)
         _morning_alerts(app)
+        _alarm_mails(app)
         # A program the administrator has not given this account is refused by
         # address too, not only left off the front page.
         program = BLUEPRINTS.get(request.blueprint or "")
@@ -199,3 +200,43 @@ def _morning_alerts(app: Flask) -> None:
 
     Thread(target=_run, name="morning-alerts", daemon=True).start()
 
+
+_ALARMS_LOOKED_AT = 0.0
+_ALARMS_ASKING = Lock()
+_ALARMS_EVERY = 900                                   # seconds
+
+
+def _alarm_mails(app: Flask) -> None:
+    """Sends MarineTwin alarm e-mails that are waiting (reminders, mostly: new readings send their
+    own straight away), at most every quarter of an hour, when a page is opened. The second belt
+    behind `python run.py marine-alarms`; ALERTS_ON_REQUEST=off stops it with the morning one."""
+    global _ALARMS_LOOKED_AT
+
+    if app.config.get("TESTING") or os.environ.get("ALERTS_ON_REQUEST", "").lower() == "off":
+        return
+    now = time.monotonic()
+    if now - _ALARMS_LOOKED_AT < _ALARMS_EVERY or not _ALARMS_ASKING.acquire(blocking=False):
+        return
+    try:
+        _ALARMS_LOOKED_AT = now
+        from .alerts import configured
+
+        if not configured():
+            return
+        base_url = request.host_url.rstrip("/")
+    except Exception:                                 # noqa: BLE001 - never break a page
+        return
+    finally:
+        _ALARMS_ASKING.release()
+
+    def _run() -> None:
+        with app.app_context():
+            try:
+                from .db import get_db
+                from .marine_alerts import notify_all
+
+                notify_all(get_db(), base_url)
+            except Exception:                         # noqa: BLE001 - tried again next time
+                app.logger.exception("The MarineTwin alarm e-mails could not be sent")
+
+    Thread(target=_run, name="alarm-mails", daemon=True).start()

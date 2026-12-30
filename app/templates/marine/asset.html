@@ -72,7 +72,7 @@
          {% if alarms['open'] | selectattr('state', 'equalto', 'critical') | list | length %}data-state="critical"{% elif alarms['open'] %}data-state="warning"{% endif %}>
 <div class="card">
   <div class="card-head"><div><h2>Alarms</h2>
-    <p class="small muted" style="margin-top:2px">A real sensor past its alert or alarm limit opens one as its readings arrive. It closes when the readings are back within limits; acknowledge it to say someone is on it. Times are UTC.</p></div></div>
+    <p class="small muted" style="margin-top:2px">A real sensor past its alert or alarm limit opens one as its readings arrive, and whoever asked below is e-mailed. It closes when the readings are back within limits; acknowledge it to say someone is on it. Times are UTC.</p></div></div>
   <div class="card-body">
     {% if alarms['open'] %}
     <div class="table-scroll"><table class="table small">
@@ -87,6 +87,31 @@
       {% endfor %}</tbody>
     </table></div>
     {% else %}<p class="small muted">No alarms on: every real sensor is within its limits. Simulated sensors never raise one.</p>{% endif %}
+    {% set m = alarm_mail %}
+    <h3 class="small" style="margin-top:14px">E-mail when an alarm goes off</h3>
+    <form method="post" action="{{ url_for('marine.alarm_mail_level', asset_id=asset['id']) }}" class="inline-form">
+      <label class="small" for="alarm-level">E-mail me</label>
+      <select id="alarm-level" name="level">{% for key, name in m['levels'] %}
+        <option value="{{ key }}" {% if key == m['level'] %}selected{% endif %}>{{ name }}</option>{% endfor %}</select>
+      <button type="submit" class="btn btn-sm">Save</button>
+    </form>
+    {% if m['level'] != 'off' %}<form method="post" action="{{ url_for('marine.alarm_test_mail', asset_id=asset['id']) }}" class="inline-form" style="margin-left:6px">
+      <button type="submit" class="btn btn-sm">Send me a sample</button></form>{% endif %}
+    <p class="small muted" style="margin-top:6px">
+      {% if not m['server'] %}<strong>No mail server is set up yet</strong>, so alarms show here but no e-mail goes out. An administrator sets SMTP_HOST and the rest (see the README); alarms from the last two days are sent once it is.
+      {% elif not m['email'] %}Your account has no e-mail address, so nothing can reach you.
+      {% else %}An e-mail goes out as soon as readings open an alarm or make one worse, again every {{ '%g' % m['remind_hours'] }} hours while a critical one is not acknowledged (three times at most), and once it closes. Alarms from the fake logger or the demonstration berth are marked "Test data".{% endif %}
+      {% if m['watchers'] %}Getting them: {% for w in m['watchers'] %}{{ w['name'] }} ({{ 'critical only' if w['level'] == 'critical' else 'warning and critical' }}){{ ', ' if not loop.last }}{% endfor %}.{% else %}Nobody has asked for them on this asset yet.{% endif %}
+    </p>
+    {% if m['sent'] %}
+    <div class="table-scroll"><table class="table small">
+      <thead><tr><th>E-mailed (UTC)</th><th>To</th><th>Alarms</th><th>Result</th></tr></thead>
+      <tbody>{% for r in m['sent'] %}
+        <tr><td class="tabular nowrap">{{ r['at'][:16] }}</td><td>{{ r['email'] }}</td><td class="tabular">{{ r['alarms'] }}</td>
+          <td>{% if r['ok'] %}{{ r['detail'] }}{% else %}<span style="color:#b42318">{{ r['detail'] }}</span>{% endif %}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% endif %}
     {% if alarms['closed'] %}
     <h3 class="small" style="margin-top:14px">Closed</h3>
     <div class="table-scroll"><table class="table small">

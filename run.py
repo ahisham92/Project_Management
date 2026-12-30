@@ -9,6 +9,7 @@
     python run.py backup          back everything up and put it on Google Drive
     python run.py backup --if-due only if tonight's has not been taken yet
     python run.py alerts          e-mail each person what is late or due (run hourly)
+    python run.py marine-alarms   check MarineTwin alarms and e-mail who asked (every 15 min)
     python run.py restore FILE    put a backup back
     python run.py drive-auth      connect a Google account, once
 
@@ -180,6 +181,22 @@ def _alerts(args: argparse.Namespace) -> int:
     for row in results:
         print(f"{row['email']}: {row['detail']}")
     return 0 if all(r["ok"] for r in results) else 1
+
+
+def _marine_alarms(args: argparse.Namespace) -> int:
+    """MarineTwin alarms: brought up to date from the readings, then e-mailed to who asked."""
+    from app import create_app
+    from app.alerts import configured
+    from app.db import get_db
+    from app.marine_alerts import notify_all
+
+    app = create_app()
+    with app.app_context():
+        if not configured():
+            print("No mail server is set up: alarms are checked, but nothing is e-mailed (set SMTP_HOST).")
+        result = notify_all(get_db(), check=True)
+    print(f"{result['assets']} asset(s) checked, {result['sent']} e-mail(s) sent, {result['failed']} failed.")
+    return 0 if not result["failed"] else 1
 
 
 def _restore(args: argparse.Namespace) -> int:
@@ -356,6 +373,9 @@ def main(argv: list[str] | None = None) -> int:
     alerts.add_argument("--now", action="store_true",
                         help="send now, even before the hour and to people already sent today")
     alerts.set_defaults(func=_alerts)
+
+    sub.add_parser("marine-alarms", help="check MarineTwin alarms and e-mail the people who asked"
+                   ).set_defaults(func=_marine_alarms)
 
     put = sub.add_parser("restore", help="put a backup back over the live database")
     put.add_argument("file", help="the backup zip")

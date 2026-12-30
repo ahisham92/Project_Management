@@ -24,7 +24,7 @@ from flask import (
 )
 
 from .. import (
-    marine, marine_baseline, marine_facility, marine_feed, marine_ifc, marine_images, marine_inputs, marine_life, marine_ops, marine_photos, marine_piles, marine_plan, marine_surveys, marine_risk, marine_sim,
+    marine, marine_alerts, marine_baseline, marine_facility, marine_feed, marine_ifc, marine_images, marine_inputs, marine_life, marine_ops, marine_photos, marine_piles, marine_plan, marine_surveys, marine_risk, marine_sim,
     marine_triton, marine_value, marine_versions, marine_berths,
 )
 from ..auth import login_required
@@ -238,7 +238,13 @@ def asset(asset_id: int):
     marine.sync_alarms(db, asset_id, twin)
     db.commit()
     _with_options(asset, twin["advice"])
-    return render_template("marine/asset.html", asset=asset, twin=twin, alarms=marine.alarms(db, asset_id), **_context())
+    from .. import alerts
+    mail = {"level": marine_alerts.level_for(db, asset_id, int(g.user["id"])), "levels": marine_alerts.LEVELS,
+            "server": alerts.configured(), "email": g.user["email"] if "@" in (g.user["email"] or "") else "",
+            "watchers": marine_alerts.watchers(db, asset_id), "sent": marine_alerts.recent_mails(db, asset_id),
+            "remind_hours": marine_alerts.remind_hours()}
+    return render_template("marine/asset.html", asset=asset, twin=twin, alarms=marine.alarms(db, asset_id),
+                           alarm_mail=mail, **_context())
 
 
 def _with_options(asset, advice: list[dict]) -> None:
@@ -265,6 +271,49 @@ def _check_alarms(asset_id: int) -> None:
     db = get_db()
     asset = db.execute("SELECT * FROM marine_assets WHERE id = ?", (asset_id,)).fetchone()
     marine.sync_alarms(db, asset_id, marine.assess_asset(db, asset))
+
+
+def _mail_alarms(asset_id: int) -> None:
+    """E-mail the asset's watchers what the new readings opened or closed. Off the request, so a
+    logger is not kept waiting on a mail server; in tests, straight away."""
+    app = current_app._get_current_object()
+    base_url = request.host_url.rstrip("/")
+
+    def run() -> None:
+        with app.app_context():
+            try:
+                marine_alerts.notify_all(get_db(), base_url, asset_ids=[asset_id])
+            except Exception:                         # noqa: BLE001 - the next run tries again
+                app.logger.exception("Alarm e-mails for asset %s could not be sent", asset_id)
+
+    if app.config.get("TESTING"):
+        run()
+    else:
+        from threading import Thread
+        Thread(target=run, name=f"alarm-mail-{asset_id}", daemon=True).start()
+
+
+@bp.post("/assets/<int:asset_id>/alarms/mail")
+@login_required
+def alarm_mail_level(asset_id: int):
+    """Whether this person is e-mailed this asset's alarms: off, critical only, or warning too."""
+    _asset_or_404(asset_id)
+    db = get_db()
+    level = marine_alerts.set_level(db, asset_id, int(g.user["id"]), request.form.get("level") or "off")
+    db.commit()
+    said = dict(marine_alerts.LEVELS)[level]
+    flash("You will not be e-mailed this asset's alarms." if level == "off"
+          else f"You will be e-mailed this asset's alarms: {said.lower()}.", "success")
+    return redirect(url_for("marine.asset", asset_id=asset_id, _anchor="alarms"))
+
+
+@bp.post("/assets/<int:asset_id>/alarms/test-mail")
+@login_required
+def alarm_test_mail(asset_id: int):
+    asset = _asset_or_404(asset_id)
+    said = marine_alerts.test_mail(asset, g.user, request.host_url.rstrip("/"))
+    flash(said, "success" if said.startswith("A sample") else "error")
+    return redirect(url_for("marine.asset", asset_id=asset_id, _anchor="alarms"))
 
 
 @bp.post("/assets/<int:asset_id>/alarms/<int:alarm_id>/ack")
@@ -1091,6 +1140,8 @@ def import_readings(asset_id: int):
         _check_alarms(asset_id)
     get_db().commit()
     if result["written"]:
+        _mail_alarms(asset_id)
+    if result["written"]:
         flash(f"{result['written']:,} readings imported for {result['sensors']} sensors.", "success")
     for problem in result["problems"]:
         flash(problem, "error")
@@ -1707,6 +1758,8 @@ def feed_readings(asset_id: int):
     if result["written"]:
         _check_alarms(asset_id)
     db.commit()
+    if result["written"]:
+        _mail_alarms(asset_id)
     return jsonify(ok=not result["problems"], written=result["written"], sensors=result["sensors"],
                    problems=result["problems"]), 200 if result["written"] or not result["problems"] else 422
 

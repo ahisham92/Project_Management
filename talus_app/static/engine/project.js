@@ -154,17 +154,44 @@ function faceX(face, y) {
   return face.run;
 }
 
-/** Seismic coefficients: EN 1998-5 4.1.3.3 (kh = 0.5 ag S ST, kv = 0.5 kh), with ST from Annex A. */
+/**
+ * Seismic coefficients: EN 1998-5 4.1.3.3 (kh = 0.5 ag S ST, kv = 0.5 kh), with ST from
+ * Annex A, or a kh given directly (a national annex, a site study, Hynes-Griffin and
+ * Franklin's 0.5·amax) with kv as a share of it. ag still sets amax for the displacement.
+ */
 export function seismicCoefficients(p, H, slopeDeg) {
   const s = p.seismic || {};
-  if (!s.on || !(num(s.ag, 0) > 0)) return null;
+  if (!s.on) return null;
+  const direct = s.mode === "kh" || (s.mode === undefined && num(s.kh, 0) > 0);
   const ag = num(s.ag, 0);
+  if (direct ? !(num(s.kh, 0) > 0) : !(ag > 0)) return null;
   const S = s.S ? num(s.S, 1) : GROUND_S[s.ground] ?? 1.2;
-  const ST = s.ST ? num(s.ST, 1) : slopeDeg > 15 && H > 30 ? 1.2 : 1.0;
-  const kh = s.kh ? num(s.kh, 0) : 0.5 * ag * S * ST;
-  const kv = s.kv !== undefined && s.kv !== null && s.kv !== "" ? num(s.kv, 0) : 0.5 * kh;
-  return { ag, S, ST, kh, kv, amax: ag * S * ST, basis: s.kh ? "user kh" : "EN 1998-5 4.1.3.3: kh = 0.5 ag S ST, kv = ±0.5 kh" };
+  const autoST = slopeDeg > 15 && H > 30 ? 1.2 : 1.0;
+  const ST = s.ST && s.ST !== "auto" ? num(s.ST, 1) : autoST;
+  const kh = direct ? num(s.kh, 0) : 0.5 * ag * S * ST;
+  const kvr = num(s.kvRatio, 0.5);
+  const kv = s.kv !== undefined && s.kv !== null && s.kv !== "" ? num(s.kv, 0) : kvr * kh;
+  const amax = ag > 0 ? ag * S * ST : null;   // no ag: no displacement estimate
+  return { ag, S, ST, autoST, kh, kv, amax, direct,
+    basis: direct ? `kh = ${+kh.toFixed(4)} as given, kv = ±${+kvr.toFixed(2)}·kh` : `EN 1998-5 4.1.3.3: kh = 0.5 ag S ST, kv = ±${kvr === 0.5 ? "0.5" : +kvr.toFixed(2)}·kh` };
 }
+
+/** Checks that apply to every kind of slope. */
+function commonChecks(p, H, warnings) {
+  if (p.seismic?.on && p.seismic.mode !== "kh" && !(num(p.seismic.ag, 0) > 0)) warnings.push("The earthquake check is on but ag is 0, so there is no seismic case.");
+  if (p.seismic?.on && p.seismic.mode === "kh" && !(num(p.seismic.kh, 0) > 0)) warnings.push("The earthquake check is on but kh is 0, so there is no seismic case.");
+  const crack = num(p.advanced?.crack, 0);
+  if (crack > 0 && crack >= 0.9 * H) warnings.push(`The tension crack (${crack} m) is about as deep as the slope is high (${+H.toFixed(2)} m): few slip surfaces are left to check.`);
+  if (num(p.advanced?.minDepth, 0) > 0 && num(p.advanced.minDepth, 0) >= H) warnings.push(`The minimum slip depth (${p.advanced.minDepth} m) is at least the slope height: only deep surfaces are checked.`);
+}
+
+/** A pile row that misses the ground drawn: it would never be cut. */
+function pileCheck(p, x, xmin, xmax, warnings) {
+  if (p.piles?.on && (x < xmin || x > xmax)) warnings.push("The pile row is outside the model, so no slip surface can cross it. Check its distance.");
+}
+
+/** Water in a tension crack, as a share of its depth (0 to 1). */
+const crackOf = (p) => ({ depth: Math.max(0, num(p.advanced?.crack, 0)), water: Math.min(1, Math.max(0, num(p.advanced?.crackWater, 0) / 100)) });
 
 function targetsOf(p) {
   const base = BASES[p.design?.basis] || BASES.fos;
@@ -195,9 +222,14 @@ function pileRow(p, x, ground) {
  * not factored by EC7's variable-load factor; variable ones take ψ2 = 0.3 in the
  * seismic case. A horizontal force is taken towards the face being checked (adverse).
  */
-export function loadsOf(p, ref, xmin, xmax) {
+export function loadsOf(p, ref, xmin, xmax, warnings = null) {
   const list = Array.isArray(p.loads) ? p.loads : [];
   const clampX = (x) => Math.max(xmin, Math.min(xmax, x));
+  if (warnings) list.forEach((L, i) => {
+    const a = ref + num(L.at, 0), b = L.kind === "line" ? a : a + Math.max(0, num(L.width, 1));
+    if (a < xmin - 1e-6 || b > xmax + 1e-6) warnings.push(`Load ${i + 1} reaches past the end of the model: Talus moved it to the edge. Check where it is measured from.`);
+    if (L.kind !== "line" && !(num(L.width, 1) > 0)) warnings.push(`Load ${i + 1} has no width, so it carries nothing. Use a line load for a wall or footing edge.`);
+  });
   return (psi = 1, face = null) => {
     const strips = [], lines = [];
     const dir = face ? Math.sign(face.toe[0] - face.crest[0]) || 1 : 1;
@@ -249,7 +281,11 @@ function cutCases(p) {
   }
   const q = num(p.load?.q, 0);
   const strip = (psi = 1) => q > 0 ? [{ x1: xc + num(p.load.setback, 1), x2: Math.min(xr, xc + num(p.load.setback, 1) + num(p.load.width, 10)), q: q * psi, variable: true }] : [];
-  const extra = loadsOf(p, xc, 0, xr), cutFace = { toe: [xt, 0], crest: [xc, H] };
+  const warnings = [];
+  commonChecks(p, H, warnings);
+  if (lowerSoil && yLower <= -D) warnings.push(`The lower layer starts ${num(p.lower.depth, 5)} m below the crest, below the firm stratum (${+(H + D).toFixed(2)} m down), so it has no effect.`);
+  if (q > 0 && num(p.load.setback, 1) >= back) warnings.push("The surcharge starts beyond the end of the model, so it carries nothing.");
+  const extra = loadsOf(p, xc, 0, xr, warnings), cutFace = { toe: [xt, 0], crest: [xc, H] };
   const loads = (psi = 1, f = cutFace) => { const e = extra(psi, f); return { strips: [...strip(psi), ...e.strips], lines: e.lines }; };
   // soil nails / anchors: rows spread evenly up the face, each pointing into the slope
   const reinforcement = [];
@@ -262,7 +298,8 @@ function cutCases(p) {
     }
   }
   reinforcement.push(...pileRow(p, xt + num(p.piles?.x, 0), ground));
-  const base = { ground, bottom: -D, face: { toe: [xt, 0], crest: [xc, H] }, gw: 9.81, factors: factorsOf(p), crack: { depth: num(p.advanced?.crack, 0), water: 0 }, reinforcement, flow };
+  pileCheck(p, xt + num(p.piles?.x, 0), 0, xr, warnings);
+  const base = { ground, bottom: -D, face: { toe: [xt, 0], crest: [xc, H] }, gw: 9.81, factors: factorsOf(p), crack: crackOf(p), reinforcement, flow };
   const T = targetsOf(p);
   const clayey = soil.clay || lowerSoil?.clay;
   const cases = [
@@ -276,7 +313,7 @@ function cutCases(p) {
   if (eq) cases.push({ key: "seismic", name: "Seismic (pseudo-static)", target: T.seismic, seismic: eq,
     model: { ...base, layers: layers(true), piezo, ...loads(0.3), seismic: { kh: eq.kh, kv: eq.kv }, factors: seismicFactors(p) },
     note: "Earthquake as a steady push kh·W towards the face and ±kv·W vertically; clays undrained; 30% of the surcharge (ψ2)." });
-  return { cases, geometry: { ground, H, xt, xc, xr, bottom: -D, layers: layers(false), piezo, flow, lowerY: lowerSoil ? yLower : null, reinforcement, faceDir: -1, benches: face.benches }, extras: {} };
+  return { cases, geometry: { ground, H, xt, xc, xr, bottom: -D, layers: layers(false), piezo, flow, lowerY: lowerSoil ? yLower : null, reinforcement, faceDir: -1, benches: face.benches }, extras: {}, warnings };
 }
 
 // ---------------------------------------------------------------- embankment
@@ -297,6 +334,11 @@ function embankmentCases(p) {
   ];
   const hw = p.water?.on ? Math.min(H - 0.1, Math.max(0, num(p.water.level, 0))) : 0;
   const lowW = p.water?.on ? Math.min(hw, Math.max(0, num(p.water.low, 0))) : 0;
+  const warnings = [];
+  commonChecks(p, H, warnings);
+  if (p.water?.on && num(p.water.level, 0) > H - 0.1) warnings.push(`The water level (${p.water.level} m) is at or above the crest (${+H.toFixed(2)} m): it would overtop, so Talus held it 0.1 m below the crest.`);
+  if (p.water?.on && num(p.water.low, 0) > num(p.water.level, 0)) warnings.push("The drawdown level is above the full water level: Talus used the full level, so the drawdown case changes nothing.");
+  if (p.water?.on && !(num(p.water.level, 0) > 0)) warnings.push("Water is on but its level is 0 m, so no water is held against the embankment.");
   // steady seepage: from the water face at hw straight to the land-side toe
   const xw = x1 + faceX(face, hw);
   let seep = hw > 0
@@ -316,7 +358,8 @@ function embankmentCases(p) {
   const q = num(p.load?.q, 0);
   const strip = (psi = 1) => q > 0 ? [{ x1: x2 + num(p.load.setback, 0.5), x2: Math.min(x3, x2 + num(p.load.setback, 0.5) + num(p.load.width, B)), q: q * psi, variable: true }] : [];
   const land = { toe: [x4, 0], crest: [x3, H] }, waterFace = { toe: [x1, 0], crest: [x2, H] };
-  const extra = loadsOf(p, x2, 0, xr);
+  if (q > 0 && num(p.load.setback, 0.5) + num(p.load.width, B) > B + 1e-6) warnings.push(`The surcharge runs past the crest (${+B.toFixed(2)} m wide): Talus kept it on the crest.`);
+  const extra = loadsOf(p, x2, 0, xr, warnings);
   const loads = (psi = 1, f = land) => { const e = extra(psi, f); return { strips: [...strip(psi), ...e.strips], lines: e.lines }; };
   // geogrids across the fill, face to face, from near the base up
   const reinforcement = [];
@@ -324,13 +367,14 @@ function embankmentCases(p) {
     const n = Math.max(1, Math.min(40, Math.round(num(p.grids.n, 1))));
     for (let i = 0; i < n; i++) {
       const y = num(p.grids.bottom, 0.25) + i * Math.max(0.1, num(p.grids.spacing, 0.5));
-      if (y >= H - 0.05) break;
+      if (y >= H - 0.05) { warnings.push(`Only ${i} of the ${n} geogrid layers fit below the crest at this spacing; the rest are left out.`); break; }
       reinforcement.push({ kind: "grid", y, x0: x1 + faceX(face, y), x1: x4 - faceX(face, y), x: x1 + faceX(face, y),
         T: Math.max(0, num(p.grids.T, 200)), Ci: Math.max(0, num(p.grids.Ci, 0.8)) });
     }
   }
   const landPiles = pileRow(p, x4 - num(p.piles?.x, 0), ground), waterPiles = pileRow(p, x1 + num(p.piles?.x, 0), ground);
-  const base = { ground, bottom: -D, gw: 9.81, factors: factorsOf(p), crack: { depth: num(p.advanced?.crack, 0), water: 0 } };
+  pileCheck(p, x4 - num(p.piles?.x, 0), 0, xr, warnings);
+  const base = { ground, bottom: -D, gw: 9.81, factors: factorsOf(p), crack: crackOf(p) };
   const wet = { ...base, flow };
   const staged = p.water?.staged === true;       // the steady seepage and drawdown cases use the flow net
   const T = targetsOf(p);
@@ -351,7 +395,7 @@ function embankmentCases(p) {
   if (eq) cases.push({ key: "seismic", name: "Seismic (pseudo-static)", target: T.seismic, seismic: eq,
     model: { ...wet, face: land, reinforcement: [...reinforcement, ...landPiles], layers: layers(true, fill.clay), piezo: seep, ...loads(0.3), seismic: { kh: eq.kh, kv: eq.kv }, factors: seismicFactors(p) },
     note: "Earthquake as kh·W towards the land-side face and ±kv·W; clays undrained; 30% of the surcharge (ψ2)." });
-  return { cases, geometry: { ground, H, xr, bottom: -D, layers: layers(false), piezo: seep, flow, x1, x2, x3, x4, faceDir: 1, benches: face.benches, reinforcement: [...reinforcement, ...landPiles] }, extras: {} };
+  return { cases, geometry: { ground, H, xr, bottom: -D, layers: layers(false), piezo: seep, flow, x1, x2, x3, x4, faceDir: 1, benches: face.benches, reinforcement: [...reinforcement, ...landPiles] }, extras: {}, warnings };
 }
 
 // ---------------------------------------------------------------- revetment
@@ -382,8 +426,11 @@ export function armourDesign(p) {
 
 function revetmentCases(p) {
   const g = p.geom;
-  const Zc = num(g.crest, 4), Zt = num(g.toe, -3), cot = Math.max(1, num(g.cot, 2));
-  const H = Math.max(0.5, Zc - Zt);
+  let Zc = num(g.crest, 4);
+  const Zt = num(g.toe, -3), cot = Math.max(1, num(g.cot, 2));
+  const warnings = [];
+  if (Zc < Zt + 0.5) { warnings.push(`The crest (${Zc} m) must be above the seabed at the toe (${Zt} m): Talus drew it 0.5 m above the toe. Check the levels.`); Zc = Zt + 0.5; }
+  const H = Zc - Zt;
   const D = Math.max(1, num(g.base, 6));
   const design = armourDesign(p);
   const ta = design.unit.thickness, tu = design.unit.underlayer.thickness;
@@ -404,13 +451,18 @@ function revetmentCases(p) {
   ];
   const gw = num(p.water.gw, 10.05);
   const HWL = num(p.water.HWL, 1.5), LWL = num(p.water.LWL, 0);
+  commonChecks(p, H, warnings);
+  if (LWL > HWL) warnings.push(`Low water (${LWL} m) is above high water (${HWL} m). Check the two levels.`);
+  if (HWL > Zc) warnings.push(`High water (${HWL} m) is above the crest (${Zc} m): the crest is under water and overtopping is green water.`);
+  if (HWL <= Zt) warnings.push(`High water (${HWL} m) is at or below the seabed at the toe (${Zt} m): there are no waves at the structure to design the armour for.`);
+  if (p.water.inside !== undefined && p.water.inside !== null && p.water.inside !== "" && (num(p.water.inside, 0) > Zc || num(p.water.inside, 0) < Zt)) warnings.push("The water inside during drawdown is outside the structure (above the crest or below the toe).");
   const Hs = num(p.waves.Hs, 2);
   const still = (z) => flat(z, 0, xr);
   // inside at zi, outside at zo (zo < zi): outside water to the face, the face itself, then zi inland
   const lag = (zi, zo) => upper(flat(zo, 0, xr), lower(still(zi), ground, 0, xr), 0, xr);
   const q = num(p.load?.q, 0);
   const strip = (psi = 1) => q > 0 ? [{ x1: xc + num(p.load.setback, 2), x2: Math.min(xr, xc + num(p.load.setback, 2) + num(p.load.width, 8)), q: q * psi, variable: true }] : [];
-  const extra = loadsOf(p, xc, 0, xr), revFace = { toe: [xt, Zt], crest: [xc, Zc] };
+  const extra = loadsOf(p, xc, 0, xr, warnings), revFace = { toe: [xt, Zt], crest: [xc, Zc] };
   const loads = (psi = 1, f = revFace) => { const e = extra(psi, f); return { strips: [...strip(psi), ...e.strips], lines: e.lines }; };
   // geogrids in the backfill, from the core behind the armour inland; a pile row from the toe
   const reinforcement = [];
@@ -419,13 +471,14 @@ function revetmentCases(p) {
     const skin = (ta + tu) * sec * cot;
     for (let i = 0; i < n; i++) {
       const y = Zt + num(p.grids.bottom, 0.5) + i * Math.max(0.1, num(p.grids.spacing, 0.6));
-      if (y >= Zc - 0.05) break;
+      if (y >= Zc - 0.05) { warnings.push(`Only ${i} of the ${n} geogrid layers fit below the crest at this spacing; the rest are left out.`); break; }
       const x0 = xt + (y - Zt) * cot + skin;
       reinforcement.push({ kind: "grid", y, x0, x1: Math.min(xr, x0 + Math.max(0.5, num(p.grids.length, 8))), x: x0,
         T: Math.max(0, num(p.grids.T, 60)), Ci: Math.max(0, num(p.grids.Ci, 0.8)) });
     }
   }
   reinforcement.push(...pileRow(p, xt + num(p.piles?.x, 0), ground));
+  pileCheck(p, xt + num(p.piles?.x, 0), 0, xr, warnings);
   const base = { ground, bottom: Zt - D, gw, face: { toe: [xt, Zt], crest: [xc, Zc] }, factors: factorsOf(p), crack: { depth: 0, water: 0 }, reinforcement };
   const T = targetsOf(p);
   const trough = Math.max(Zt + 0.01, LWL - 0.5 * Hs);
@@ -455,6 +508,7 @@ function revetmentCases(p) {
     geometry: { ground, H, xt, xc, xr, bottom: Zt - D, layers: layers(false), piezo: still(HWL), topU, topC, Zt, Zc, ta, tu, water: { HWL, LWL }, faceDir: -1, reinforcement,
       armour: { kind: design.unit.kind === "rock" ? "rock" : "unit", Dn: design.unit.DnDesign, thickness: ta, toe: [xt, Zt], crest: [xc, Zc] } },
     extras: { armour: design },
+    warnings,
   };
 }
 
@@ -493,11 +547,14 @@ function faceOfGround(ground) {
 }
 
 function sectionCases(p) {
+  const warnings = [];
   let ground = parsePoints(p.ground);
-  if (ground.length < 2) ground = parsePoints(DEFAULTS.section.ground);
+  if (ground.length < 2) { ground = parsePoints(DEFAULTS.section.ground); warnings.push("The ground needs at least two x, y points: the example section is shown until it has them."); }
+  for (let i = 1; i < ground.length; i++) if (ground[i][0] === ground[i - 1][0]) { warnings.push(`Two ground points share x = ${ground[i][0]}: a vertical step. Move one by a few millimetres so the face has a slope.`); break; }
   const x0 = ground[0][0], x1 = ground[ground.length - 1][0];
   const yMin = Math.min(...ground.map((q) => q[1]));
   const bottom = Math.min(num(p.base, yMin - 10), yMin - 0.5);
+  if (num(p.base, -Infinity) > yMin - 0.5) warnings.push(`The hard base (${p.base} m) is not below the lowest ground (${yMin} m): Talus put it at ${+(yMin - 0.5).toFixed(2)} m.`);
   const span = (line) => {
     const pts = parsePoints(line);
     if (!pts.length) return null;
@@ -505,9 +562,12 @@ function sectionCases(p) {
   };
   const specs = (p.layers?.length ? p.layers : DEFAULTS.section.layers).map((L, i) => ({ soil: soilFrom(L.soil), top: i === 0 ? null : span(L.top) }))
     .filter((L, i) => i === 0 || L.top);
+  const dropped = (p.layers || []).filter((L, i) => i > 0 && !parsePoints(L.top).length).length;
+  if (dropped) warnings.push(`${dropped} layer${dropped > 1 ? "s have" : " has"} no top points and ${dropped > 1 ? "are" : "is"} left out.`);
   const layers = (undrained) => specs.map((L) => ({ top: L.top, mat: asMaterial(L.soil, undrained) }));
   const mode = p.water?.mode || "none";
   const line = mode === "line" ? span(p.water.line) : null;
+  if (mode === "line" && !line) warnings.push("Pore water is set to a water line but the line has no points, so the section is dry.");
   let piezo = line ? line : null, flow = null;
   const ru = mode === "ru" ? Math.max(0, Math.min(1, num(p.water.ru, 0))) : 0;
   if (mode === "flow") {
@@ -517,18 +577,22 @@ function sectionCases(p) {
     if (left !== null || right !== null) {
       const net = cachedFlow({ ground, bottom, layers: layers(false) }, { left, right });
       flow = net.flow; piezo = net.piezo;
-    }
+    } else warnings.push("The flow net needs a water level at one end at least: the section is dry until one is given.");
   }
   const face = faceOfGround(ground);
   const H = Math.max(0.1, face.crest[1] - face.toe[1]);
+  if (face.crest[1] - face.toe[1] < 0.1) warnings.push("The ground is level: there is no slope to fail. Give the ground points a crest and a toe.");
   const slopeDeg = Math.atan(H / Math.max(0.01, Math.abs(face.toe[0] - face.crest[0]))) * 180 / Math.PI;
   const q = num(p.load?.q, 0);
   const a = num(p.load?.x1, x0), b = num(p.load?.x2, x0);
   const strip = (psi = 1) => (q > 0 && Math.abs(b - a) > 0 ? [{ x1: Math.min(a, b), x2: Math.max(a, b), q: q * psi, variable: true }] : []);
-  const extra = loadsOf(p, 0, x0, x1);
+  if (q > 0 && !(Math.abs(b - a) > 0)) warnings.push("The surcharge has the same From x and To x, so it carries nothing.");
+  const extra = loadsOf(p, 0, x0, x1, warnings);
   const loads = (psi = 1, f = face) => { const e = extra(psi, f); return { strips: [...strip(psi), ...e.strips], lines: e.lines }; };
   const reinforcement = pileRow(p, num(p.piles?.x, (face.crest[0] + face.toe[0]) / 2), ground);
-  const base = { ground, bottom, face, gw: 9.81, factors: factorsOf(p), crack: { depth: num(p.advanced?.crack, 0), water: 0 }, ru, reinforcement, flow };
+  pileCheck(p, num(p.piles?.x, (face.crest[0] + face.toe[0]) / 2), x0, x1, warnings);
+  commonChecks(p, H, warnings);
+  const base = { ground, bottom, face, gw: 9.81, factors: factorsOf(p), crack: crackOf(p), ru, reinforcement, flow };
   const T = targetsOf(p);
   const clayey = specs.some((L) => L.soil.clay && L.soil.su > 0);
   const water = flow ? `pore pressures from the flow net (seepage ${flowText(flow)})` : piezo ? "the water line" : ru ? `ru = ${ru}` : "no water";
@@ -541,7 +605,7 @@ function sectionCases(p) {
     model: { ...base, layers: layers(true), piezo, ...loads(0.3), seismic: { kh: eq.kh, kv: eq.kv }, factors: seismicFactors(p) },
     note: "kh·W towards the face and ±kv·W; layers with su undrained; 30% of the surcharge (ψ2)." });
   const faceDir = face.crest[0] < face.toe[0] ? 1 : -1;
-  return { cases, geometry: { ground, H, xr: x1, bottom, layers: layers(false), piezo, flow, faceDir, reinforcement }, extras: {} };
+  return { cases, geometry: { ground, H, xr: x1, bottom, layers: layers(false), piezo, flow, faceDir, reinforcement }, extras: {}, warnings };
 }
 
 /** Every load case of a project: [{ key, name, target, model, note, seismic? }] plus the geometry to draw. */

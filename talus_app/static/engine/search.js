@@ -178,7 +178,10 @@ export function criticalCircle(P, opt = {}) {
     const r = nelderMead(objective(nExact, method, true), best.x, [de / 3, dx / 3, 3 * DEG], opt.polish ?? 30);
     if (r.f <= best.f * 1.5 && Number.isFinite(r.f)) best = r;
   }
-  const t = trialCircle(P, best.x[0], best.x[1], best.x[2], lim, nExact, true);
+  let t = trialCircle(P, best.x[0], best.x[1], best.x[2], lim, nExact, true);
+  // a very small circle can pass on the coarse slices and not on the exact ones (an
+  // arc point pokes above the ground): take the lowest grid circle that does pass
+  for (const c of trials.slice(0, 80)) { if (t) break; t = trialCircle(P, c.xe, c.xx, c.theta, lim, nExact, true); }
   if (!t) return null;
   const results = factors(P, t.cut, t.circle);
   return {
@@ -193,6 +196,7 @@ export function optimiseNonCircular(P, start, opt = {}) {
   const method = opt.method || "mp";
   const nodes = opt.nodes || 9;
   const n = opt.slices || 40;
+  const minDepth = Math.min(limits(P, opt).minDepth, start.depth ?? Infinity);
   const xa = start.cut.slip[0][0], xb = start.cut.slip[start.cut.slip.length - 1][0];
   let xs = [], ys = [];
   for (let i = 0; i <= nodes; i++) {
@@ -207,11 +211,14 @@ export function optimiseNonCircular(P, start, opt = {}) {
       if (a > prev + 1e-9) return false; // the base must flatten towards the toe
       prev = a;
     }
+    let deep = 0;
     for (let i = 1; i < pxs.length - 1; i++) {
-      if (pys[i] > yAt(P.ground, pxs[i]) - 0.05) return false;
+      const d = yAt(P.ground, pxs[i]) - pys[i];
+      if (d < 0.05) return false;
       if (pys[i] < P.bottom) return false;
+      deep = Math.max(deep, d);
     }
-    return true;
+    return deep >= minDepth - 1e-9;   // never shallower than the circles were allowed to be
   };
   const evalF = (pxs, pys, exact) => {
     if (!admissible(pxs, pys)) return Infinity;

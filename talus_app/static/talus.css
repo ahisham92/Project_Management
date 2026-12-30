@@ -519,3 +519,8 @@ svg.chart { width: 100%; max-width: 640px; height: auto; display: block; }
   .ov-tl { top: 54px; }
   .undo { order: 5; }
 }
+
+/* what Talus changed or left out, under the load cases */
+.checks { margin-top: 10px; padding: 10px 14px; border-radius: 10px; background: var(--tint-warning); font-size: 0.8125rem; line-height: 1.45; }
+.checks-head { font-weight: 600; margin-bottom: 4px; }
+.checks ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }

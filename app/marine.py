@@ -578,8 +578,9 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         if column not in existing:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
     # The site record's own tables (construction to operations), kept with their own code.
-    from . import marine_access, marine_baseline, marine_images, marine_photos, marine_piles, marine_surveys
+    from . import marine_access, marine_alerts, marine_baseline, marine_images, marine_photos, marine_piles, marine_surveys
     marine_access.ensure_schema(conn)
+    marine_alerts.ensure_schema(conn)
     marine_piles.ensure_schema(conn)
     marine_surveys.ensure_schema(conn)
     marine_photos.ensure_schema(conn)

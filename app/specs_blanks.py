@@ -88,3 +88,41 @@ def fill(text: str, run: str, nth: int, answer: str) -> str:
             return before + answer + after
         count += 1
     return text
+
+
+# A bracket that only joins the ones beside it ("[epoxy] [or] [methacrylate]"):
+# no answer on its own.
+CONNECTOR = re.compile(r"^(?:or|and|and/or|nor|,)$", re.I)
+
+
+def combined(run: str) -> tuple[list[str], bool]:
+    """The whole answers a run offers beyond its single brackets, and whether
+    its single brackets are only part of an answer.
+
+    "[epoxy] [or] [methacrylate]" also offers "epoxy or methacrylate". Two
+    lists side by side ("[Grade 33] [Grade 40], [G60 (Z180)] [G90 (Z275)]",
+    a grade and then a coating) offer each grade with each coating, and a
+    grade alone is then only half of the answer."""
+    ms = list(re.finditer(PIECE, run))
+    ps = pieces(run)
+    if len(ps) < 2 or any(p["free"] for p in ps):
+        return [], False
+    words = [" ".join(p["text"].split()).strip(" ,;") for p in ps]
+    joins = [bool(CONNECTOR.match(w)) for w in words]
+    out: list[str] = []
+    for i in range(1, len(words) - 1):
+        if joins[i] and not joins[i - 1] and not joins[i + 1]:
+            after = words[i + 1]
+            if re.match(r"[A-Z][a-z]", after):      # "… and stagger laps", not "… and Stagger laps"
+                after = after[0].lower() + after[1:]
+            out.append(f"{words[i - 1]} {words[i].lower()} {after}")
+    if out or any(joins):
+        return out, False
+    groups: list[list[str]] = [[]]
+    for i, w in enumerate(words):
+        groups[-1].append(w)
+        if i + 1 < len(ms) and "," in run[ms[i].end():ms[i + 1].start()]:
+            groups.append([])
+    if len(groups) == 2 and all(len(g) >= 2 for g in groups) and len(groups[0]) * len(groups[1]) <= 12:
+        return [f"{a}, {b}" for a in groups[0] for b in groups[1]], True
+    return [], False

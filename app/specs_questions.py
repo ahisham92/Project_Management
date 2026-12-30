@@ -487,6 +487,36 @@ def _balanced(text: str) -> str:
     return text
 
 
+def same_words(text: str) -> str:
+    """A choice as compared with the others: case, spacing, a closing full
+    stop and trailing zeros ("0. 35", "0.40") make no other answer."""
+    t = re.sub(r"[\"“”‘’]", "", (text or "").lower())
+    t = re.sub(r"(?<=\w)-(?=[\w ]|$)|(?<=\w)-\B", " ", t).replace("#", "# ")
+    t = re.sub(r"\s+([)\],.;:])", r"\1", " ".join(t.split()))
+    t = re.sub(r"\s*/\s*", "/", t)
+    t = re.sub(r"(\d)\.\s+(\d)", r"\1.\2", t)
+    t = re.sub(r"(\d\.\d*?)0+\b", r"\1", t)
+    t = re.sub(r"(\d)\.(?!\d)", r"\1", t)
+    t = re.sub(r"(\d)\s+(?=[a-z%°³²])", r"\1", t).replace("³", "3").replace("²", "2")
+    return t.strip(" .;,")
+
+
+def unique_choices(choices: list[str], prefer: Any = None) -> list[str]:
+    """Each answer once, in the master's order, as the suggestion writes it
+    when it is one of them (else as the master first wrote it)."""
+    out: list[str] = []
+    at: dict[str, int] = {}
+    for c in choices:
+        k = same_words(c)
+        if k in at:
+            if isinstance(prefer, str) and c == prefer:
+                out[at[k]] = c
+            continue
+        at[k] = len(out)
+        out.append(c)
+    return out
+
+
 def _pretty(key: str) -> str:
     words = re.sub(r"^[a-z]+_", "", key).replace("_", " ")
     return words[:1].upper() + words[1:]
@@ -537,11 +567,17 @@ def asked(sections: Iterable[Mapping[str, Any]], chosen: Mapping[str, str],
                 pieces = specs_blanks.pieces(m.group(3))
                 if len(pieces) != 1 or pieces[0]["free"]:
                     q["all_single"] = False
+                whole, partial = specs_blanks.combined(m.group(3))
                 for piece in pieces:
                     text = _balanced(piece["text"].strip(" ,;"))
+                    if not piece["free"] and (partial or specs_blanks.CONNECTOR.match(text)):
+                        continue         # "or" alone, or half of an answer, is no answer
                     target = q["free"] if piece["free"] else q["choices"]
                     if text and text not in target:
                         target.append(text)
+                for text in whole if partial or not q["many"] else ():   # ticking both says "A and B"
+                    if text not in q["choices"]:
+                        q["choices"].append(text)
                 if element and element not in q["elements"]:
                     q["elements"].append(element)
                 place = {"row_id": s["id"], "number": s["number"], "label": n.get("path") or n["label"],
@@ -554,6 +590,9 @@ def asked(sections: Iterable[Mapping[str, Any]], chosen: Mapping[str, str],
     off_words = off_scope(chosen)
     out = []
     for q in found.values():
+        # The same answer typed twice by the master ("Not required", "not
+        # required.", "0.4" and "0.40") is one button.
+        q["choices"] = unique_choices(q["choices"], q.get("suggested"))
         tags = clean_choice_when(defs.get(q["key"], {}).get("choice_when"))
         if any(t["choice"] == WHOLE and not specs.applies(t["when"], chosen) for t in tags):
             continue                     # optional words these works do not have: left out
@@ -596,6 +635,17 @@ def asked(sections: Iterable[Mapping[str, Any]], chosen: Mapping[str, str],
         if q["suggested"] is None and q["choices"] and not q["optional"] and q["key"] not in defs:
             # A question the library does not describe: the master's first answer.
             q["suggested"] = q["choices"][0]
+        if not q["yes_no"] and not q["many"] and q["choices"]:
+            # The suggestion is a button to pick like the master's own, the
+            # first one, also when it puts two of them together ("A complete
+            # set, available for inspection").
+            said = q["suggested"]
+            if isinstance(said, str) and said.strip() and said not in q["choices"]:
+                same = next((c for c in q["choices"] if same_words(c) == same_words(said)), None)
+                if same is not None:
+                    q["suggested"] = same
+                else:
+                    q["choices"].insert(0, said)
         q["sections"] = sorted({p["number"] for p in q["places"]})
         if q["key"] in PLACE_KEYS:
             # Asked as a place: a city and a country, the project's own to start from.
@@ -882,6 +932,9 @@ def picked(q: Mapping[str, Any], current: str | None, answered: bool,
         return picks, rest
     if value in q["choices"] or value == "":
         return [value], ""
+    same = next((c for c in q["choices"] if same_words(c) == same_words(value)), None)
+    if same is not None:
+        return [same], ""
     return [], value
 
 

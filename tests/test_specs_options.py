@@ -141,13 +141,18 @@ def test_the_library_adds_answers_beyond_the_masters(app, signed_in):
             {"choice": "0.45", "why": "already there"},
             {"choice": "0.50", "why": "BS 8500-1 Table A.4"},
             {"choice": "0.30", "kinds": ["03A"], "why": "British only"},
+            {"choice": "0.55", "why": "ACI 318", "checked": "ACI 318M-19 Table 19.3.2.1"},
         ])])
         assert specs_questions.packed()  # the library file carries them
-        assert [m["choice"] for m in next(q for q in specs_questions.packed() if q["key"] == "opt_wc")["more_choices"]] == ["0.45", "0.50", "0.30"]
+        assert [m["choice"] for m in next(q for q in specs_questions.packed() if q["key"] == "opt_wc")["more_choices"]] == ["0.45", "0.50", "0.30", "0.55"]
     set_id, qs = _asked(app, signed_in)
     q = qs["opt_wc"]
     # Added after the master's own, once, and only for the kinds named (this is 15A).
-    assert q["choices"] == ["0.40", "0.35", "0.45", "0.50"]
-    assert q["added"] == {"0.50": "BS 8500-1 Table A.4"}
+    assert q["choices"] == ["0.40", "0.35", "0.45", "0.50", "0.55"]
+    assert q["added"] == {"0.50": {"why": "BS 8500-1 Table A.4", "checked": ""},
+                          "0.55": {"why": "ACI 318", "checked": "ACI 318M-19 Table 19.3.2.1"}}
     page = signed_in.get(f"/specs/sets/{set_id}/details").get_data(as_text=True)
     assert "spec-added-chip" in page and "BS 8500-1 Table A.4" in page
+    # The chip tells a choice checked in a code we hold from one not checked.
+    assert "added · not checked" in page and "added · in code" in page
+    assert "checked in the code: ACI 318M-19 Table 19.3.2.1" in page

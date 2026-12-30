@@ -1477,14 +1477,3 @@ td.ci-ask { white-space: normal; min-width: 280px; }
 .needs-months h4 { margin: 0 0 4px; }
 .subs-panel .panel-actions { flex: 0 0 auto; display: flex; gap: 6px; align-items: flex-start; }
 .mf-value.is-pending { font-size: 9.5px; font-weight: 600; fill: var(--muted); }
-
-/* -- phones: the unit chooser fits the screen (local patch, see SOURCE.txt) */
-@media (max-width: 640px) {
-  .chooser { padding: 16px 10px; }
-  .chooser-card { padding: 18px 16px; }
-  .chooser-head { flex-wrap: wrap; }
-  .chooser-head > div:not(.chooser-account) { flex: 1 1 0; min-width: 0; }
-  .chooser-account { margin-left: 0; width: 100%; flex-wrap: wrap; }
-  .chooser-account #chooser-user { flex: 1 1 100%; }
-  .add-unit-body input[type="file"] { max-width: 100%; }
-}

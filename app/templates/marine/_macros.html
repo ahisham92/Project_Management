@@ -138,3 +138,28 @@
 {% macro bar(percent, state='') %}
   <div class="marine-meter"><div class="marine-bar {{ 'marine-bar-' ~ state if state }}" style="width:{{ [percent, 100] | min }}%"></div></div>
 {% endmacro %}
+
+
+{# The ways to act on one piece of advice: like for like, quick, better, out of hours, watch it; the best value marked. #}
+{% macro repair_options(one, asset, units) %}
+{% if one.get('options') %}
+<details class="mt-options">
+  <summary>Ways to do it{% if one['options']['best'] %} · best value: {{ (one['options']['rows'] | selectattr('act', 'equalto', one['options']['best']) | map(attribute='title') | first or one['options']['best']) | lower }}{% endif %}</summary>
+  <div class="table-scroll"><table class="table table-compact">
+    <thead><tr><th>Option</th><th>What it is</th><th class="right">Price</th><th class="right">Days out</th><th class="right">Over the rest of the life</th></tr></thead>
+    <tbody>
+    {% for r in one['options']['rows'] %}
+      <tr{% if r['act'] == one['options']['best'] %} class="mt-options-best"{% endif %}>
+        <td><strong>{{ r['title'] }}</strong>{% if r['act'] == one['options']['best'] %} <span class="badge good">Best value</span>{% endif %}</td>
+        <td>{{ r['what'] }}{% if r.get('warranty') %} (under warranty){% endif %}</td>
+        <td class="right tabular">{% if r['price'] >= 1e6 %}${{ '%.1f' | format(r['price'] / 1e6) }}M{% elif r['price'] >= 1e3 %}${{ '{:,.0f}'.format(r['price'] / 1e3) }}k{% else %}${{ '{:,.0f}'.format(r['price']) }}{% endif %}</td>
+        <td class="right tabular">{{ r['days'] if r['days'] else '—' }}</td>
+        <td class="right tabular">{% if r.get('est') is not none %}{{ '{:,}'.format(r['est']) }} {{ units }}{% elif r.get('note') %}<span class="small muted">{{ r['note'] }}</span>{% else %}—{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="small muted">{{ one['options']['why'] }} Indicative prices from the inputs in use; play the choices out over the whole design life in <a href="{{ url_for('marine.lifecycle', asset_id=asset['id']) }}">Lifecycle</a>.</p>
+</details>
+{% endif %}
+{% endmacro %}

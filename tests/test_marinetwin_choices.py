@@ -150,3 +150,19 @@ def test_fix_all_like_it_mends_the_others_at_a_bundle_price(berth):
         after = marine_life.run(asset, elements, "game", choices)
     mended = {e["part"] for e in after["events"] if e["m"] == issue["m"] and e.get("how") == "bundle"}
     assert len(mended) == bundle["count"]
+
+
+def test_the_structure_step_offers_ways_to_mend_what_it_flags(signed_in, berth):
+    demo, _, _ = berth
+    page = signed_in.get(demo).get_data(as_text=True)
+    assert "Ways to do it" in page and "Fix like for like" in page and "Watch it closer" in page and "Best value" in page
+
+
+def test_element_options_watch_a_warning_and_mend_a_critical():
+    rates = marine_life.rates_for("container")
+    warn = marine_life.element_options("fender", "warning", rates, 8, 50, "containers")
+    crit = marine_life.element_options("fender", "critical", rates, 8, 50, "containers")
+    assert warn["best"] == "watch" and crit["best"] in ("fix", "quick", "better", "night")
+    assert {r["act"] for r in crit["rows"]} >= {"fix", "quick", "better", "night", "watch"}
+    assert marine_life.element_options("crane_rail", "critical", rates, 8, 50)["best"] == "fix"
+    assert marine_life.element_options("ladder", "critical", rates, 8, 50) is None

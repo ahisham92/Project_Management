@@ -237,7 +237,27 @@ def asset(asset_id: int):
     twin = marine.assess_asset(db, asset)
     marine.sync_alarms(db, asset_id, twin)
     db.commit()
+    _with_options(asset, twin["advice"])
     return render_template("marine/asset.html", asset=asset, twin=twin, alarms=marine.alarms(db, asset_id), **_context())
+
+
+def _with_options(asset, advice: list[dict]) -> None:
+    """Each piece of advice about mending an element, with the ways to do it: like for like, a quick
+    repair, a better one, out of hours, or watching it closer, priced with the inputs in use."""
+    given = _given(int(asset["id"]))
+    rates = marine_life.rates_for(asset["terminal_type"] or "container", given)
+    units = marine_ops.UNITS.get(asset["terminal_type"] or "container", "containers")
+    try:
+        years_in = (date.today() - date.fromisoformat(str(asset["commissioned"])[:10])).days / 365.25
+    except ValueError:
+        years_in = 0.0
+    life = int(asset["design_life"] or 50)
+    for one in advice:
+        if one["state"] not in ("warning", "critical") or "has sent nothing" in one["text"] or "has not been inspected" in one["text"]:
+            continue
+        options = marine_life.element_options(one.get("kind") or "", one["state"], rates, years_in, life, units)
+        if options:
+            one["options"] = options
 
 
 def _check_alarms(asset_id: int) -> None:
@@ -581,6 +601,12 @@ def _life_rates() -> dict:
 def _given(asset_id: int) -> dict:
     """The inputs a page runs on: the set in use, with whatever the page's forms change for this run."""
     return {**marine_inputs.active(get_db(), asset_id), **_life_rates()}
+
+
+@bp.app_template_global("marine_units")
+def _units_for(asset) -> str:
+    """What the berth handles, in words: containers, vehicles, tonnes..."""
+    return marine_ops.UNITS.get(asset["terminal_type"] or "container", "containers")
 
 
 @bp.app_template_global("marine_value")
@@ -1474,6 +1500,7 @@ def element(asset_id: int, element_id: int):
     db = get_db()
     twin = marine.assess_asset(db, asset)
     mine = next(e for e in twin["elements"] if e["element"]["id"] == element_id)
+    _with_options(asset, mine["advice"])
     readings = marine.readings_for(db, [s["id"] for s in mine["sensors"]])
     life = int(twin["durability"]["life"])
     charts = {s["id"]: sensor_trend(s, readings[s["id"]], asset, life) for s in mine["sensors"]}

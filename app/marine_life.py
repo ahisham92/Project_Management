@@ -1291,3 +1291,68 @@ def yearly(result: dict[str, Any]) -> list[dict[str, float]]:
             out.append({"year": (row[0] + 1) // 12, "lost": lost, "spend": row[5] / value, "cost": lost + row[5] / value,
                         "factor": row[1]})
     return out
+
+
+# --- the ways to act on an element today (the Structure step's "What to do") ----------------
+
+# The model's element kinds, as the lifecycle's parts.
+ELEMENT_PART = {"fender": "fender", "bollard": "bollard", "combi_wall": "wall", "sheet_pile": "wall", "pile": "wall",
+                "tie_rod": "wall", "slab": "deck", "beam": "deck"}
+_PART_SHARE = {"fender": 0.12, "bollard": 0.03, "wall": 1 / 6, "deck": 1 / 6}
+# Crane rails are not in the lifecycle run, so their ways to act are their own (USD, days, indicative).
+RAIL = [
+    ("fix", "Realign and re-shim the rail over the length out of tolerance", 40_000, 3),
+    ("quick", "Re-shim the worst spots and tighten the clips; buys a year or two", 12_000, 1),
+    ("better", "A new rail on a continuous resilient pad, with new clips", 180_000, 10),
+    ("night", "Realign it out of hours, the cranes parked clear of the length", 50_000, 4),
+]
+_WATCH = 15_000      # a sensor or a closer survey, a year (USD, indicative)
+
+
+def element_options(kind: str, state: str, rates: dict[str, float], years_in: float, life: int,
+                    units: str = "moves") -> dict[str, Any] | None:
+    """The ways to act on an element flagged ``state`` (warning or critical): like for like, a quick
+    repair, a better one, out of hours, or watching it closer, with indicative prices and days out,
+    and which costs least over the rest of the design life."""
+    value = rates["value_per_move"]
+    if kind == "crane_rail":
+        rows = [{"act": act, "title": "Fix like for like" if act == "fix" else ACTION_NAMES[act], "what": what, "price": price,
+                 "days": days} for act, what, price, days in RAIL]
+        rows.append({"act": "watch", "title": "Watch it closer", "what": "Survey the rail every quarter until it is fixed",
+                     "price": 6_000, "days": 0})
+        return {"rows": rows, "best": "fix" if state == "critical" else "quick",
+                "why": "Out of tolerance now: realign it before it wears the crane wheels." if state == "critical"
+                       else "Still close to tolerance: a quick re-shim holds it until the next maintenance visit."}
+    part_kind = ELEMENT_PART.get(kind)
+    if part_kind is None:
+        return None
+    stage = 2 if state == "critical" else 1
+    stages = STAGES[part_kind]
+    if stage not in stages:
+        stage = max(stages)
+    p = Part(id="X", kind=part_kind, name="", refs=[], at=(0.0, 0.0), share=_PART_SHARE[part_kind])
+    p.life = rates.get(f"life_{part_kind}", 30.0)
+    m = int(max(0.0, years_in) * 12)
+    o = _options(p, stage, rates, m)
+    advice = advise(o, p, stage, rates, m, life, units)
+    rows = []
+    for act in ("fix", "quick", "better", "night"):
+        if act not in o:
+            continue
+        r = o[act]
+        what = r["what"].split(": ", 1)[-1]
+        rows.append({"act": act, "title": ACTION_NAMES[act] if act != "fix" else "Fix like for like",
+                     "what": what[0].upper() + what[1:], "price": r["price"], "days": r["days"],
+                     "lost": r["lost_moves"], "warranty": r.get("warranty", False),
+                     "est": advice["est"].get(act)})
+    rows.append({"act": "watch", "title": "Watch it closer",
+                 "what": "A sensor on it, or its survey every six months, to fix it at the right time",
+                 "price": _WATCH, "days": 0, "lost": 0,
+                 "note": f"About {_WATCH / value:,.0f} {units} a year; it does not mend it"})
+    if state == "warning":
+        # Still working: watch it and mend it when the readings say so.
+        how = next((r["title"].lower() for r in rows if r["act"] == advice["act"]), "")
+        return {"rows": rows, "best": "watch",
+                "why": f"It still works: watch it closer and act when the readings say so. When it comes to mending it, "
+                       f"{how} is the best value now. {advice['why']}"}
+    return {"rows": rows, "best": advice["act"], "why": advice["why"]}

@@ -1170,7 +1170,7 @@ def recommendations(element: Any, condition: dict[str, Any], sensors: list[dict[
     name = element["name"]
 
     def add(state: str, text: str) -> None:
-        out.append({"state": state, "element": name, "text": text})
+        out.append({"state": state, "element": name, "text": text, "kind": element["kind"]})
 
     for s in sensors:
         state = s["state"]

@@ -31,12 +31,12 @@
       <tbody>
         {% for o in options + [{'key': '', 'label': '', 'choices': '', 'default_value': '', 'grp': '', 'kind': 'one'}] %}
         <tr>
-          <td><input type="text" name="opt_grp" value="{{ o['grp'] }}" {{ 'disabled' if not is_admin }}></td>
-          <td><input type="text" name="opt_key" value="{{ o['key'] }}" class="spec-key" {{ 'disabled' if not is_admin }}></td>
-          <td><input type="text" name="opt_label" value="{{ o['label'] }}" {{ 'disabled' if not is_admin }}></td>
-          <td><input type="text" name="opt_choices" value="{{ o['choices'] }}" {{ 'disabled' if not is_admin }}></td>
-          <td><input type="text" name="opt_default" value="{{ o['default_value'] }}" {{ 'disabled' if not is_admin }}></td>
-          <td><select name="opt_kind" {{ 'disabled' if not is_admin }}>
+          <td><input type="text" name="opt_grp" aria-label="Heading" value="{{ o['grp'] }}" {{ 'disabled' if not is_admin }}></td>
+          <td><input type="text" name="opt_key" aria-label="Key" value="{{ o['key'] }}" class="spec-key" {{ 'disabled' if not is_admin }}></td>
+          <td><input type="text" name="opt_label" aria-label="Question" value="{{ o['label'] }}" {{ 'disabled' if not is_admin }}></td>
+          <td><input type="text" name="opt_choices" aria-label="Choices" value="{{ o['choices'] }}" {{ 'disabled' if not is_admin }}></td>
+          <td><input type="text" name="opt_default" aria-label="Default" value="{{ o['default_value'] }}" {{ 'disabled' if not is_admin }}></td>
+          <td><select name="opt_kind" aria-label="Answers" {{ 'disabled' if not is_admin }}>
             <option value="one" {{ 'selected' if o['kind'] != 'many' }}>One</option>
             <option value="many" {{ 'selected' if o['kind'] == 'many' }}>Many</option>
           </select></td>

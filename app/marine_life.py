@@ -237,6 +237,10 @@ RISKS = {
 SEA_LEVEL = {"low": 0.15, "medium": 0.30, "high": 0.60}            # metres of rise over the design life
 SEISMIC = {"low": 0.004, "moderate": 0.015, "high": 0.04}           # a damaging earthquake, chance a year
 REBUILD_MONTHS = 30   # designing, procuring and building a new quay while the berth stands idle
+# No owner leaves a berth that hardly works as it is: under this share of its work for this many months
+# running and it is taken out of service and rebuilt, like a berth whose wall is no longer safe.
+IDLE_SHARE = 0.25
+IDLE_MONTHS = 12
 # The berth pocket silts up and is dredged back to its depth: the seabed in front of the quay.
 DREDGE = {
     "silt_rate": (0.30, "Siltation in the berth pocket", "m a year"),
@@ -776,6 +780,7 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
     condemned_at: int | None = None
     out_until: int | None = None       # the berth is being rebuilt until this month
     rebuilds = 0
+    idle_run = 0                        # months running the berth has worked under IDLE_SHARE
     rebuild_cost = 0.0
     length = _quay_length(elements)
     silt = 0.0                          # m of silt in the berth pocket above its dredged depth
@@ -864,6 +869,8 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                 _renew(p, asset_id, life, full=True, rates=rates)
                 p.installed = m
             out_until = None
+            silt = 0.0                  # the new quay's contract dredged the pocket back to its depth
+            shallow_told = 0
             log(m, "fix", "The new quay is finished: ships are back alongside.")
         if out_until is None:
             # What befell the berth this month.
@@ -1070,17 +1077,23 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
             # Enough of the wall gone and the berth is taken out of service.
             unsafe = [p for p in by_kind["wall"] if p.stage >= 3 and p.repair_days <= 0]
             walls = by_kind["wall"]
-            if len(unsafe) >= max(2, math.ceil(len(walls) / 3)) or any(p.loss / p.allowance >= WALL_CONDEMNED for p in walls if p.repair_days <= 0):
+            wall_gone = len(unsafe) >= max(2, math.ceil(len(walls) / 3)) or any(
+                p.loss / p.allowance >= WALL_CONDEMNED for p in walls if p.repair_days <= 0)
+            if wall_gone or idle_run >= IDLE_MONTHS:
+                why = ("too much of the front wall is no longer safe" if wall_gone else
+                       f"it has handled under {IDLE_SHARE:.0%} of its work for {idle_run} months running, so the owner rebuilds it")
                 condemned_at = m if condemned_at is None else condemned_at
                 price = rates["new_quay_m"] * length
                 months_out = int(round(rates.get("rebuild_months", REBUILD_MONTHS)))
                 out_until = m + months_out
+                idle_run = 0
                 spend += price
                 rebuild_cost += price
                 rebuilds += 1
-                log(m, "condemned", f"Berth out of service: too much of the front wall is no longer safe. A new quay "
+                log(m, "condemned", f"Berth out of service: {why}. A new quay "
                                     f"({length:,.0f} m at {_money(rates['new_quay_m'])} a metre) costs {_money(price)} "
-                                    f"and the berth stands idle {months_out} months while it is built.", cost=round(price))
+                                    f"and the berth stands idle {months_out} months while it is built.", cost=round(price),
+                    reason="wall" if wall_gone else "idle")
 
         # How each part stands, for the 3D view: worn 0-99, +1000 being repaired, +2000 closed off, +10000 × the
         # stage of its open issue (none once it is mended, even where the mending leaves its loss).
@@ -1104,6 +1117,7 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
             if policy == "nothing":
                 out += _shallow(silt, rates["dredge_trigger"])
             factor = max(0.0, 1.0 - out)
+            idle_run = idle_run + 1 if factor < IDLE_SHARE else 0
         could = per_day * DAYS_IN_MONTH
         working = could * factor
         weather_lost = per_day * w["storm_days"] * factor

@@ -1057,7 +1057,7 @@ def test_fixing_as_you_go_costs_less_and_lasts_longer(app, signed_in, demo):
     # Left alone, nothing is mended: the only spend is a new quay once the berth is lost.
     assert nothing["fixes"] == 0 and nothing["spend"] == nothing["rebuild_cost"]
     if nothing["condemned_year"] is not None:
-        assert nothing["rebuilds"] == 1 and nothing["rebuild_cost"] > 0
+        assert nothing["rebuilds"] >= 1 and nothing["rebuild_cost"] > 0
     # Fixing as you go dredges the berth pocket; left alone it silts up.
     assert fixing["dredges"] > 0 and fixing["dredge_cost"] > 0 and nothing["dredges"] == 0 and nothing["silt"] > 1
     assert fixing["fixes"] > 0 and fixing["spend"] > 0

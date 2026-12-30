@@ -12,7 +12,9 @@
 // saved as a video: the view and its captions are drawn onto one canvas and recorded in the
 // browser, MP4 where the browser can (Chrome, Edge, Safari), WebM otherwise.
 
-const POLICIES = [['nothing', 'Do nothing'], ['fix', 'Fix as you go'], ['game', 'You decide']];
+const POLICIES = [['nothing', 'Do nothing'], ['fix', 'Fix as you go'], ['smart', 'Best value'], ['game', 'You decide']];
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+const ACTS = { fix: 'Fix it', quick: 'Quick repair', better: 'Fix it better', close: 'Close the area', wait: 'Wait' };
 const PACES = [[120, '2 min'], [300, '5 min'], [600, '10 min']];     // seconds the whole design life takes
 const DAY_SECONDS = 30;          // a day and a night on screen, whatever the pace: the light, not the calendar
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -370,18 +372,33 @@ export async function startLife(ctx) {
     const o = issue.options;
     const year = Math.floor(issue.m / 12) + 1;
     const worse = o.wait.next ? `It keeps going until it is ${esc(o.wait.next)}.` : 'It stays as it is.';
+    const advice = issue.advice || {};
+    const best = (act) => (advice.act === act ? ' data-best="1"' : '');
+    const tag = (act) => (advice.act === act ? ' <em class="mt-life-best">Best value</em>' : '');
+    const est = (act) => (advice.est && advice.est[act] != null ? ` About ${advice.est[act].toLocaleString()} ${units} over the rest of the life.` : '');
+    const repair = (act, title) => {
+      const r = o[act];
+      if (!r) return '';
+      const what = act === 'fix' ? `${esc(r.what)}: ` : '';
+      const paid = r.warranty ? 'under warranty, nothing to pay' : `${money(r.price)} = ${r.price_moves.toLocaleString()} ${units}`;
+      const buys = act === 'quick' ? ` Buys about ${r.buys} years.` : act === 'better' ? ` Lasts about ${r.buys}× as long.` : '';
+      return `<button type="button" data-act="${act}"${best(act)}><b>${title}${tag(act)}</b><small>${what}${act === 'fix' ? '' : `${esc(cap(r.what.split(': ').slice(1).join(': ')))}. `}${paid}, and ${r.days} days of this part out (${r.lost_moves.toLocaleString()} ${units}).${buys}${est(act)}</small></button>`;
+    };
     card.innerHTML = `
       <p class="mt-life-card-year">Year ${year} · ${MONTHS[issue.m % 12]} ${run.start_year + Math.floor(issue.m / 12)}</p>
       <h3><span class="badge ${issue.stage >= 2 ? 'critical' : 'warning'}">${issue.stage >= 2 ? 'Act' : 'Watch'}</span> ${esc(issue.name)} is ${esc(issue.state)}</h3>
       <p>${esc(issue.text)}</p>
       <div class="mt-life-choices">
-        <button type="button" data-act="fix"><b>Fix it and pay</b><small>${esc(o.fix.what)}: ${money(o.fix.price)} = ${o.fix.price_moves.toLocaleString()} ${units}, and ${o.fix.days} days of this part out (${o.fix.lost_moves.toLocaleString()} ${units})</small></button>
+        ${repair('fix', 'Fix it like for like')}
+        ${repair('quick', 'Quick repair')}
+        ${repair('better', 'Fix it better')}
         <button type="button" data-act="close"><b>Close the area</b><small>Nothing to pay now; −${Math.round(o.close.per_day).toLocaleString()} ${units} every day until it is fixed</small></button>
-        <button type="button" data-act="wait"><b>Wait</b><small>${o.wait.per_day ? `Already costing ${Math.round(o.wait.per_day).toLocaleString()} ${units} a day. ` : 'Nothing lost yet. '}${worse}</small></button>
-      </div>`;
+        <button type="button" data-act="wait"${best('wait')}><b>Wait${tag('wait')}</b><small>${o.wait.per_day ? `Already costing ${Math.round(o.wait.per_day).toLocaleString()} ${units} a day. ` : 'Nothing lost yet. '}${worse}</small></button>
+      </div>
+      ${advice.why ? `<p class="mt-life-advice"><b>Best value: ${esc((ACTS[advice.act] || '').toLowerCase())}.</b> ${esc(advice.why)}</p>` : ''}`;
     card.hidden = false;
     for (const b of card.querySelectorAll('[data-act]')) b.addEventListener('click', () => answer(issue, b.dataset.act));
-    card.querySelector('[data-act]').focus({ preventScroll: true });
+    (card.querySelector('[data-best]') || card.querySelector('[data-act]')).focus({ preventScroll: true });
   }
   async function answer(issue, act) {
     card.hidden = true;
@@ -390,8 +407,10 @@ export async function startLife(ctx) {
     run = runs.game;
     asking = null;
     drawTicks();
-    say(act === 'fix' ? `${issue.name}: fixed. Paid ${money(issue.options.fix.price)}` : act === 'close' ? `${issue.name}: closed off` : `${issue.name}: left for now`,
-      act === 'fix' ? '#43d17a' : act === 'close' ? '#ff8a65' : '#ffd54f');
+    const paid = issue.options[act] && issue.options[act].price != null ? `. Paid ${money(issue.options[act].price)}` : '';
+    const done = { fix: 'fixed', quick: 'quick repair', better: 'fixed better' }[act];
+    say(done ? `${issue.name}: ${done}${paid}` : act === 'close' ? `${issue.name}: closed off` : `${issue.name}: left for now`,
+      done ? '#43d17a' : act === 'close' ? '#ff8a65' : '#ffd54f');
     if (recording && recording.rec.state === 'paused') recording.rec.resume();
     setPlaying(true);
   }
@@ -570,10 +589,12 @@ export async function startLife(ctx) {
       } else {
         openList.innerHTML = open.length ? open.map((o) => `<li><span class="badge ${o.closed ? 'critical' : 'warning'}">${o.closed ? 'Closed' : 'Waiting'}</span> ${esc(o.text)}
             <button type="button" class="btn btn-sm" data-fix="${esc(o.id)}">Fix it now</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-better="${esc(o.id)}" title="A better part or repair, where there is one: more now, it lasts longer">Fix it better</button>
             ${o.closed ? '' : `<button type="button" class="btn btn-sm btn-ghost" data-close="${esc(o.id)}">Close it</button>`}</li>`).join('')
           : '<li class="muted">Nothing left open.</li>';
         for (const b of openList.querySelectorAll('[data-fix]')) b.addEventListener('click', () => later(b.dataset.fix, 'fix'));
         for (const b of openList.querySelectorAll('[data-close]')) b.addEventListener('click', () => later(b.dataset.close, 'close'));
+        for (const b of openList.querySelectorAll('[data-better]')) b.addEventListener('click', () => later(b.dataset.better, 'better'));
       }
     }
   }
@@ -596,7 +617,7 @@ export async function startLife(ctx) {
       const blob = new Blob(chunks, { type: type.split(';')[0] });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `${view.dataset.file || 'berth'}-${policy === 'game' ? 'your-choices' : policy === 'fix' ? 'fix-as-you-go' : 'do-nothing'}-${life}-years.${type.startsWith('video/mp4') ? 'mp4' : 'webm'}`;
+      a.download = `${view.dataset.file || 'berth'}-${policy === 'game' ? 'your-choices' : policy === 'fix' ? 'fix-as-you-go' : policy === 'smart' ? 'best-value' : 'do-nothing'}-${life}-years.${type.startsWith('video/mp4') ? 'mp4' : 'webm'}`;
       document.body.appendChild(a);
       a.click();
       setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
@@ -738,7 +759,9 @@ export async function startLife(ctx) {
         const mk = markers[n];
         mk.visible = stage > 0 && !repairing;
         if (mk.visible) {
-          const l = label(`${p.name} ${(run.stage_names[p.kind] || {})[stage] || ''}${closed ? ' · closed' : ''}`, stage >= 2 ? '#e53935' : '#f9a825');
+          const state = (run.stage_names[p.kind] || {})[stage] || '';
+          // Whole-berth issues read on their own ("no backup power", not "Backup power no backup power").
+          const l = label(`${['quay', 'backup'].includes(p.kind) ? cap(state) : `${p.name} ${state}`}${closed ? ' · closed' : ''}`, stage >= 2 ? '#e53935' : '#f9a825');
           if (mk.material.map !== l.tex) { mk.material.map = l.tex; mk.material.needsUpdate = true; }
           mk.scale.set(MARKER * l.aspect, MARKER, 1);
           mk.position.set(p.x, frame.top + 4 + (n % 4) * Math.max(3, spanX / 22), p.z + (p.kind === 'deck' ? 4 : 0));

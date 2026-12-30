@@ -570,7 +570,7 @@ def _life_rates() -> dict:
     body = request.get_json(silent=True) if request.is_json else None
     given = body.get("rates") if isinstance(body, dict) else None
     source = given if isinstance(given, dict) else request.args
-    keys = ("moves_per_day", "value_per_move", "rebuild_months", *marine_life.PRICES, *marine_life.DREDGE,
+    keys = ("moves_per_day", "value_per_move", "rebuild_months", *marine_life.PRICES, *marine_life.DREDGE, *marine_life.CHOICE_RATES,
             *(f"life_{k}" for k in marine_life.KIND_INFO), *(f"warranty_{k}" for k in marine_life.KIND_INFO),
             *(f"risk_{k}" for k in marine_life.RISKS), "sea_level", "seismic", "war_year", "freeboard")
     # A ticked box sends its hidden 0 and then its 1: the last one is what was meant.

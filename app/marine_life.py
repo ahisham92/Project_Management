@@ -20,17 +20,22 @@ not. Month by month from the day it was commissioned:
   force majeure of a war, felt indirectly (trade falls away) or directly (the
   berth is hit).
 
-Each time something needs attention it is an **issue** with three answers:
-*fix it* (pay for the repair and lose that part of the berth while it is done),
-*close the area* (pay nothing now, lose its share of the berth every day), or
-*wait* (it keeps working until it gets worse). Some issues are about adapting
-rather than mending: raising the cope once the sea starts coming over it, or
-buying backup generators after a long power cut. Three ways to play it:
+Each time something needs attention it is an **issue** with up to five answers:
+*fix it* (pay for a like-for-like repair and lose that part of the berth while it
+is done), a *quick repair* (a fraction of the price and the days, but it only buys
+a few years), *fix it better* (a better part or a better repair: more now, and it
+lasts longer), *close the area* (pay nothing now, lose its share of the berth every
+day), or *wait* (it keeps working until it gets worse). Each issue also carries the
+**best value** answer: the repair that costs least over what is left of the design
+life, counting the repairs it leads to, with the reason. Some issues are about
+adapting rather than mending: raising the cope once the sea starts coming over it,
+or buying backup generators after a long power cut. Four ways to play it:
 
 * ``nothing`` — every issue is left; failed parts restrict the berth whether
   anyone decides it or not, and when enough of the wall has gone the berth is
   taken out of service;
 * ``fix`` — every issue is fixed as soon as it is found;
+* ``smart`` — every issue gets its best-value answer as soon as it is found;
 * ``game`` — the person decides each one (``choices``); the run stops at the
   first issue nobody has answered yet, so the page can ask.
 
@@ -179,7 +184,39 @@ RESTRICTION = {
 KIND_NAME = {"fender": "Fender", "wall": "Front wall", "deck": "Deck", "bollard": "Bollard", "pipes": "Water and fire mains",
              "drainage": "Drainage", "power": "Power supply", "lighting": "Mast lighting", "quay": "Quay level",
              "backup": "Backup power", "war": "Berth"}
-POLICIES = {"nothing": "Do nothing", "fix": "Fix as you go", "game": "You decide"}
+POLICIES = {"nothing": "Do nothing", "fix": "Fix as you go", "smart": "Best value", "game": "You decide"}
+
+# Beyond mending like for like, two more ways to answer an issue: a quick repair that buys a few years for
+# a fraction of the price, and a better repair that costs more and lasts longer. Per kind: what it is, the
+# years it buys (quick) or how many times longer it lasts than a like-for-like repair (better), and the
+# stages it can answer. A kind left out has no such repair (a torn-off fender cannot be patched).
+QUICK = {
+    "fender": ("Quick repair: new pads, the split rubber bonded", 3.0, (1, 2)),
+    "wall": ("Quick repair: coat the splash zone, plate the worst spots", 6.0, (1, 2)),
+    "deck": ("Quick repair: seal the cracks, patch the spalls", 3.0, (1, 2)),
+    "pipes": ("Quick repair: clamp and sleeve the leaks", 4.0, (1, 2)),
+    "power": ("Quick repair: overhaul the switchgear, splice the cables", 4.0, (1, 2)),
+    "lighting": ("Quick repair: change the failed heads only", 3.0, (2,)),
+    "quay": ("Quick repair: demountable flood barriers on the edge", 10.0, (2,)),
+}
+BETTER = {
+    "fender": ("Fix it better: a higher-spec fender (UHMW-PE pads, a bigger panel)", 1.5, (1, 2, 3)),
+    "wall": ("Fix it better: cathodic protection, plating and a petrolatum wrap", 1.7, (1, 2, 3)),
+    "deck": ("Fix it better: the repair with cathodic protection of the rebar", 1.6, (1, 2, 3)),
+    "bollard": ("Fix it better: a forged high-capacity bollard", 1.5, (3,)),
+    "pipes": ("Fix it better: HDPE mains, cathodic protection on the steel risers", 1.6, (1, 2)),
+    "drainage": ("Fix it better: clean, reline and fit bigger silt traps", 2.0, (1, 2)),
+    "power": ("Fix it better: a ring main with dual feeders", 1.4, (1, 2)),
+    "lighting": ("Fix it better: LED heads with smart controls", 1.5, (2,)),
+    "quay": ("Fix it better: raise the quay 1.0 m, not 0.6 m", 1.7, (2,)),
+}
+# What each costs against the like-for-like price, and its days out against the like-for-like days.
+CHOICE_RATES = {
+    "quick_factor": (0.3, "A quick repair: its price against fixing like for like", "×"),
+    "better_factor": (1.5, "Fixing it better: its price against fixing like for like", "×"),
+}
+CHOICE_DAYS = {"quick": 0.4, "better": 1.3}
+ACTION_NAMES = {"quick": "Quick repair", "fix": "Fix it", "better": "Fix it better", "close": "Close the area", "wait": "Wait"}
 # Wear the warranty covers (not storms, ships, quakes or wars).
 WEAR = {"fender", "bollard", "pipes", "power", "lighting", "wall", "deck"}
 
@@ -246,6 +283,7 @@ def rates_for(terminal: str, given: dict[str, Any] | None = None) -> dict[str, f
         "value_per_move": float(VALUE_PER_MOVE.get(terminal, 80)),
         "rebuild_months": float(REBUILD_MONTHS),
         **{k: float(v[0]) for k, v in DREDGE.items()},
+        **{k: float(v[0]) for k, v in CHOICE_RATES.items()},
         **{k: float(v) for k, v in PRICES.items()},
         **{f"life_{k}": float(v[0]) for k, v in KIND_INFO.items()},
         **{f"warranty_{k}": float(v[1]) for k, v in KIND_INFO.items()},
@@ -281,6 +319,8 @@ class Part:
     allowance: float = 1.0          # wall: mm it may lose
     alwc: float = 99.0              # wall: the year low water corrosion sets in
     protected: bool = False
+    coated_until: float = 0.0       # wall: a quick coat halves the loss until this year
+    quick: int = 0                  # how many quick repairs since it was last renewed
     steps: tuple[float, float, float] = (99.0, 99.0, 99.0)   # deck: ages it cracks, spalls, delaminates
     failed: bool = False            # bollard, power, pipes: broken outright; quay, backup, war: the issue is raised
     silt: float = 0.0               # drainage
@@ -396,6 +436,7 @@ def _renew(p: Part, asset_id: int, life: int, full: bool, stage: int = 0, rates:
     p.stage = p.raised = 0
     p.issue = None
     p.closed = False
+    p.quick = 0
     if p.kind == "fender":
         p.age, p.hits = 0.0, 0.0
         # Wear starts at about three quarters of the expected life (fifteen of twenty years).
@@ -430,6 +471,50 @@ def _renew(p: Part, asset_id: int, life: int, full: bool, stage: int = 0, rates:
         p.life = rates.get(f"life_{p.kind}", KIND_INFO[p.kind][0]) * rng.uniform(0.85, 1.15)
     elif p.kind in ("quay", "backup", "war"):
         p.failed = False
+
+
+def _quick(p: Part, stage: int, year: float, buys: float) -> None:
+    """A quick repair: the part is put back far enough to work for about ``buys`` years, not renewed."""
+    p.quick += 1
+    if p.kind == "fender":
+        p.hits = 0.0
+        p.age = min(p.age, p.onset + max(0.0, 0.45 / p.rate - buys) if p.rate else p.age)
+    elif p.kind == "wall":
+        if stage == 1:
+            p.coated_until = year + buys
+        else:
+            p.loss = min(p.loss, 0.85 * p.allowance)
+            p.coated_until = year + buys
+    elif p.kind == "deck":
+        p.age = min(p.age, max(0.0, p.steps[stage - 1] - buys))
+    elif p.kind in ("pipes", "power"):
+        p.failed = False
+        p.age = min(p.age, max(0.0, p.life * 0.85 - buys))
+    elif p.kind == "lighting":
+        p.failed = False
+        p.age = min(p.age, max(0.0, p.life - buys))
+    elif p.kind == "quay":
+        p.failed = False
+
+
+def _better(p: Part, times: float) -> None:
+    """A better repair, after the like-for-like renewal: the part lasts ``times`` as long."""
+    if p.kind == "fender":
+        p.onset *= times
+        p.rate /= times
+    elif p.kind == "wall":
+        p.protected = True
+        p.alwc = 99.0
+        p.rate /= times
+    elif p.kind == "deck":
+        p.steps = tuple(s * times for s in p.steps)  # type: ignore[assignment]
+        p.onset *= times
+    elif p.kind == "bollard":
+        p.age = -30.0 * (times - 1)        # fifteen more years before old age starts to tell
+    elif p.kind in ("pipes", "power", "lighting"):
+        p.life *= times
+    elif p.kind == "drainage":
+        p.rate /= times
 
 
 def _stage(p: Part) -> int:
@@ -571,7 +656,81 @@ def _options(p: Part, stage: int, rates: dict[str, float], m: int) -> dict[str, 
         "close": {"per_day": round(per_day * p.share, 1)},
         "wait": {"next": worse[0] if worse else "",
                  "per_day": round(per_day * p.share * RESTRICTION[p.kind].get(stage, 0.0), 1)},
+        **{how: _choice(p, stage, how, price, days, out, rates) for how in ("quick", "better") if _can(p, stage, how)},
     }
+
+
+def _can(p: Part, stage: int, how: str) -> bool:
+    table = QUICK if how == "quick" else BETTER
+    return p.kind in table and stage in table[p.kind][2] and not (how == "quick" and p.quick >= 2)
+
+
+def _choice(p: Part, stage: int, how: str, price: float, days: float, out: float, rates: dict[str, float]) -> dict[str, Any]:
+    """A quick or a better repair: what it is, what it costs (in moves too), the days out and what it buys."""
+    what, buys, _ = (QUICK if how == "quick" else BETTER)[p.kind]
+    factor = rates[f"{how}_factor"]
+    cost = price * factor if price else 0.0
+    if how == "better" and not price:
+        # Inside the warranty the supplier pays for like for like; the better part is still the owner's extra.
+        _, _, key, _, _ = STAGES[p.kind][stage]
+        cost = rates[key] * (factor - 1)
+    d = max(1.0, round(days * CHOICE_DAYS[how], 1))
+    return {"price": round(cost), "price_moves": round(cost / rates["value_per_move"]), "days": d,
+            "lost_moves": round(rates["moves_per_day"] * d * out * p.share), "what": what,
+            "buys": buys, "warranty": False}
+
+
+def _lasts(p: Part, stage: int, rates: dict[str, float]) -> float:
+    """Roughly how many years a like-for-like repair keeps the part out of trouble."""
+    if p.kind == "fender":
+        return rates.get("life_fender", 20.0) * 0.85
+    if p.kind == "wall":
+        return 99.0                  # protected from then on: it lasts out the life
+    if p.kind == "deck":
+        return {1: 19.0, 2: 23.0}.get(stage, 26.0)    # until the chlorides crack it again (see _renew)
+    if p.kind == "drainage":
+        return 3.0
+    if p.kind == "quay":
+        return 20.0
+    if p.kind in ("bollard", "pipes", "power", "lighting"):
+        return rates.get(f"life_{p.kind}", KIND_INFO[p.kind][0]) * 0.85
+    return 99.0
+
+
+def advise(options: dict[str, Any], p: Part, stage: int, rates: dict[str, float], m: int, life: int,
+           units: str = "moves") -> dict[str, Any]:
+    """The answer that costs the least over what is left of the design life, and why. Each repair is
+    priced with the repairs it leads to: a quick repair is followed by a like-for-like one once its years
+    are up, and every repair is done again each time it wears out before the end of the life."""
+    left = max(0.0, life - m / 12)
+    once = lambda o: o["price_moves"] + o["lost_moves"]  # noqa: E731
+    lasts = _lasts(p, stage, rates)
+    fix_each = once(options["fix"])
+    est = {"fix": fix_each * max(1, math.ceil(left / lasts))}
+    if "better" in options:
+        est["better"] = once(options["better"]) * max(1, math.ceil(left / (lasts * options["better"]["buys"])))
+    if "quick" in options:
+        rest = left - options["quick"]["buys"]
+        est["quick"] = once(options["quick"]) + (fix_each * math.ceil(rest / lasts) if rest > 0 else 0)
+    per_day = options["wait"]["per_day"]
+    if per_day == 0 and stage == 1 and left < 2:
+        return {"act": "wait", "est": {k: round(v) for k, v in est.items()},
+                "why": f"Only {left:.1f} years of the design life are left and it costs nothing yet: leave it."}
+    best = min(est, key=lambda k: (est[k], ["quick", "fix", "better"].index(k)))
+    years = f"{left:.0f} years" if left >= 1.5 else f"{left:.1f} years"
+    if best == "fix":
+        why = f"Over the {years} left, fixing like for like costs about {est['fix']:,.0f} {units} in all"
+        others = [f"{ACTION_NAMES[k].lower()} {v:,.0f}" for k, v in est.items() if k != "fix"]
+        why += f" ({', '.join(others)})." if others else "."
+    elif best == "better":
+        why = (f"It lasts about {lasts * options['better']['buys']:.0f} years instead of {lasts:.0f}: over the {years} left "
+               f"that is about {est['better']:,.0f} {units} in all, against {est['fix']:,.0f} for like for like.")
+    else:
+        why = (f"Only {years} of the design life are left: {options['quick']['buys']:.0f} years from a quick repair "
+               f"costs about {est['quick']:,.0f} {units} in all, against {est['fix']:,.0f} for like for like."
+               if left <= options["quick"]["buys"] + 1 else
+               f"About {est['quick']:,.0f} {units} in all over the {years} left, against {est['fix']:,.0f} for like for like.")
+    return {"act": best, "est": {k: round(v) for k, v in est.items()}, "why": why}
 
 
 def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Iterable[Any] = (),
@@ -604,7 +763,7 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
             issue_id, action, month = str(c[0]), str(c[1]), int(c[2])
         except (TypeError, ValueError, IndexError):
             continue
-        if action in ("fix", "close", "wait"):
+        if action in ACTION_NAMES:
             answers[(issue_id, month)] = action
 
     per_day, value = rates["moves_per_day"], rates["value_per_move"]
@@ -623,7 +782,7 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
     dredges = 0
     dredge_cost = dredge_days = survey_cost = 0.0
     shallow_told = 0
-    fixes = closures = covered_fixes = 0
+    fixes = closures = covered_fixes = quick_fixes = better_fixes = 0
     freeboard = settings["freeboard"]
     backup = False
 
@@ -633,11 +792,42 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
     def count(key: str) -> None:
         by_risk[key] = by_risk.get(key, 0) + 1
 
-    def fix(p: Part, m: int) -> float:
-        nonlocal fixes, covered_fixes, freeboard, backup
+    def fix(p: Part, m: int, how: str = "fix") -> float:
+        nonlocal fixes, covered_fixes, quick_fixes, better_fixes, freeboard, backup
         stage = p.stage if p.stage in STAGES[p.kind] else max(STAGES[p.kind])
+        if how != "fix" and not _can(p, stage, how):
+            how = "fix"
         _, _, price_key, days, out = STAGES[p.kind][stage]
         price, covered = _price(p, price_key, rates, m, wear=_is_wear(p))
+        if how != "fix":
+            o = _choice(p, stage, how, price, days, out, rates)
+            price, days, covered = float(o["price"]), o["days"], False
+            fixes += 1
+            issue_id = p.issue["id"] if p.issue else None
+            p.repair_days = days
+            p.repair_share = out * p.share
+            what = o["what"].split(": ", 1)[-1]
+            if how == "quick":
+                _quick(p, stage, m / 12, o["buys"])
+                quick_fixes += 1
+                if p.kind == "quay":
+                    freeboard += 0.25
+            else:
+                p.occurrence += 1
+                p.installed = m if p.kind not in ("wall", "deck") or stage >= 2 else p.installed
+                if p.kind == "quay":
+                    freeboard += 1.0
+                _renew(p, asset_id, life, full=p.kind in ("fender", "bollard"), stage=stage, rates=rates)
+                _better(p, o["buys"])
+                better_fixes += 1
+            p.issue = None
+            p.closed = False
+            p.stage = p.raised = _stage(p)
+            if how == "quick" and p.kind == "wall" and stage == 1:
+                p.raised = 1                 # the coat slows it; the next warning is when the allowance is gone
+            log(m, "fix", f"{p.name}: {what.lower()}, {days:g} days. Paid {_money(price)} ({round(price / value):,} {units}).", p,
+                cost=round(price), issue=issue_id, warranty=False, how=how)
+            return price
         p.repair_days = days
         p.repair_share = out * p.share
         p.occurrence += 1
@@ -656,7 +846,7 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
         covered_fixes += covered
         paid = "Under warranty: the supplier paid" if covered else f"Paid {_money(price)} ({round(price / value):,} {units})"
         log(m, "fix", f"{p.name}: {PRICE_NAMES[price_key].split(': ')[-1].lower()}, {days} days. {paid}.", p,
-            cost=round(price), issue=issue_id, warranty=covered)
+            cost=round(price), issue=issue_id, warranty=covered, how="fix")
         return price
 
     units = marine_ops.UNITS.get(asset["terminal_type"] or "container", "containers")
@@ -691,7 +881,7 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                             p.age += 10 * sev
                     if sev > 0.6 and "pipes" in one:
                         one["pipes"].failed = True
-                    log(m, "hazard", f"Earthquake (severity {sev:.1f}): berth closed {days:.0f} days for inspection; "
+                    log(m, "hazard", f"Earthquake (severity {sev:.1f}): berth closed {_days(days)} for inspection; "
                                      f"{', '.join(sorted({p.name for p in hit}))} damaged.", None, risk="earthquake")
                     count("earthquake")
                 elif key == "power_cut":
@@ -763,7 +953,7 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                     stop_days += 3
                     one["power"].age += 3
                 log(m, "hazard", f"The sea came over the quay (surge {w['surge']:.1f} m on a sea {w['slr'] * 100:.0f} cm higher): "
-                                 f"the apron flooded for {flooded:.0f} days and the ducts filled.", None, risk="sea_level")
+                                 f"the apron flooded for {_days(flooded)} and the ducts filled.", None, risk="sea_level")
                 count("sea_level")
             # Blocked drains in heavy rain: the pipes full of water, the apron flooding.
             if "drainage" in one and one["drainage"].stage >= 2 and w["rain"] > 4.5:
@@ -772,7 +962,7 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                 if "power" in one and one["power"].draws[(2 * m) % len(one["power"].draws)] < 0.15:
                     stop_days += 1
                     one["power"].age += 1
-                log(m, "hazard", f"Heavy rain on blocked drains: pipes full of water, the apron flooded {days:.0f} days.",
+                log(m, "hazard", f"Heavy rain on blocked drains: pipes full of water, the apron flooded {_days(days)}.",
                     one["drainage"], risk="drainage")
                 count("drainage")
             stop_days += flooded
@@ -793,7 +983,7 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                 dredges += 1
                 stop_days += days * 0.25        # a quarter of the berth is closed where the dredger works
                 log(m, "fix", f"Maintenance dredging: the survey found {silt:.1f} m of silt; a trailing suction hopper dredger "
-                              f"took {volume:,.0f} m³ in {days:.0f} days, working round the ships. Paid {_money(price)}.",
+                              f"took {volume:,.0f} m³ in {_days(days)}, working round the ships. Paid {_money(price)}.",
                     cost=round(price), dredge=True)
                 silt = 0.0
             elif policy == "nothing":
@@ -816,7 +1006,12 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                             p.hits += 0.15 + 0.25 * p.draws[(2 * m + 1) % len(p.draws)]
                 elif p.kind == "wall":
                     speed = p.rate * (2.5 if year >= p.alwc else 1.0) * (PROTECTED if p.protected else 1.0)
-                    p.loss += speed * dt
+                    p.loss += speed * dt * (0.5 if year < p.coated_until else 1.0)
+                    if p.coated_until and year >= p.coated_until:
+                        # The coat has worn off: the warning comes back, to be protected properly this time.
+                        p.coated_until = 0.0
+                        if not p.protected and p.raised == 1:
+                            p.raised = 0
                 elif p.kind == "deck":
                     p.age += dt
                 elif p.kind == "bollard":
@@ -835,9 +1030,11 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                 if p.stage > p.raised and p.stage in STAGES[p.kind]:
                     p.raised = p.stage
                     name, meaning, *_ = STAGES[p.kind][p.stage]
-                    p.issue = {"id": f"{p.id}.{p.occurrence}.{p.stage}", "part": p.id, "name": p.name, "kind": p.kind,
-                               "stage": p.stage, "state": name, "text": meaning, "m": m,
-                               "options": _options(p, p.stage, rates, m)}
+                    options = _options(p, p.stage, rates, m)
+                    p.issue = {"id": f"{p.id}.{p.occurrence}.{p.stage}" + (f"q{p.quick}" if p.quick else ""), "part": p.id,
+                               "name": p.name, "kind": p.kind, "stage": p.stage, "state": name, "text": meaning, "m": m,
+                               "options": options, "advice": advise(options, p, p.stage, rates, m, life, units),
+                               "repeat": p.occurrence + p.quick}
                     log(m, "warning" if p.stage == 1 else "critical", f"{p.name} {name}. {meaning}", p, issue=p.issue["id"])
 
             # The decisions this month.
@@ -848,6 +1045,8 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                 raised_now = p.issue["m"] == m
                 if policy == "fix":
                     action = "fix" if raised_now else None
+                elif policy == "smart":
+                    action = p.issue["advice"]["act"] if raised_now else None
                 elif policy == "nothing":
                     action = "wait" if raised_now else None
                 else:
@@ -856,14 +1055,14 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                         pending.append(p.issue)
                         stop = True
                         continue
-                if action == "fix":
-                    spend += fix(p, m)
+                if action in ("fix", "quick", "better"):
+                    spend += fix(p, m, action)
                 elif action == "close" and not p.closed:
                     p.closed = True
                     closures += 1
                     log(m, "close", f"{p.name} closed off: −{p.share * per_day:,.0f} {units} a day until it is fixed.", p,
                         issue=p.issue["id"])
-                elif action == "wait" and raised_now and policy == "game":
+                elif action == "wait" and raised_now and policy in ("game", "smart"):
                     log(m, "wait", f"{p.name}: left for now.", p, issue=p.issue["id"])
             if stop:
                 break
@@ -958,6 +1157,7 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                    "lost_hazard": round(lost_hazard), "lost_demand": round(lost_demand), "lost_all": round(everything_lost),
                    "spend": round(spend), "spend_moves": round(spend / value), "cost_moves": round(cost_moves),
                    "cost": round(cost_moves * value), "fixes": fixes, "closures": closures, "warranty_fixes": covered_fixes,
+                   "quick_fixes": quick_fixes, "better_fixes": better_fixes,
                    "hazards": by_risk,
                    "service_life": None if service_life is None else round(min(service_life, 150), 1),
                    "condemned_year": None if condemned_at is None else round(condemned_at / 12, 1),
@@ -980,6 +1180,14 @@ def _quay_length(elements: Iterable[Any]) -> float:
     return marine_risk.berth_length(elements)
 
 
+def _days(days: float) -> str:
+    """Days in words: "less than a day", "1 day", "4 days"."""
+    if days < 0.5:
+        return "less than a day"
+    n = round(days)
+    return f"{n} day" if n == 1 else f"{n} days"
+
+
 def _money(usd: float) -> str:
     if usd >= 1e6:
         return f"${usd / 1e6:,.1f}M"
@@ -990,12 +1198,16 @@ def _money(usd: float) -> str:
 
 def compare(asset: Any, elements: list[Any], rates: dict[str, Any] | None = None,
             risks: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Doing nothing against fixing as you go, for the summary under the video."""
+    """Doing nothing against fixing as you go, and against the best-value answer to each issue, for the
+    summary under the video."""
     nothing = run(asset, elements, "nothing", rates=rates, risks=risks)
     fixing = run(asset, elements, "fix", rates=rates, risks=risks)
-    return {"nothing": nothing, "fix": fixing,
+    smart = run(asset, elements, "smart", rates=rates, risks=risks)
+    return {"nothing": nothing, "fix": fixing, "smart": smart,
             "saved_moves": nothing["totals"]["cost_moves"] - fixing["totals"]["cost_moves"],
-            "saved": nothing["totals"]["cost"] - fixing["totals"]["cost"]}
+            "saved": nothing["totals"]["cost"] - fixing["totals"]["cost"],
+            "smart_saved_moves": fixing["totals"]["cost_moves"] - smart["totals"]["cost_moves"],
+            "smart_saved": fixing["totals"]["cost"] - smart["totals"]["cost"]}
 
 
 def yearly(result: dict[str, Any]) -> list[dict[str, float]]:

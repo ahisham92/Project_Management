@@ -1,2 +1,2 @@
-Copied from https://github.com/ahisham92/SiteTwin (sitetwin_app) at commit main after PR #48 (8c3a6bc).
+Copied from https://github.com/ahisham92/SiteTwin (sitetwin_app) at commit main after PR #51 (7b0c455).
 Do not edit here: change SiteTwin in its own repository and copy it again.

@@ -58,7 +58,8 @@ export function prepare(model) {
   const fp = (p) => (p ? (flip ? mirror(p) : p.map((q) => [...q])) : null);
   const ground = fp(model.ground);
   const xmin = ground[0][0], xmax = ground[ground.length - 1][0];
-  const f = { tanphi: 1, c: 1, su: 1, variable: 1, ...(model.factors || {}) };
+  const f = { tanphi: 1, c: 1, su: 1, variable: 1, permanent: 1, ...(model.factors || {}) };
+  const lf = (o) => (o.variable ? f.variable : f.permanent);   // partial factor on an external load
   const P = {
     flip,
     ground,
@@ -71,10 +72,10 @@ export function prepare(model) {
     face: { toe: [fx(model.face.toe[0]), model.face.toe[1]], crest: [fx(model.face.crest[0]), model.face.crest[1]] },
     strips: (model.strips || []).map((s) => {
       const a = fx(s.x1), b = fx(s.x2);
-      return { x1: Math.min(a, b), x2: Math.max(a, b), q: s.q * (s.variable ? f.variable : 1) };
+      return { x1: Math.min(a, b), x2: Math.max(a, b), q: s.q * lf(s) };
     }).filter((s) => s.q !== 0 && s.x2 > s.x1),
     lines: (model.lines || []).map((l) => ({
-      x: fx(l.x), fx: (flip ? -l.fx : l.fx) * (l.variable ? f.variable : 1), fy: l.fy * (l.variable ? f.variable : 1),
+      x: fx(l.x), fx: (flip ? -l.fx : l.fx) * lf(l), fy: l.fy * lf(l),
     })),
     reinforcement: (model.reinforcement || []).map((r) => ({ ...r, x: fx(r.x), ...(r.x0 !== undefined ? { x0: Math.min(fx(r.x0), fx(r.x1)), x1: Math.max(fx(r.x0), fx(r.x1)) } : {}) })),
     kh: model.seismic?.kh || 0,
@@ -260,6 +261,14 @@ export function buildSlices(P, slip, opts = {}) {
     else if (P.pw) u = P.pw(xm, ybm);
     else if (P.piezo) u = gw * Math.max(0, yAt(P.piezo, xm) - ybm);
     let { c: sc, tanphi: stp } = st;
+    if (mat.kind === "undrained" && mat.ratio > 0) {
+      // su = ratio × σv' at the base: the slice's weight per width and any water standing
+      // on it, less the pore pressure there (as Slide's vertical stress ratio)
+      const pond = P.piezo && P.ru <= 0 ? gw * Math.max(0, yAt(P.piezo, xm) - gm) : 0;
+      let su = Math.max(st.c * P.f.su, mat.ratio * Math.max(0, W / b + pond - u));
+      if (mat.suMax > 0) su = Math.min(su, mat.suMax);
+      sc = su / P.f.su;
+    }
     if (mat.kind === "hb") {
       // first estimate of the normal stress on the base: the column's weight, less water
       const t = hbTangent(mat, Math.max(0, (W / b) * Math.cos(alpha) ** 2 - u));

@@ -4,7 +4,7 @@ import { DEFAULTS, complete, BASES, GROUND_S, armourDesign, parsePoints, seismic
 import { PRESETS, PRESET_KEYS, soilFrom } from "../engine/materials.js";
 import { METHOD_NAMES } from "../engine/lem.js";
 import { goalsFor } from "../engine/analyse.js";
-import { rockArmour, accropode, damageLevels, COEFFS } from "../engine/armour.js";
+import { rockArmour, accropode, concreteUnit, damageLevels, COEFFS } from "../engine/armour.js";
 import { sectionSVG, esc } from "./section.js";
 import { fosColour } from "./shapes.js";
 import { docx } from "./docx.js";
@@ -115,11 +115,13 @@ function loadItems() {
 }
 const NAIL_ITEMS = [
     { kind: "toggle", k: "nails.on", l: "Soil nails / anchors" },
+    { kind: "seg", k: "nails.type", l: "Type", options: [["nail", "Soil nails"], ["anchor", "Ground anchors"]], show: (p) => p.nails.on, value: (p) => p.nails.type || "nail" },
     { k: "nails.rows", l: "Rows", u: "", min: 1, max: 12, step: 1, show: (p) => p.nails.on },
     { k: "nails.length", l: "Length", u: "m", min: 1, max: 30, step: 0.5, show: (p) => p.nails.on },
     { k: "nails.angle", l: "Inclination below horizontal", u: "°", min: 0, max: 45, step: 1, show: (p) => p.nails.on },
-    { k: "nails.T", l: "Tensile capacity per row", sub: "per metre run of slope", u: "kN/m", min: 0, max: 1000, step: 5, show: (p) => p.nails.on },
-    { k: "nails.qb", l: "Pull-out resistance", sub: "per metre of nail beyond the slip, per metre run", u: "kN/m²", min: 0, max: 500, step: 5, show: (p) => p.nails.on },
+    { k: "nails.T", l: (p) => (p.nails.type === "anchor" ? "Design anchor force per row" : "Tensile capacity per row"), sub: "per metre run of slope (force ÷ horizontal spacing)", u: "kN/m", min: 0, max: 1000, step: 5, show: (p) => p.nails.on },
+    { k: "nails.qb", l: "Pull-out resistance", sub: "per metre of nail beyond the slip, per metre run", u: "kN/m²", min: 0, max: 500, step: 5, show: (p) => p.nails.on && p.nails.type !== "anchor" },
+    { k: "nails.bond", l: "Bonded (fixed) length", sub: "at the far end; the anchor carries its full capacity while the slip passes in front of it, less once it cuts the bond", u: "m", min: 0.5, max: 20, step: 0.5, show: (p) => p.nails.on && p.nails.type === "anchor" },
 ];
 const GRID_ITEMS = [
     { kind: "toggle", k: "grids.on", l: "Geogrid layers in the fill", sub: "face to face; basal reinforcement on soft ground" },
@@ -147,9 +149,13 @@ const pileItems = (where) => [
 const loadSum = (p) => `${p.load.q} kPa${(p.loads || []).length ? ` + ${p.loads.length} more` : ""}`;
 const reinfSum = (p) => [p.nails?.on && "nails", p.grids?.on && `${p.grids.n} geogrid${+p.grids.n > 1 ? "s" : ""}`, p.piles?.on && "piles"].filter(Boolean).join(" · ") || "none";
 
+const BASIS_SHORT = { fos: "FoS", ec7: "EC7 DA1-2/DA3", ec7c1: "EC7 DA1-1", ec7da2: "EC7 DA2*", custom: "own factors" };
+const basisShort = (p) => BASIS_SHORT[p.design.basis] || "FoS";
+const FACTOR_ITEMS = [["tanphi", "γφ' on tan φ'"], ["c", "γc' on c'"], ["su", "γcu on su"], ["permanent", "γG on permanent loads"], ["variable", "γQ on variable loads"]];
 function designItems() {
   return [
-    { kind: "seg", k: "design.basis", l: "Design basis", options: [["fos", "Factor of safety"], ["ec7", "Eurocode 7"]], onChange: (p) => { p.design.targets = null; } },
+    { kind: "select", k: "design.basis", l: "Design basis", options: [["fos", "Global factor of safety (USACE)"], ["ec7", "Eurocode 7 DA1-C2 / DA3 (M2)"], ["ec7c1", "Eurocode 7 DA1-C1 (A1)"], ["ec7da2", "Eurocode 7 DA2* (R2)"], ["custom", "Own partial factors"]], onChange: (p) => { p.design.targets = null; } },
+    ...FACTOR_ITEMS.map(([k, l]) => ({ k: `design.factors.${k}`, l, u: "", min: 1, max: 2, step: 0.05, blank: true, ph: "1.0", show: (p) => p.design.basis === "custom" })),
     { kind: "select", k: "design.method", l: "Governing method", options: [["mp", "Morgenstern-Price"], ["spencer", "Spencer"], ["bishop", "Bishop simplified"], ["janbuCorrected", "Janbu corrected"], ["ordinary", "Ordinary (Fellenius)"]] },
     { kind: "targets" },
   ];
@@ -164,6 +170,21 @@ function advancedItems(crack = true) {
     it.push({ k: "advanced.crack", l: "Tension crack depth", u: "m", min: 0, max: 10, step: 0.1 });
     it.push({ k: "advanced.crackWater", l: "Water in the crack", sub: "share of its depth: a full crack pushes 0.5·γw·z² on the mass", u: "%", min: 0, max: 100, step: 5, show: (p) => +p.advanced.crack > 0, picks: [0, 50, 100] });
   }
+  const lim = (p) => !!p.advanced.limits?.on, giv = (p) => !!p.advanced.given?.on;
+  it.push(
+    { kind: "toggle", k: "advanced.limits.on", l: "Limit where slips enter and exit" },
+    { k: "advanced.limits.e1", l: "Enter the ground between x", sub: "at the top, x as on the Section view", u: "m", step: 0.5, blank: true, ph: "auto", show: lim },
+    { k: "advanced.limits.e2", l: "and x", u: "m", step: 0.5, blank: true, ph: "auto", show: lim },
+    { k: "advanced.limits.x1", l: "Come out between x", sub: "at the toe side", u: "m", step: 0.5, blank: true, ph: "auto", show: lim },
+    { k: "advanced.limits.x2", l: "and x", u: "m", step: 0.5, blank: true, ph: "auto", show: lim },
+    { kind: "toggle", k: "advanced.given.on", l: "Check one given surface", sub: "instead of searching, e.g. to compare with Slide or SLOPE/W" },
+    { kind: "seg", k: "advanced.given.mode", l: "Surface", options: [["circle", "Circle"], ["points", "Points"]], show: giv, value: (p) => p.advanced.given?.mode || "circle" },
+    { k: "advanced.given.xc", l: "Centre x", u: "m", step: 0.1, show: (p) => giv(p) && p.advanced.given.mode !== "points" },
+    { k: "advanced.given.yc", l: "Centre y", u: "m", step: 0.1, show: (p) => giv(p) && p.advanced.given.mode !== "points" },
+    { k: "advanced.given.R", l: "Radius", u: "m", min: 0.1, step: 0.1, show: (p) => giv(p) && p.advanced.given.mode !== "points" },
+    { kind: "points", k: "advanced.given.points", l: "Surface points", sub: "x, y per line, left to right; the ends are taken to the ground", show: (p) => giv(p) && p.advanced.given.mode === "points" },
+    { kind: "html", show: giv, html: () => `<button type="button" class="linkish" data-given-from-result>Fill in the critical surface found now</button>` },
+  );
   it.push({ k: "advanced.minDepth", l: "Minimum slip depth", sub: "ignore shallower surfaces, such as a footing punching in under a line load or surface ravelling", u: "m", min: 0, max: 20, step: 0.1, blank: true, ph: "auto" });
   return it;
 }
@@ -196,6 +217,8 @@ function shapeItems(heightLabel, cotLabel, cotOpt) {
   ];
 }
 
+const ARMOURS = [["rock", "Rock, two layers"], ["accropode1", "Accropode™"], ["accropode2", "Accropode™ II"], ["coreloc", "Core-Loc™"], ["xbloc", "Xbloc®"], ["cube", "Concrete cubes, two layers"], ["tetrapod", "Tetrapods, two layers"]];
+const INTERLOCKING = new Set(["accropode1", "accropode2", "coreloc", "xbloc"]);
 const SPEC = {
   cut: [
     { g: "Shape", icon: "shape", open: true, sum: shapeSum, items: [
@@ -217,7 +240,7 @@ const SPEC = {
     { g: "Loads", icon: "load", sum: loadSum, items: loadItems() },
     { g: "Reinforcement", icon: "reinf", sum: reinfSum, items: [...NAIL_ITEMS, ...pileItems({ l: "Pile row, from the toe", sub: "horizontal distance into the slope" })] },
     { g: "Earthquake", icon: "quake", sum: (p) => (p.seismic.on ? `ag ${p.seismic.ag} g` : "off"), items: earthquakeItems() },
-    { g: "Design", icon: "design", sum: (p) => (p.design.basis === "ec7" ? "EC7" : "FoS") + " · " + (METHOD_NAMES[p.design.method] || "").split(" ")[0], items: designItems() },
+    { g: "Design", icon: "design", sum: (p) => basisShort(p) + " · " + (METHOD_NAMES[p.design.method] || "").split(" ")[0], items: designItems() },
     { g: "Advanced", icon: "gear", items: advancedItems() },
   ],
   embankment: [
@@ -240,7 +263,7 @@ const SPEC = {
     { g: "Loads", icon: "load", sum: loadSum, items: loadItems() },
     { g: "Reinforcement", icon: "reinf", sum: reinfSum, items: [...GRID_ITEMS, ...pileItems({ l: "Pile row, from the toe", sub: "into the slope being checked (land side, or water side for drawdown)" })] },
     { g: "Earthquake", icon: "quake", sum: (p) => (p.seismic.on ? `ag ${p.seismic.ag} g` : "off"), items: earthquakeItems() },
-    { g: "Design", icon: "design", sum: (p) => (p.design.basis === "ec7" ? "EC7" : "FoS"), items: designItems() },
+    { g: "Design", icon: "design", sum: (p) => basisShort(p), items: designItems() },
     { g: "Advanced", icon: "gear", items: advancedItems() },
   ],
   section: [
@@ -267,7 +290,7 @@ const SPEC = {
     ] },
     { g: "Reinforcement", icon: "reinf", sum: reinfSum, items: pileItems({ l: "Pile row at x", sub: "in the section's own coordinates" }) },
     { g: "Earthquake", icon: "quake", sum: (p) => (p.seismic.on ? `ag ${p.seismic.ag} g` : "off"), items: earthquakeItems() },
-    { g: "Design", icon: "design", sum: (p) => (p.design.basis === "ec7" ? "EC7" : "FoS") + " · " + (METHOD_NAMES[p.design.method] || "").split(" ")[0], items: designItems() },
+    { g: "Design", icon: "design", sum: (p) => basisShort(p) + " · " + (METHOD_NAMES[p.design.method] || "").split(" ")[0], items: designItems() },
     { g: "Advanced", icon: "gear", items: advancedItems() },
   ],
   revetment: [
@@ -279,11 +302,15 @@ const SPEC = {
       { k: "geom.base", l: "Firm stratum below the seabed", u: "m", min: 1, max: 60, step: 0.5 },
     ] },
     { g: "Waves & armour", icon: "waves", open: true, sum: (p) => `Hs ${p.waves.Hs} m · ${armourName(p.armour.type)}`, items: [
-      { k: "waves.Hs", l: "Design wave height Hs", u: "m", min: 0.2, max: 12, step: 0.05, slider: true },
+      { kind: "seg", k: "waves.given", l: "Wave height given", options: [["toe", "At the toe"], ["deep", "In deep water"]], value: (p) => p.waves.given || "toe" },
+      { k: "waves.Hs", l: (p) => (p.waves.given === "deep" ? "Deep-water wave height H0" : "Design wave height Hs"), sub: (p) => (p.waves.given === "deep" ? "shoaled and broken to the toe by Goda (2000) over the seabed slope below" : ""), u: "m", min: 0.2, max: 12, step: 0.05, slider: true },
       { k: "waves.Tp", l: "Peak period Tp", u: "s", min: 2, max: 25, step: 0.1, slider: true },
       { k: "waves.hours", l: "Storm duration", u: "h", min: 1, max: 48, step: 0.5 },
-      { kind: "seg", k: "armour.type", l: "Armour", options: [["rock", "Rock"], ["accropode1", "Accropode™"], ["accropode2", "Accropode™ II"]],
-        onChange: (p) => { if (p.armour.type !== "rock" && (+p.geom.cot < 1.33 || +p.geom.cot > 1.5)) { p.geom.cot = 1.5; toast("Interlocking units sit on 4:3 to 3:2 slopes, so the slope is now 1:1.5."); } } },
+      { kind: "select", k: "armour.type", l: "Armour", options: ARMOURS,
+        onChange: (p) => {
+          if (INTERLOCKING.has(p.armour.type) && (+p.geom.cot < 1.33 || +p.geom.cot > 1.5)) { p.geom.cot = 1.5; toast("Interlocking units sit on 4:3 to 3:2 slopes, so the slope is now 1:1.5."); }
+          else if ((p.armour.type === "cube" || p.armour.type === "tetrapod") && +p.geom.cot < 1.5) { p.geom.cot = 1.5; toast("Cubes and Tetrapods sit on 1:1.5 or flatter, so the slope is now 1:1.5."); }
+        } },
       { kind: "select", k: "armour.P", l: "What is under the armour", options: [["0.1", "Impermeable (clay, geotextile on sand) P 0.1"], ["0.4", "Filter on permeable core P 0.4"], ["0.5", "Homogeneous rock P 0.5"], ["0.6", "Armour on rock core P 0.6"]], show: (p) => p.armour.type === "rock" },
       { k: "armour.rhoR", l: "Rock density", u: "kg/m³", min: 2300, max: 3200, step: 10, show: (p) => p.armour.type === "rock" },
       { k: "armour.rhoC", l: "Concrete density", u: "kg/m³", min: 2200, max: 2800, step: 10, show: (p) => p.armour.type !== "rock" },
@@ -291,7 +318,8 @@ const SPEC = {
       { k: "waves.seabed", l: "Seabed slope in front", u: "m/m", min: 0, max: 0.2, step: 0.005 },
       { kind: "toggle", k: "armour.more", l: "More armour settings" },
       { k: "armour.S", l: "Damage level S", sub: (p) => `blank: start of damage for 1:${p.geom.cot} (S = ${damageLevels(Math.max(1, +p.geom.cot || 2)).start}); intermediate is about 3× that`, u: "", min: 1, max: 20, step: 0.5, blank: true, ph: "auto", show: (p) => p.armour.more && p.armour.type === "rock" },
-      { kind: "seg", k: "armour.governing", l: "Rock size from", options: [["max", "Larger of both"], ["vdm", "Van der Meer"], ["hudson", "Hudson"]], show: (p) => p.armour.more && p.armour.type === "rock" },
+      { kind: "seg", k: "armour.governing", l: (p) => (p.armour.type === "rock" ? "Rock size from" : "Unit size from"), options: [["max", "Larger of both"], ["vdm", "Van der Meer"], ["hudson", "Hudson"]], show: (p) => p.armour.more && (p.armour.type === "rock" || p.armour.type === "cube" || p.armour.type === "tetrapod") },
+      { k: "armour.Nod", l: "Damage Nod", sub: "units displaced per width Dn: 0 no damage, 0.5 start of damage (default), 2 severe", u: "", min: 0, max: 2, step: 0.1, blank: true, ph: "0.5", show: (p) => p.armour.more && (p.armour.type === "cube" || p.armour.type === "tetrapod"), picks: [0, 0.2, 0.5, 1] },
       { k: "armour.toeRatio", l: "Toe depth ht / h", sub: "top of the toe below water, as a share of the depth at the toe", u: "", min: 0.4, max: 0.95, step: 0.05, show: (p) => p.armour.more },
       { k: "armour.rhoW", l: "Sea water density", u: "kg/m³", min: 1000, max: 1040, step: 1, show: (p) => p.armour.more, picks: [1000, 1025, 1030] },
     ] },
@@ -308,12 +336,12 @@ const SPEC = {
     { g: "Loads", icon: "load", sum: loadSum, items: loadItems() },
     { g: "Reinforcement", icon: "reinf", sum: reinfSum, items: [...REV_GRID_ITEMS, ...pileItems({ l: "Pile row, from the toe", sub: "horizontal distance inland, e.g. a sheet-pile wall at the crest" })] },
     { g: "Earthquake", icon: "quake", sum: (p) => (p.seismic.on ? `ag ${p.seismic.ag} g` : "off"), items: earthquakeItems() },
-    { g: "Design", icon: "design", sum: (p) => (p.design.basis === "ec7" ? "EC7" : "FoS"), items: designItems() },
+    { g: "Design", icon: "design", sum: (p) => basisShort(p), items: designItems() },
     { g: "Advanced", icon: "gear", items: advancedItems(false) },
   ],
 };
 
-const armourName = (t) => ({ rock: "rock", accropode1: "Accropode", accropode2: "Accropode II" }[t] || t);
+const armourName = (t) => ({ rock: "rock", accropode1: "Accropode", accropode2: "Accropode II", coreloc: "Core-Loc", xbloc: "Xbloc", cube: "Cube", tetrapod: "Tetrapod" }[t] || t);
 
 function renderInputs() {
   const p = state.project;
@@ -333,14 +361,15 @@ function renderInputs() {
 function item(it, p) {
   if (it.show && !it.show(p)) return "";
   const sub = typeof it.sub === "function" ? it.sub(p) : it.sub;
-  const lab = `<span class="lab">${esc(it.l || "")}${sub ? `<small>${esc(sub)}</small>` : ""}</span>`;
+  const L = typeof it.l === "function" ? it.l(p) : it.l;
+  const lab = `<span class="lab">${esc(L || "")}${sub ? `<small>${esc(sub)}</small>` : ""}</span>`;
   const kind = it.kind || "num";
   if (kind === "num") {
     const v = get(p, it.k);
     const val = v === null || v === undefined ? "" : v;
-    return `<div class="f">${lab}<span class="num"><input type="number" inputmode="decimal" data-k="${it.k}" value="${val}" step="${it.step ?? "any"}" ${it.min !== undefined ? `min="${it.min}"` : ""} ${it.max !== undefined ? `max="${it.max}"` : ""} ${it.blank ? `placeholder="${it.ph || "auto"}"` : ""}><span class="unit">${esc(it.u || "")}</span></span>${it.slider ? `<input type="range" data-k="${it.k}" min="${it.min}" max="${it.max}" step="${it.step}" value="${val}" aria-label="${esc(it.l)}">` : ""}${it.picks ? `<div class="picks" style="grid-column:1/-1">${it.picks.map((v2) => `<button type="button" data-pick="${it.k}" data-v="${v2}">${v2}</button>`).join("")}</div>` : ""}</div>`;
+    return `<div class="f">${lab}<span class="num"><input type="number" inputmode="decimal" data-k="${it.k}" value="${val}" step="${it.step ?? "any"}" ${it.min !== undefined ? `min="${it.min}"` : ""} ${it.max !== undefined ? `max="${it.max}"` : ""} ${it.blank ? `placeholder="${it.ph || "auto"}"` : ""}><span class="unit">${esc(it.u || "")}</span></span>${it.slider ? `<input type="range" data-k="${it.k}" min="${it.min}" max="${it.max}" step="${it.step}" value="${val}" aria-label="${esc(L)}">` : ""}${it.picks ? `<div class="picks" style="grid-column:1/-1">${it.picks.map((v2) => `<button type="button" data-pick="${it.k}" data-v="${v2}">${v2}</button>`).join("")}</div>` : ""}</div>`;
   }
-  if (kind === "toggle") return `<label class="toggle"><span>${esc(it.l)}</span><input type="checkbox" data-k="${it.k}" ${get(p, it.k) ? "checked" : ""}></label>`;
+  if (kind === "toggle") return `<label class="toggle"><span>${esc(L)}${sub ? `<small class="tsub">${esc(sub)}</small>` : ""}</span><input type="checkbox" data-k="${it.k}" ${get(p, it.k) ? "checked" : ""}></label>`;
   if (kind === "select") {
     const v = it.value ? it.value(p) : String(get(p, it.k));
     return `<div class="f wide">${lab}<select data-k="${it.k}">${it.options.map(([o, n]) => `<option value="${o}" ${String(o) === v ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>`;
@@ -439,10 +468,10 @@ function soilWidget(it, p) {
     + (stagedOn && !s.hb ? `${fld("cR", "R envelope cR (CU, total)", "kPa")}${fld("phiR", "R envelope φR", "°")}<div class="f"><span class="lab">Drains freely in drawdown</span><select data-k="${it.k}.drains"><option value="" ${spec.drains !== "yes" && spec.drains !== "no" ? "selected" : ""}>auto (k ≥ 1e-5 m/s)</option><option value="yes" ${spec.drains === "yes" ? "selected" : ""}>yes</option><option value="no" ${spec.drains === "no" ? "selected" : ""}>no</option></select></div>` : "");
   const fld = (k, l, u, show = true) => (show ? `<div class="f"><span class="lab">${l}</span><span class="num"><input type="number" inputmode="decimal" data-k="${it.k}.${k}" value="${val(k)}" placeholder="${ph(k)}" step="any"><span class="unit">${u}</span></span></div>` : "");
   return `<div class="f wide"><span class="lab">${esc(it.l)}</span><select data-soil="${it.k}">${soilOptions(s.preset)}</select>
-    <div class="soil-sum"><span><b>γ</b> ${s.gamma}/${s.gsat} kN/m³</span>${s.hb ? `<span><b>GSI</b> ${s.GSI}</span><span><b>mi</b> ${s.mi}</span><span><b>σci</b> ${s.sci} MPa</span>${s.D ? `<span><b>D</b> ${s.D}</span>` : ""}` : `<span><b>c'</b> ${s.c} kPa</span><span><b>φ'</b> ${s.phi}°</span>`}${flowOn ? `<span><b>k</b> ${s.k.toExponential(0)} m/s</span>` : ""}${!s.hb && s.clay && s.su > 0 ? `<span><b>su</b> ${s.su}${s.suGrad ? ` + ${s.suGrad}/m` : ""} kPa</span>` : ""}
+    <div class="soil-sum"><span><b>γ</b> ${s.gamma}/${s.gsat} kN/m³</span>${s.hb ? `<span><b>GSI</b> ${s.GSI}</span><span><b>mi</b> ${s.mi}</span><span><b>σci</b> ${s.sci} MPa</span>${s.D ? `<span><b>D</b> ${s.D}</span>` : ""}` : `<span><b>c'</b> ${s.c} kPa</span><span><b>φ'</b> ${s.phi}°</span>`}${flowOn ? `<span><b>k</b> ${s.k.toExponential(0)} m/s</span>` : ""}${!s.hb && s.clay && s.suRatio > 0 ? `<span><b>su</b> ${s.suRatio}·σv'${s.su ? ` ≥ ${s.su}` : ""} kPa</span>` : !s.hb && s.clay && s.su > 0 ? `<span><b>su</b> ${s.su}${s.suGrad ? ` + ${s.suGrad}/m` : ""} kPa</span>` : ""}
     <button type="button" class="linkish" data-soiledit="${it.k}">${editing ? "Done" : "Use site values"}</button></div>
     ${editing && s.hb ? `<div class="subgrid">${fld("gamma", "Unit weight above water γ", "kN/m³")}${fld("gsat", "Saturated unit weight γsat", "kN/m³")}${fld("GSI", "Geological Strength Index GSI", "")}${fld("mi", "Intact rock constant mi", "")}${fld("sci", "Intact compressive strength σci", "MPa")}${fld("D", "Disturbance D", "0–1")}${kFields()}<div class="note">Generalised Hoek-Brown (2002). Each slice takes the tangent strength at the normal stress on its base, iterated to convergence. Use D 0.7 to 1 for blasted faces.</div></div>` : ""}
-    ${editing && !s.hb ? `<div class="subgrid">${fld("gamma", "Unit weight above water γ", "kN/m³")}${fld("gsat", "Saturated unit weight γsat", "kN/m³")}${fld("c", "Effective cohesion c'", "kPa")}${fld("phi", "Effective friction angle φ'", "°")}${fld("su", "Undrained strength su (clays)", "kPa", s.clay || it.alwaysSu)}${fld("suGrad", "su increase with depth", "kPa/m", s.clay || it.alwaysSu)}${fld("suMax", "su cap", "kPa", s.clay || it.alwaysSu)}${kFields()}<div class="note">Blank fields keep the typical value shown. Typical values are a starting point; use site data for design.</div></div>` : ""}</div>`;
+    ${editing && !s.hb ? `<div class="subgrid">${fld("gamma", "Unit weight above water γ", "kN/m³")}${fld("gsat", "Saturated unit weight γsat", "kN/m³")}${fld("c", "Effective cohesion c'", "kPa")}${fld("phi", "Effective friction angle φ'", "°")}${fld("su", "Undrained strength su (clays)", "kPa", s.clay || it.alwaysSu)}${fld("suGrad", "su increase with depth", "kPa/m", s.clay || it.alwaysSu)}${fld("suRatio", "or su/σv' ratio (SHANSEP)", "", s.clay || it.alwaysSu)}${fld("suMax", "su cap", "kPa", s.clay || it.alwaysSu)}${kFields()}<div class="note">Blank fields keep the typical value shown. With a ratio su/σv' (typically 0.22 to 0.25 for normally consolidated clay), su on each slice base is the ratio times the effective overburden there, never less than su above. Typical values are a starting point; use site data for design.</div></div>` : ""}</div>`;
 }
 
 function layersWidget(p) {
@@ -495,7 +524,9 @@ function targetsWidget(p) {
   const base = BASES[p.design.basis] || BASES.fos;
   const t = { ...base.targets, ...(p.design.targets || {}) };
   const row = (k, l) => `<div class="f"><span class="lab">${l}</span><span class="num"><input type="number" step="0.05" min="0.5" max="3" data-target="${k}" value="${t[k]}"><span class="unit">F</span></span></div>`;
-  return `<div class="note">${esc(base.name)}${p.design.basis === "ec7" ? ": strengths divided by γφ' = γc' = 1.25, γcu = 1.4; variable loads × 1.3; the over-design factor must reach 1.0." : "."}</div>
+  const f = { permanent: 1, ...base.factors, ...(p.design.basis === "custom" ? Object.fromEntries(Object.entries(p.design.factors || {}).filter(([, v]) => +v > 0).map(([k, v]) => [k, +v])) : {}) };
+  const factorText = p.design.basis === "fos" ? "." : `: strengths divided by γφ' ${f.tanphi}, γc' ${f.c}, γcu ${f.su}; permanent loads × ${f.permanent}, variable × ${f.variable} (× 1.0 in the seismic case); the over-design factor must reach the targets below.${p.design.basis === "ec7c1" || p.design.basis === "ec7da2" ? " The weight of the ground is one source and stays × 1.0." : ""}${p.design.basis === "ec7da2" ? " DA2* divides the ground's resistance by γR;e = 1.1, so the target is 1.1." : ""}`;
+  return `<div class="note">${esc(base.name)}${factorText}</div>
     ${row("static", "Long term / steady")}${row("short", "Short term / end of construction")}${row("transient", "Drawdown / transient")}${row("seismic", "Seismic")}`;
 }
 
@@ -561,6 +592,13 @@ function onClick(ev) {
   if (b.dataset.dxfcancel !== undefined) { dxf = null; renderInputs(); return; }
   if (b.dataset.dxfscale) { dxf.scale = +b.dataset.dxfscale; renderInputs(); return; }
   if (b.dataset.dxfapply !== undefined) { dxfApply(); return; }
+  if (b.dataset.givenFromResult !== undefined) {
+    const c = currentCase(), s2 = c?.surface;
+    if (!s2) { toast("No surface to copy yet.", true); return; }
+    const r3 = (v) => +v.toFixed(3);
+    p.advanced.given = { ...(p.advanced.given || {}), on: true, ...(s2.circle ? { mode: "circle", xc: r3(s2.circle.xc), yc: r3(s2.circle.yc), R: r3(s2.circle.R) } : { mode: "points" }), points: s2.slip.map(([x, y]) => `${r3(x)}, ${r3(y)}`).join("\n") };
+    changed(true); return;
+  }
   if (b.dataset.copyGround !== undefined) { p.water.line = p.ground; changed(true); return; }
   if (b.dataset.benchAdd !== undefined) {
     const rows = bermRows(p), last = rows[rows.length - 1] || { h: 3, cot: 2 };
@@ -921,12 +959,16 @@ function armourPanel() {
   } else {
     main = `<div class="kpis">
       <div class="kpi"><div class="k">${esc(armourName(u.kind))} unit</div><div class="v">${f2(u.size)} m³</div><div class="s">${f1(u.mass)} t each · needs ≥ ${f2(u.V)} m³</div></div>
-      <div class="kpi"><div class="k">Unit height</div><div class="v">${f2(u.height)} m</div><div class="s">Dn ${f2(u.DnDesign)} m · V = 0.341 H³</div></div>
-      <div class="kpi"><div class="k">Layer</div><div class="v">${f2(u.thickness)} m</div><div class="s">single layer · ${f1(u.units100)} units per 100 m²</div></div>
+      <div class="kpi"><div class="k">${u.kind === "cube" ? "Cube side" : "Unit height"}</div><div class="v">${f2(u.height)} m</div><div class="s">Dn ${f2(u.DnDesign)} m${UNIT_SHAPE[u.kind] ? ` · ${UNIT_SHAPE[u.kind]}` : ""}</div></div>
+      <div class="kpi"><div class="k">Layer</div><div class="v">${f2(u.thickness)} m</div><div class="s">${u.layers === 2 ? "two layers" : "single layer"} · ${f1(u.units100)} units per 100 m²</div></div>
       <div class="kpi"><div class="k">Underlayer</div><div class="v">${u.underlayer.grading ? esc(u.underlayer.grading.name) : "–"}</div><div class="s">${f2(u.underlayer.thickness)} m thick</div></div>
     </div>
-    <p class="explain mt-sm">Hudson with KD ${u.KD} (${esc(state.project.waves.section)}), Ns = ${f2(u.Ns)}. ${esc(u.src)}</p>
-    <div class="${u.interlock.slopeOk ? "ok" : "warn"} mt-sm"><b>Interlocking:</b> ${u.interlock.slopeOk ? "slope within 4:3 to 3:2." : "slope outside 4:3 to 3:2."} ${esc(u.interlock.placement)}</div>`;
+    ${u.vdm ? `<div class="table-scroll mt-sm"><table class="tight"><thead><tr><th>Formula</th><th class="num">Ns = Hs/ΔDn</th><th class="num">Dn m</th><th class="num">V m³</th><th>Notes</th></tr></thead><tbody>
+      <tr class="${u.Ns === u.hudson.Ns ? "best" : ""}"><td>Hudson, KD ${u.hudson.KD}</td><td class="num">${f3(u.hudson.Ns)}</td><td class="num">${f3(u.hudson.Dn)}</td><td class="num">${f2(u.hudson.Dn ** 3)}</td><td>${esc(state.project.waves.section || "trunk")}, slope 1:${state.project.geom.cot}</td></tr>
+      <tr class="${u.Ns === u.vdm.Ns ? "best" : ""}"><td>Van der Meer (1988)</td><td class="num">${f3(u.vdm.Ns)}</td><td class="num">${f3(u.vdm.Dn)}</td><td class="num">${f2(u.vdm.Dn ** 3)}</td><td>Nod ${u.vdm.Nod}, N ${a.N}</td></tr>
+    </tbody></table></div>` : ""}
+    <p class="explain mt-sm">${u.vdm ? `Governing Ns = ${f2(u.Ns)}.` : `Hudson with KD ${u.KD} (${esc(state.project.waves.section)}), Ns = ${f2(u.Ns)}.`} ${esc(u.src)}</p>
+    <div class="${u.interlock.slopeOk ? "ok" : "warn"} mt-sm"><b>${INTERLOCKING.has(u.kind) ? "Interlocking" : "Placement"}:</b> ${INTERLOCKING.has(u.kind) ? (u.interlock.slopeOk ? "slope within 4:3 to 3:2. " : "slope outside 4:3 to 3:2. ") : ""}${esc(u.interlock.placement)}</div>`;
   }
   const comp = slopeComparison();
   return `${main}${warn ? `<div class="mt-sm" style="display:grid;gap:6px">${warn}</div>` : ""}
@@ -934,23 +976,29 @@ function armourPanel() {
       <div class="kpi"><div class="k">Run-up Ru2%</div><div class="v">${f2(a.runup.Ru2)} m</div><div class="s">to +${f2(a.HWL + a.runup.Ru2)} m · γf ${a.runup.gammaF}</div></div>
       <div class="kpi"><div class="k">Overtopping</div><div class="v">${a.overtopping.q < 0.01 ? "< 0.01" : f2(a.overtopping.q)} l/s/m</div><div class="s">freeboard ${f2(a.overtopping.Rc)} m</div></div>
       <div class="kpi"><div class="k">Waves</div><div class="v">ξ ${f2(u.waves?.xim ?? a.runup.xi10)}</div><div class="s">depth at toe ${f2(a.h)} m · Hs/h ${f2(Hs_h(a))}</div></div>
+      ${a.transform ? `<div class="kpi"><div class="k">Hs at the toe</div><div class="v">${f2(a.Hs)} m</div><div class="s">from H0 ${f2(a.transform.H0)} m · ${a.transform.breaking ? "depth-limited (breaking)" : `shoaling Ks ${f2(a.transform.Ks)}`} · Goda (2000)</div></div>` : ""}
     </div>
     <h3 class="mt" style="font-size:.875rem">Optimising the slope: armour per metre of revetment</h3>
-    <div class="table-scroll mt-sm"><table class="tight"><thead><tr><th>Slope</th><th>Rock grading</th><th class="num">Rock layer m</th><th class="num">Rock m³/m</th><th class="num">Accropode m³</th><th class="num">Units/m</th></tr></thead><tbody>
+    <div class="table-scroll mt-sm"><table class="tight"><thead><tr><th>Slope</th><th>Rock grading</th><th class="num">Rock layer m</th><th class="num">Rock m³/m</th><th class="num">${esc(armourName(compUnit(state.project)))} m³</th><th class="num">Units/m</th></tr></thead><tbody>
     ${comp.map((r) => `<tr class="${Math.abs(r.cot - state.project.geom.cot) < 1e-6 ? "best" : ""}"><td>1:${r.cot}</td><td>${r.rock.grading ? esc(r.rock.grading.name) : "too heavy"}</td><td class="num">${f2(r.rock.thickness)}</td><td class="num">${f1(r.rockVol)}</td><td class="num">${r.acc ? f2(r.acc.size) : "–"}</td><td class="num">${r.acc ? f1(r.accUnits) : "–"}</td></tr>`).join("")}
-    </tbody></table></div><p class="note mt-sm">Flatter slopes need lighter rock but a longer face; interlocking units only work from 4:3 to 3:2. Global stability of each option is on the load cases above.</p>`;
+    </tbody></table></div><p class="note mt-sm">Flatter slopes need lighter rock but a longer face; interlocking units only work from 4:3 to 3:2, cubes and Tetrapods from 1:1.5. Global stability of each option is on the load cases above.</p>`;
 }
-const Hs_h = (a) => +state.project.waves.Hs / a.h;
+const Hs_h = (a) => (a.Hs ?? +state.project.waves.Hs) / a.h;
+const UNIT_SHAPE = { accropode1: "V = 0.341 H³", accropode2: "V = 0.341 H³", coreloc: "V = 0.22 C³", tetrapod: "V = 0.28 H³", xbloc: "V = H³/3" };
 
+const compUnit = (p) => (p.armour.type === "rock" ? "accropode1" : p.armour.type);
 function slopeComparison() {
   const p = state.project;
   const H = +p.geom.crest - +p.geom.toe;
   const a = state.result.extras.armour;
   return [1.33, 1.5, 2, 2.5, 3, 3.5, 4].map((cot) => {
     const Lf = H * Math.sqrt(1 + cot * cot);
-    const common = { Hs: +p.waves.Hs, Tp: +p.waves.Tp, h: a.h, cot, rhoW: +p.armour.rhoW };
-    const rock = rockArmour({ ...common, rhoR: +p.armour.rhoR, P: +p.armour.P, S: damageLevels(cot).start, N: a.N, breaking: +p.waves.Hs / a.h > 0.6, governing: p.armour.governing || "max" });
-    const acc = cot <= 1.5 ? accropode({ ...common, rhoC: +p.armour.rhoC, unit: p.armour.type === "accropode2" ? "accropode2" : "accropode1", section: p.waves.section }) : null;
+    const common = { Hs: a.Hs, Tp: +p.waves.Tp, h: a.h, cot, rhoW: +p.armour.rhoW || 1025 };
+    const rock = rockArmour({ ...common, rhoR: +p.armour.rhoR, P: +p.armour.P, S: damageLevels(cot).start, N: a.N, breaking: a.Hs / a.h > 0.6, governing: p.armour.governing || "max" });
+    const t = compUnit(p), two = t === "cube" || t === "tetrapod";
+    const acc = !(two ? cot >= 1.5 - 1e-9 : cot <= 1.5) ? null : t.startsWith("accropode")
+      ? accropode({ ...common, rhoC: +p.armour.rhoC, unit: t, section: p.waves.section })
+      : concreteUnit({ ...common, rhoC: +p.armour.rhoC, unit: t, section: p.waves.section, N: a.N, Nod: +p.armour.Nod || 0.5, breaking: a.Hs / a.h > 0.6, governing: p.armour.governing || "max" });
     return { cot, rock, rockVol: rock.thickness * Lf, acc, accUnits: acc ? acc.units100 / 100 * Lf : 0 };
   });
 }
@@ -1140,8 +1188,11 @@ function aboutPanel() {
   <p><b>Load cases.</b> Cut slopes: long term (drained), short term (undrained clays), seismic. Embankments: end of construction, steady seepage, rapid drawdown, seismic. Revetments: high and low water, drawdown under the wave trough, seismic. Targets follow USACE EM 1110-2-1902 or, with Eurocode 7, the M2 partial factors with an over-design factor of 1.0.</p>
   <p><b>Earthquake.</b> Pseudo-static kh = 0.5·ag·S·ST, kv = ±0.5·kh (EN 1998-5), both kv directions checked, with ST from Annex A (automatic, or 1.0, 1.2, 1.4 as chosen). kh can also be given directly, from a national annex or a site study, with kv as a chosen share of it. Yield acceleration by bisection; permanent displacement by Jibson (2007) from amax = ag·S·ST.</p>
   <p><b>Tension crack and slip depth.</b> A tension crack starts the slip at its depth below the ground; water in it, as a share of its depth, pushes 0.5·γw·hw² horizontally on the mass at hw/3. A minimum slip depth ignores shallower surfaces, as in Slide and SLOPE/W: use it when a line load (a footing of no width) or ravelling of the face would otherwise govern. Talus flags a shallow critical surface under a line load.</p>
+  <p><b>Given surface and search limits.</b> Instead of searching, one circle (centre and radius) or one polyline can be checked by every method, for example to compare with Slide or SLOPE/W on the same surface; a circle is cut where its lower arc is under the ground, and a polyline's ends are taken up to the ground. The search can also be held to a range of entry points at the top and exit points at the toe.</p>
+  <p><b>su from the overburden.</b> For normally and lightly overconsolidated clays su can be a ratio of the effective vertical stress (SHANSEP, Ladd 1991; Slide's vertical stress ratio): on each slice base su = ratio × (weight per width + water standing on it − pore pressure), never less than the su entered and never more than its cap. The finite element tab uses the su entered.</p>
+  <p><b>Design bases.</b> Global factors of safety (USACE EM 1110-2-1902), or Eurocode 7: DA1-C2 and DA3 (M2 strengths, variable loads × 1.3), DA1-C1 (A1: permanent external loads × 1.35, variable × 1.5, strengths as measured), DA2* (A1 loads with the ground's resistance divided by γR;e = 1.1), or partial factors of your own. The weight of the ground is one source and is not factored; in the seismic situation loads are × 1.0.</p>
   <p><b>Checks on the inputs.</b> Where an input cannot be used as typed (a crest below the toe, a base above the ground, a water level over the crest, loads past the end of the model, geogrid layers that do not fit), Talus says what it used instead under the load cases and in the report.</p>
-  <p><b>Armour.</b> Rock by Hudson and by Van der Meer (1988), or its shallow-water form (Van Gent et al. 2003) when h &lt; 3Hs, with the larger governing; EN 13383 gradings; toe by Van der Meer (1998); run-up and overtopping by EurOtop (2018). Accropode™ and Accropode™ II by Hudson with CLI's design KD (15 / 11.5 and 16 / 12.3), valid on 4:3 to 3:2 slopes; Accropode is a trademark of CLI, and units must be designed and placed to CLI's guidance.</p>
+  <p><b>Armour.</b> Rock by Hudson and by Van der Meer (1988), or its shallow-water form (Van Gent et al. 2003) when h &lt; 3Hs, with the larger governing; EN 13383 gradings; toe by Van der Meer (1998); run-up and overtopping by EurOtop (2018). Accropode™ and Accropode™ II by Hudson with CLI's design KD (15 / 11.5 and 16 / 12.3), Core-Loc™ (16 / 13) and Xbloc® (16, heads 1.25 times the volume), valid on 4:3 to 3:2 slopes; units must be designed and placed to the supplier's guidance (Accropode and Core-Loc: CLI; Xbloc: DMC). Concrete cubes and Tetrapods in two layers by Van der Meer (1988) with the damage Nod, and Hudson, the larger governing. The wave height can be given at the toe or in deep water; then it is shoaled and limited by breaking over the seabed slope by Goda (2000).</p>
   <p><b>Rock.</b> Rock masses follow the generalised Hoek-Brown criterion (Hoek, Carranza-Torres and Corkum 2002) from GSI, mi, σci and D. Each slice takes the tangent to the envelope at the effective normal stress on its base (Balmer 1952); the solution is repeated with the new normal stresses until every slice carries the envelope strength. The equivalent c', φ' of Hoek et al. (2002) is in the verification set for comparison.</p>
   <p><b>Reinforcement.</b> Nails and anchors pull along their axis, limited by their strength and their bond beyond the slip. Geogrids pull horizontally where the slip cuts them, limited by their design strength and by pull-out of the shorter end, 2 Ci (c + σv tan φ) per metre. A row of piles or a sheet-pile wall adds its shear capacity per metre run (pile capacity / spacing) where the slip cuts it, against the movement. Every force enters the slices at its own point, in all methods.</p>
   <p><b>Probability.</b> Each soil or rock property is lognormal around the value entered with its coefficient of variation; one variable per material and property. Latin hypercube samples from a fixed seed are solved on the critical surface of the load case by the governing method. The probability of failure is the share with F &lt; 1; β is given for a lognormal F, with the USACE (1997) performance levels. Properties are taken as independent, which is on the safe side for c' and φ'.</p>
@@ -1359,7 +1410,7 @@ function reportInputs(p) {
       else if (it.kind === "layers") (p.layers || []).forEach((L, i) => rows.push([`Layer ${i + 1}${i ? `, top ${ptsText(L.top)}` : ", top is the ground"}`, soilText(soilFrom(L.soil))]));
       else if (it.kind === "loads") (p.loads || []).forEach((d, i) => rows.push([`Load ${i + 1}: ${d.kind === "line" ? "line" : "strip"}${d.permanent ? ", permanent" : ", variable"}`, d.kind === "line" ? `${d.V || 0} kN/m down, ${d.H || 0} kN/m towards the face, at ${d.at} m` : `${d.q || 0} kPa over ${d.width || 0} m from ${d.at} m`]));
       else if (it.kind === "benches") { if (bermsOn(p)) rows.push(["Benches, from the crest down", bermRows(p).map((r, i, R) => `${r.h} m at 1:${r.cot}${i < R.length - 1 ? `, berm ${r.berm} m` : ""}`).join("; ")]); }
-      else if (it.k && it.kind !== "html") rows.push([it.l, reportValue(it, get(p, it.k))]);
+      else if (it.k && it.kind !== "html") rows.push([typeof it.l === "function" ? it.l(p) : it.l, it.value ? reportValue(it, it.value(p)) : reportValue(it, get(p, it.k))]);
     }
     if (rows.length) out.push({ group: G.g }, ...rows);
   }
@@ -1391,7 +1442,7 @@ function reportBlocks(snapshot) {
     B.push({ t: "h1", text: "Armour" });
     B.push({ t: "p", text: a.unit.kind === "rock"
       ? `Rock ${a.unit.grading?.name || "(above EN 13383 gradings)"}: M50 ≥ ${fmt(a.unit.M50 / 1000, 2)} t, Dn50 ${f2(a.unit.Dn50)} m (Hudson ${f2(a.unit.hudson.Dn50)} m, ${a.unit.vdm.formula} ${f2(a.unit.vdm.Dn50)} m). Two layers, ${f2(a.unit.thickness)} m. Underlayer ${a.unit.underlayer.grading?.name || "–"}, ${f2(a.unit.underlayer.thickness)} m.`
-      : `${armourName(a.unit.kind)} ${f2(a.unit.size)} m³ (${f1(a.unit.mass)} t), height ${f2(a.unit.height)} m, single layer ${f2(a.unit.thickness)} m, ${f1(a.unit.units100)} units per 100 m², KD ${a.unit.KD}.` });
+      : `${armourName(a.unit.kind)} ${f2(a.unit.size)} m³ (${f1(a.unit.mass)} t), height ${f2(a.unit.height)} m, ${a.unit.layers === 2 ? "two layers" : "single layer"} ${f2(a.unit.thickness)} m, ${f1(a.unit.units100)} units per 100 m², Ns ${f2(a.unit.Ns)}${a.unit.KD ? ` (Hudson KD ${a.unit.KD})` : ""}.${a.transform ? ` Design Hs at the toe ${f2(a.Hs)} m from deep-water H0 ${f2(a.transform.H0)} m by Goda (2000).` : ""}` });
     B.push({ t: "p", text: `Toe rock ${a.toe.grading?.name || "–"} (M50 ≥ ${fmt(a.toe.M50 / 1000, 2)} t). Run-up Ru2% ${f2(a.runup.Ru2)} m; overtopping ${f2(a.overtopping.q)} l/s/m.` });
   }
   const sz = state.seismic;

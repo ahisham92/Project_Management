@@ -11,6 +11,17 @@ export const COEFFS = {
   accropode2: { trunk: 16, head: 12.3, ns: 2.8, kDelta: 1.29, ks: 0.341, phi: 0.62, gammaF: 0.46, src: "CLI design-stage values for Accropode II: KD 16 trunk / 12.3 head (CLI)." },
   vdm1988: { pl: 6.2, s: 1.0, src: "Van der Meer (1988), deep water, Tm (Rock Manual 2007 Eqs 5.136-5.137)" },
   vdmShallow: { pl: 8.4, s: 1.3, src: "Van Gent et al. (2003) modification of Van der Meer for shallow foreshores, Tm-1,0 and H2% (Rock Manual 2007 Eqs 5.139-5.140)" },
+  // single-layer interlocking units by Hudson (design KD); kDelta, porosity: layer thickness = kDelta Dn
+  coreloc: { trunk: 16, head: 13, kDelta: 1.51, porosity: 0.6, ks: 0.22, gammaF: 0.44, slopes: [4 / 3, 1.5], layers: 1, interlock: true,
+    src: "Core-Loc™ design KD 16 trunk / 13 head (CLI; TU Delft breakwater units database), layer coefficient 1.51 and porosity 60% (USACE CEM Table VI-5-51), V = 0.22 C³. Core-Loc is a trademark of the US Army Corps of Engineers licensed to CLI." },
+  xbloc: { trunk: 16, head: 16 / 1.25, thick1: 1.4, units1: 0.578, ks: 1 / 3, gammaF: 0.45, slopes: [4 / 3, 1.5], layers: 1, interlock: true,
+    src: "Xbloc® design KD 16 on the trunk, units 1.25 times the volume at the head (Xbloc design manual, DMC/BAM, Section 5.1 and 10.0); layer thickness 1.4·V^(1/3) and 57.8 units per 100 m² for 1 m³ (Table 5-1, scaled geometrically). Xbloc is a trademark of Delta Marine Consultants." },
+  // double-layer random units by Van der Meer (1988) with Hudson for comparison
+  cube: { hudson: { trunk: [6.5, 7.5], head: [5.0, 5.0] }, kDelta: 1.1, porosity: 0.47, gammaF: 0.47, layers: 2, vdm: { a: 6.7, nod: 0.4, n: 0.3, b: 1.0, s: -0.1 },
+    src: "Concrete cubes, two layers random: Van der Meer (1988) Ns = (6.7 Nod^0.4 / N^0.3 + 1.0) som^-0.1, tested on 1:1.5 (Rock Manual 2007 Eq 5.183; CEM VI-5-46); Hudson KD 6.5 / 7.5 trunk, 5.0 head (SPM 1984); kΔ 1.10, porosity 47%." },
+  tetrapod: { hudson: { trunk: [7.0, 8.0], head: [4.5, 5.5] }, kDelta: 1.04, porosity: 0.5, ks: 0.28, gammaF: 0.38, layers: 2, vdm: { a: 3.75, nod: 0.5, n: 0.25, b: 0.85, s: -0.2 },
+    src: "Tetrapods, two layers: Van der Meer (1988) Ns = (3.75 Nod^0.5 / N^0.25 + 0.85) som^-0.2, tested on 1:1.5 (Rock Manual 2007 Eq 5.184; CEM VI-5-46); Hudson KD 7.0 / 8.0 trunk, 4.5 / 5.5 head (SPM 1984); kΔ 1.04, porosity 50%, V = 0.28 H³." },
+  goda: { src: "Goda (2000) breaking wave height on a sloping seabed: H1/3 = min(β0 H0' + β1 h, βmax H0', Ks H0'), with Ks by linear shoaling; for h/L0 ≥ 0.2, Ks H0' (CEM II-4; Rock Manual 2007 Section 4.2.4)." },
   toe: { src: "Van der Meer (1998) toe formula: Hs/(Delta Dn50) = (2 + 6.2 (ht/h)^2.7) Nod^0.15" },
   runup: { src: "EurOtop (2018) Eqs 5.2-5.6, mean values" },
   overtopping: { src: "EurOtop (2018) Eq 6.5, mean value approach for rubble mound slopes" },
@@ -198,4 +209,87 @@ export function overtopping(a) {
 export function veneer(cot, phiInterface) {
   const F = Math.tan(phiInterface * Math.PI / 180) * cot;
   return { F, phi: phiInterface };
+}
+
+/**
+ * Concrete armour units other than Accropode: Core-Loc and Xbloc (single layer,
+ * interlocking, Hudson with the supplier's design KD) and cubes and Tetrapods (two
+ * layers, Van der Meer 1988 with Hudson, the larger governing).
+ * a = { Hs, Tp, h, cot, rhoC, rhoW, unit, section, N, Nod, breaking }
+ */
+export function concreteUnit(a) {
+  const c = COEFFS[a.unit];
+  const D = a.rhoC / a.rhoW - 1;
+  const head = a.section === "head";
+  const warnings = [];
+  let KD, Ns, NsH = null, NsV = null;
+  if (c.vdm) {
+    KD = c.hudson[head ? "head" : "trunk"][a.breaking ? 0 : 1];
+    NsH = Math.cbrt(KD * a.cot);
+    const wp = waveParams(a), N = Math.min(7500, a.N ?? 3000), Nod = a.Nod ?? 0.5, v = c.vdm;
+    NsV = (v.a * Nod ** v.nod / N ** v.n + v.b) * wp.som ** v.s;
+    // the head: Van der Meer's formulas are for the trunk; scale by the Hudson head/trunk ratio
+    if (head) NsV *= Math.cbrt(c.hudson.head[1] / c.hudson.trunk[1]);
+    if (head) warnings.push("Van der Meer's formulas are for the trunk: at the head Ns is reduced by the cube root of Hudson's head/trunk KD ratio.");
+    Ns = a.governing === "hudson" ? NsH : a.governing === "vdm" ? NsV : Math.min(NsH, NsV);
+    if (Math.abs(a.cot - 1.5) > 0.05) warnings.push(`Van der Meer's formula for ${a.unit === "cube" ? "cubes" : "Tetrapods"} was derived on a 1:1.5 slope; on 1:${a.cot} only Hudson accounts for the slope.`);
+    if (wp.som < 0.01 || wp.som > 0.06) warnings.push("Wave steepness is outside Van der Meer's tested range for concrete units.");
+  } else {
+    KD = head ? c.head : c.trunk;
+    // like CLI's Accropode values, the design number is Hudson at 4:3 and is not raised on flatter slopes
+    Ns = Math.cbrt(KD * 4 / 3);
+    if (a.cot < c.slopes[0] - 0.005) warnings.push("Slope steeper than 4:3: outside the supplier's range for interlocking units.");
+    if (a.cot > c.slopes[1] + 0.005) warnings.push("Slope flatter than 3:2: interlocking units lose interlock on gentle slopes (supplier range 4:3 to 3:2).");
+  }
+  const Dn = a.Hs / (D * Ns), V = Dn ** 3;
+  const size = UNIT_SIZES.find((x) => x >= V) || null;
+  const Vd = size || V, Dd = Math.cbrt(Vd);
+  const thickness = c.thick1 ? c.thick1 * Dd : c.layers * c.kDelta * Dd;
+  const perM2 = c.units1 ? c.units1 / (Dd * Dd) : c.layers * c.kDelta * (1 - c.porosity) / (Dd * Dd);
+  const height = c.ks ? Math.cbrt(Vd / c.ks) : Dd;
+  const under = underlayerFor(Vd * a.rhoC);
+  const DnU = under ? Math.cbrt((under.mem[0] + under.mem[1]) / 2 / 2650) : Math.cbrt(Vd * a.rhoC / 10 / 2650);
+  if (a.h && a.Hs / a.h > 0.6) warnings.push("Depth-limited breaking waves at the toe: check the unit coefficients for breaking waves.");
+  if (!size) warnings.push("Required volume is above the listed unit sizes.");
+  return {
+    kind: a.unit, D, KD, Ns, Dn, V, size: Vd, DnDesign: Dd, height, thickness, layers: c.layers,
+    mass: Vd * a.rhoC / 1000, units100: 100 * perM2,
+    perSquareMetre: { volume: thickness, units: perM2, concrete: perM2 * Vd },
+    underlayer: { grading: under, Dn50: DnU, thickness: 2 * DnU },
+    hudson: NsH ? { KD, Ns: NsH, Dn: a.Hs / (D * NsH) } : null,
+    vdm: NsV ? { Ns: NsV, Dn: a.Hs / (D * NsV), Nod: a.Nod ?? 0.5 } : null,
+    interlock: c.interlock
+      ? { slopeOk: a.cot >= c.slopes[0] - 0.005 && a.cot <= c.slopes[1] + 0.005, placement: "Single layer to the supplier's placement grid and packing density; each unit interlocked with its neighbours." }
+      : { slopeOk: true, placement: "Two layers placed at random (cubes may also be placed in a pattern); the packing density above." },
+    warnings, src: c.src,
+  };
+}
+
+/** Linear wave length (dispersion relation solved by Newton from Fenton and McKee's start) and the shoaling coefficient Ks at depth h. */
+export function shoaling(T, h) {
+  const L0 = G * T * T / (2 * Math.PI);
+  let L = L0 * Math.pow(Math.tanh(Math.pow(2 * Math.PI * Math.sqrt(h / G) / T, 1.5)), 2 / 3);
+  for (let i = 0; i < 20; i++) {
+    const kh = 2 * Math.PI * h / L, f = L - L0 * Math.tanh(kh), df = 1 + L0 * kh / L / Math.cosh(kh) ** 2;
+    const step = f / df; L -= step;
+    if (Math.abs(step) < 1e-12 * L) break;
+  }
+  const k = 2 * Math.PI / L, n = 0.5 * (1 + 2 * k * h / Math.sinh(2 * k * h));
+  return { L0, L, Ks: Math.sqrt(1 / (2 * n * Math.tanh(k * h))) };
+}
+
+/**
+ * Significant wave height at depth h from the deep-water height H0 (Goda 2000).
+ * tanb: seabed slope. Returns { Hs, breaking, Ks, L0, b0, b1, bmax }.
+ */
+export function godaHs(H0, T, h, tanb) {
+  const { L0, Ks } = shoaling(T, h);
+  const s0 = H0 / L0, t = Math.max(0, tanb);
+  if (h / L0 >= 0.2) return { Hs: Ks * H0, breaking: false, Ks, L0 };
+  const b0 = 0.028 * s0 ** -0.38 * Math.exp(20 * t ** 1.5);
+  const b1 = 0.52 * Math.exp(4.2 * t);
+  const bmax = Math.max(0.92, 0.32 * s0 ** -0.29 * Math.exp(2.4 * t));
+  const brk = Math.min(b0 * H0 + b1 * h, bmax * H0);
+  const Hs = Math.min(brk, Ks * H0);
+  return { Hs, breaking: brk < Ks * H0, Ks, L0, b0, b1, bmax };
 }

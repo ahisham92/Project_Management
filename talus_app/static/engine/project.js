@@ -65,6 +65,8 @@ export const DEFAULTS = {
     water: { on: true, level: 4, low: 0 },
     load: { q: 10, setback: 0.5, width: 7 },
     grids: { on: false, n: 1, bottom: 0.25, spacing: 0.5, T: 200, Ci: 0.8 },
+    construction: { on: false, Bfill: 0.2, Bfound: 0.5 },
+    stages: { on: false, ratio: 0.22, rows: [] },
     piles: { on: false, x: 3, length: 12, Vp: 300, spacing: 2 },
     seismic: { on: true, ag: 0.15, ground: "C" },
     design: { basis: "fos", method: "mp", targets: null },
@@ -262,8 +264,9 @@ export function loadsOf(p, ref, xmin, xmax, warnings = null) {
         const V = num(L.V, 0), Hh = num(L.H, 0);
         if (V || Hh) lines.push({ x, fx: Hh * k * dir, fy: -V * k, variable: !L.permanent, V: V * k, H: Hh * k });
       } else {
-        const q = num(L.q, 0), x2 = clampX(ref + num(L.at, 0) + Math.max(0, num(L.width, 1)));
-        if (q && x2 > x) strips.push({ x1: x, x2, q: q * k, variable: !L.permanent });
+        // a trapezoid: q at the near edge, q2 at the far edge (blank: the same as q)
+        const q = num(L.q, 0), q2 = num(L.q2, q), x2 = clampX(ref + num(L.at, 0) + Math.max(0, num(L.width, 1)));
+        if ((q || q2) && x2 > x) strips.push({ x1: x, x2, q: q * k, ...(q2 !== q ? { q2: q2 * k } : {}), variable: !L.permanent });
       }
     }
     return { strips, lines };
@@ -402,9 +405,39 @@ function embankmentCases(p) {
   const staged = p.water?.staged === true;       // the steady seepage and drawdown cases use the flow net
   const T = targetsOf(p);
   const cases = [];
-  if (found.clay || fill.clay) cases.push({ key: "eoc", name: "End of construction", target: T.short,
+  // built in stages on soft ground: each lift is checked undrained, the foundation having
+  // gained su = ratio × U × (fill load of the earlier lifts) by consolidation (Ladd 1991)
+  const st = p.stages;
+  const lifts = st?.on && found.clay ? (st.rows || []).map((r) => ({ h: num(r.h, 0), U: Math.min(1, Math.max(0, num(r.U, 0) / 100)) })).filter((r) => r.h > 0 && r.h < H - 0.05).sort((a, b) => a.h - b.h) : [];
+  if (st?.on && !found.clay) warnings.push("Staged construction needs a clay foundation with an undrained strength: it is left out.");
+  else if (st?.on && !lifts.length) warnings.push("Staged construction is on but no stage is below the full height: add stage heights below the crest.");
+  if (lifts.length) {
+    const ratio = num(st.ratio, 0.22), xs = [];
+    for (let i = 0; i <= 200; i++) xs.push(xr * i / 200);
+    for (const [x] of ground) xs.push(x);
+    xs.sort((a, b) => a - b);
+    const gain = (h, U) => xs.map((x) => [x, ratio * U * fill.gamma * Math.max(0, Math.min(yAt(ground, x), h))]);
+    const stages = [...lifts, { h: H, U: null }];
+    stages.forEach((s, k) => {
+      const prev = k ? stages[k - 1] : null, last = k === stages.length - 1;
+      const g = last ? ground : lower(ground, flat(s.h, 0, xr), 0, xr);
+      const foundMat = { ...asMaterial(found, true), ...(prev ? { gain: gain(prev.h, prev.U) } : {}) };
+      const lay = [{ top: null, mat: asMaterial(fill, fill.clay) }, { top: flat(0, 0, xr), mat: foundMat }];
+      const crestX = x4 - faceX(face, s.h);
+      cases.push({ key: last ? "eoc" : `stage${k + 1}`, name: last ? `End of construction (stage ${k + 1})` : `Stage ${k + 1}: fill to ${s.h} m`, target: T.short,
+        model: { ...base, ground: g, face: { toe: [x4, 0], crest: [crestX, s.h] }, reinforcement: [...reinforcement.filter((r) => r.y === undefined || r.y < s.h), ...landPiles], layers: lay, piezo: flat(0, 0, xr), ...(last ? loads() : { strips: [], lines: [] }) },
+        note: prev ? `Fill raised to ${s.h} m after ${Math.round(prev.U * 100)}% consolidation under ${prev.h} m: the foundation's su has gained ${ratio} × ${Math.round(prev.U * 100)}% × the fill load of the ${prev.h} m stage (up to ${(ratio * prev.U * fill.gamma * prev.h).toFixed(1)} kPa under the full fill).` : `First stage to ${s.h} m on the foundation's own su.` });
+    });
+  }
+  if (!lifts.length && (found.clay || fill.clay)) cases.push({ key: "eoc", name: "End of construction", target: T.short,
     model: { ...base, face: land, reinforcement: [...reinforcement, ...landPiles], layers: layers(true, fill.clay), piezo: flat(0, 0, xr), ...loads() },
     note: "Just built: clays at undrained strength su, groundwater at original ground." });
+  // end of construction in effective stress, with the pore pressures the fill load sets up
+  const cons = p.construction;
+  if (cons?.on && (num(cons.Bfill, 0) > 0 || num(cons.Bfound, 0) > 0)) cases.push({ key: "eocB", name: "End of construction (B̄)", target: T.short,
+    model: { ...base, face: land, reinforcement: [...reinforcement, ...landPiles], layers: layers(false), piezo: flat(0, 0, xr), ...loads(),
+      bbar: { fill: Math.min(1, Math.max(0, num(cons.Bfill, 0))), found: Math.min(1, Math.max(0, num(cons.Bfound, 0))), gamma: fill.gamma, base: 0 } },
+    note: `Effective strengths c', φ' with construction pore pressures: B̄ ${num(cons.Bfill, 0)} times the fill above each point in the fill, B̄ ${num(cons.Bfound, 0)} times the fill load in the foundation (Skempton 1954), plus groundwater at original ground.` });
   cases.push({ key: "long", name: hw > 0 ? "Long term, steady seepage" : "Long term (drained)", target: T.static,
     model: { ...wet, face: land, reinforcement: [...reinforcement, ...landPiles], layers: layers(false), piezo: seep, ...loads() },
     note: hw > 0 ? (flow ? `Water held on the left at full level; pore pressures from the flow net (seepage ${flowText(flow)}); land-side slope.` : "Water held on the left at full level; seepage line straight to the right toe; land-side slope.") : "Effective strength c', φ'." });

@@ -90,7 +90,7 @@ export function sectionSVG(result, c, opt = {}) {
       const x = st.x1 + (st.x2 - st.x1) * i / n, y = yAt(g.ground, x);
       out.push(`<line x1="${X(x)}" y1="${Y(y) - 22}" x2="${X(x)}" y2="${Y(y) - 3}" stroke="#eb6834" stroke-width="1.4" marker-end="url(#arr)"/>`);
     }
-    out.push(`<text x="${X((st.x1 + st.x2) / 2)}" y="${Y(yAt(g.ground, st.x1)) - 26}" text-anchor="middle" font-size="11" fill="#eb6834">${round(st.q)} kPa</text>`);
+    out.push(`<text x="${X((st.x1 + st.x2) / 2)}" y="${Y(yAt(g.ground, st.x1)) - 26}" text-anchor="middle" font-size="11" fill="#eb6834">${st.q2 !== undefined && st.q2 !== st.q ? `${round(st.q)} to ${round(st.q2)}` : round(st.q)} kPa</text>`);
   }
   // line loads: a heavy arrow down (and across when there is a horizontal force)
   for (const L of c?.lines || []) {

@@ -65,15 +65,16 @@ export function prepare(model) {
     ground,
     xmin, xmax,
     bottom: model.bottom,
-    layers: model.layers.map((L, i) => ({ top: i === 0 ? ground : fp(L.top), mat: L.mat })),
+    layers: model.layers.map((L, i) => ({ top: i === 0 ? ground : fp(L.top), mat: L.mat.gain ? { ...L.mat, gainP: fp(L.mat.gain) } : L.mat })),
     piezo: fp(model.piezo),
     ru: model.ru || 0,
     gw: model.gw ?? 9.81,
     face: { toe: [fx(model.face.toe[0]), model.face.toe[1]], crest: [fx(model.face.crest[0]), model.face.crest[1]] },
+    // strips: q at x1 and q2 at x2 (a trapezoid; q2 = q when uniform), turned with the slope
     strips: (model.strips || []).map((s) => {
-      const a = fx(s.x1), b = fx(s.x2);
-      return { x1: Math.min(a, b), x2: Math.max(a, b), q: s.q * lf(s) };
-    }).filter((s) => s.q !== 0 && s.x2 > s.x1),
+      const a = fx(s.x1), b = fx(s.x2), qa = s.q * lf(s), qb = (s.q2 ?? s.q) * lf(s);
+      return a <= b ? { x1: a, x2: b, q: qa, q2: qb } : { x1: b, x2: a, q: qb, q2: qa };
+    }).filter((s) => (s.q !== 0 || s.q2 !== 0) && s.x2 > s.x1),
     lines: (model.lines || []).map((l) => ({
       x: fx(l.x), fx: (flip ? -l.fx : l.fx) * lf(l), fy: l.fy * lf(l),
     })),
@@ -81,6 +82,7 @@ export function prepare(model) {
     kh: model.seismic?.kh || 0,
     kv: model.seismic?.kv || 0,
     crack: model.crack || { depth: 0, water: 0 },
+    bbar: model.bbar || null,
     f,
   };
   if (model.flow && !(model.ru > 0)) {
@@ -95,6 +97,9 @@ export function prepare(model) {
   P.lines_ = [P.ground, ...P.layers.slice(1).map((L) => L.top), ...(P.piezo ? [P.piezo] : [])];
   return P;
 }
+
+/** Pressure of a strip load at x (linear from q at x1 to q2 at x2). */
+export const stripQ = (s, x) => (s.q2 === undefined || s.q2 === s.q ? s.q : s.q + (s.q2 - s.q) * (x - s.x1) / (s.x2 - s.x1));
 
 /** Strength of a material at a point, with partial factors applied. */
 export function strength(P, mat, depthInLayer) {
@@ -260,7 +265,15 @@ export function buildSlices(P, slip, opts = {}) {
     if (P.ru > 0) u = P.ru * cm.w;
     else if (P.pw) u = P.pw(xm, ybm);
     else if (P.piezo) u = gw * Math.max(0, yAt(P.piezo, xm) - ybm);
+    if (P.bbar) {
+      // construction pore pressures (Skempton's B-bar): in the fill, B̄ times the fill above
+      // the point; below the original ground (y = base), B̄ times the whole fill above it
+      const B = P.bbar, top = gm - B.base;
+      if (top > 0) u += ybm >= B.base ? B.fill * B.gamma * (gm - ybm) : B.found * B.gamma * top;
+    }
     let { c: sc, tanphi: stp } = st;
+    // strength gained by consolidation under earlier stages of a fill: Δsu(x), added to su
+    if (mat.kind === "undrained" && mat.gainP) sc += Math.max(0, yAt(mat.gainP, xm)) / P.f.su;
     if (mat.kind === "undrained" && mat.ratio > 0) {
       // su = ratio × σv' at the base: the slice's weight per width and any water standing
       // on it, less the pore pressure there (as Slide's vertical stress ratio)
@@ -274,6 +287,11 @@ export function buildSlices(P, slip, opts = {}) {
       const t = hbTangent(mat, Math.max(0, (W / b) * Math.cos(alpha) ** 2 - u));
       sc = t.c / P.f.c; stp = t.tanphi / P.f.tanphi;
     }
+    let isHB = mat.kind === "hb", onJoint = false;
+    if (mat.joint && Math.abs(alpha / DEG - mat.joint.dip) <= mat.joint.range + 1e-9) {
+      // the base runs along the joints: their strength, not the mass's
+      sc = mat.joint.c / P.f.c; stp = Math.tan(mat.joint.phi * DEG) / P.f.tanphi; isHB = false; onJoint = true;
+    }
     const ext = [];
     // water standing on the ground surface (exact for a linear pressure)
     if (P.piezo && P.ru <= 0) {
@@ -285,7 +303,12 @@ export function buildSlices(P, slip, opts = {}) {
     }
     for (const s of P.strips) {
       const a = Math.max(x0, s.x1), c = Math.min(x1, s.x2);
-      if (c > a) ext.push({ Fx: 0, Fy: -s.q * (c - a), x: (a + c) / 2, y: yAt(P.ground, (a + c) / 2), kind: "surcharge" });
+      if (c > a) {
+        // the linear pressure over [a, c]: its resultant and where it acts
+        const qa = stripQ(s, a), qc = stripQ(s, c), F = (qa + qc) / 2 * (c - a);
+        const xr = qa + qc !== 0 ? a + (c - a) * (qa + 2 * qc) / (3 * (qa + qc)) : (a + c) / 2;
+        ext.push({ Fx: 0, Fy: -F, x: xr, y: yAt(P.ground, xr), kind: "surcharge" });
+      }
     }
     for (const L of P.lines) {
       if ((L.x >= x0 && L.x < x1) || (i === xs.length - 1 && L.x === x1)) {
@@ -303,7 +326,7 @@ export function buildSlices(P, slip, opts = {}) {
     }
     slices.push({
       x0, x1, b, xm, yb0, yb1, ybm, g0, g1, alpha, l, W, xg, yg,
-      layer: at.layer, mat: mat.name, c: sc, tanphi: stp, u, U: u * l, ext, hb: mat.kind === "hb" ? mat : null,
+      layer: at.layer, mat: mat.name, c: sc, tanphi: stp, u, U: u * l, ext, hb: isHB ? mat : null, joint: onJoint,
     });
   }
   return { slices, xL, xR, crack, slip };

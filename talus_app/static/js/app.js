@@ -252,6 +252,13 @@ const SPEC = {
     { g: "Ground", icon: "ground", open: true, sum: (p) => `${soilFrom(p.fill).name} on ${soilFrom(p.soil).name.toLowerCase()}`, items: [
       { kind: "soil", k: "fill", l: "Embankment fill" },
       { kind: "soil", k: "soil", l: "Foundation soil" },
+      { kind: "toggle", k: "construction.on", l: "Pore pressures from construction (B̄)", sub: "adds an end-of-construction case in effective stress" },
+      { k: "construction.Bfill", l: "B̄ in the fill", sub: "share of the fill above a point carried by its pore water", u: "", min: 0, max: 1, step: 0.05, show: (p) => p.construction?.on, picks: [0, 0.2, 0.4] },
+      { k: "construction.Bfound", l: "B̄ in the foundation", sub: "share of the fill load carried by the foundation's pore water", u: "", min: 0, max: 1, step: 0.05, show: (p) => p.construction?.on, picks: [0.3, 0.6, 1] },
+      { kind: "toggle", k: "stages.on", l: "Built in stages on soft ground", sub: "each lift checked undrained, with su gained by consolidation under the earlier lifts",
+        onChange: (p) => { if (p.stages.on && !(p.stages.rows || []).length) p.stages.rows = [{ h: +(+p.geom.H / 2).toFixed(2), U: 70 }]; } },
+      { k: "stages.ratio", l: "su gain ratio Δsu/Δσv'", sub: "typically 0.2 to 0.25 for soft clay", u: "", min: 0.1, max: 0.4, step: 0.01, show: (p) => p.stages?.on, picks: [0.2, 0.22, 0.25] },
+      { kind: "stages", show: (p) => p.stages?.on },
     ] },
     { g: "Water", icon: "water", sum: (p) => (p.water.on ? `${p.water.level} m held on the left` : "none"), items: [
       { kind: "toggle", k: "water.on", l: "Water held against it (river, canal, pond)" },
@@ -382,6 +389,7 @@ function item(it, p) {
   if (kind === "soil") return soilWidget(it, p);
   if (kind === "targets") return targetsWidget(p);
   if (kind === "benches") return benchesWidget(p);
+  if (kind === "stages") return stagesWidget(p);
   if (kind === "loads") return loadsWidget(p);
   if (kind === "points") {
     const v = get(p, it.k) ?? "";
@@ -466,12 +474,14 @@ function soilWidget(it, p) {
   const stagedOn = !!(p.water?.on && p.water?.staged && p.type === "embankment");
   const kFields = () => (flowOn || stagedOn ? fld("k", "Permeability k", "m/s") : "") + (flowOn ? fld("kRatio", "Anisotropy kh / kv", "") : "")
     + (stagedOn && !s.hb ? `${fld("cR", "R envelope cR (CU, total)", "kPa")}${fld("phiR", "R envelope φR", "°")}<div class="f"><span class="lab">Drains freely in drawdown</span><select data-k="${it.k}.drains"><option value="" ${spec.drains !== "yes" && spec.drains !== "no" ? "selected" : ""}>auto (k ≥ 1e-5 m/s)</option><option value="yes" ${spec.drains === "yes" ? "selected" : ""}>yes</option><option value="no" ${spec.drains === "no" ? "selected" : ""}>no</option></select></div>` : "");
+  const jointFields = () => `<div class="f wide"><span class="lab">Joints or bedding<small>a weak direction: slice bases within ± the range of its dip take the joint strength, and Talus also checks planes sliding along it</small></span></div>${fld("jointDip", "Dip out of the face", "°")}${fld("jointRange", "± range", "°")}${fld("jointC", "Joint c'", "kPa")}${fld("jointPhi", "Joint φ'", "°")}`;
   const fld = (k, l, u, show = true) => (show ? `<div class="f"><span class="lab">${l}</span><span class="num"><input type="number" inputmode="decimal" data-k="${it.k}.${k}" value="${val(k)}" placeholder="${ph(k)}" step="any"><span class="unit">${u}</span></span></div>` : "");
   return `<div class="f wide"><span class="lab">${esc(it.l)}</span><select data-soil="${it.k}">${soilOptions(s.preset)}</select>
     <div class="soil-sum"><span><b>γ</b> ${s.gamma}/${s.gsat} kN/m³</span>${s.hb ? `<span><b>GSI</b> ${s.GSI}</span><span><b>mi</b> ${s.mi}</span><span><b>σci</b> ${s.sci} MPa</span>${s.D ? `<span><b>D</b> ${s.D}</span>` : ""}` : `<span><b>c'</b> ${s.c} kPa</span><span><b>φ'</b> ${s.phi}°</span>`}${flowOn ? `<span><b>k</b> ${s.k.toExponential(0)} m/s</span>` : ""}${!s.hb && s.clay && s.suRatio > 0 ? `<span><b>su</b> ${s.suRatio}·σv'${s.su ? ` ≥ ${s.su}` : ""} kPa</span>` : !s.hb && s.clay && s.su > 0 ? `<span><b>su</b> ${s.su}${s.suGrad ? ` + ${s.suGrad}/m` : ""} kPa</span>` : ""}
+${Number.isFinite(s.jointDip) && (s.jointPhi > 0 || s.jointC > 0) ? `<span><b>joints</b> ${s.jointDip}° · ${s.jointC || 0} kPa · ${s.jointPhi || 0}°</span>` : ""}
     <button type="button" class="linkish" data-soiledit="${it.k}">${editing ? "Done" : "Use site values"}</button></div>
-    ${editing && s.hb ? `<div class="subgrid">${fld("gamma", "Unit weight above water γ", "kN/m³")}${fld("gsat", "Saturated unit weight γsat", "kN/m³")}${fld("GSI", "Geological Strength Index GSI", "")}${fld("mi", "Intact rock constant mi", "")}${fld("sci", "Intact compressive strength σci", "MPa")}${fld("D", "Disturbance D", "0–1")}${kFields()}<div class="note">Generalised Hoek-Brown (2002). Each slice takes the tangent strength at the normal stress on its base, iterated to convergence. Use D 0.7 to 1 for blasted faces.</div></div>` : ""}
-    ${editing && !s.hb ? `<div class="subgrid">${fld("gamma", "Unit weight above water γ", "kN/m³")}${fld("gsat", "Saturated unit weight γsat", "kN/m³")}${fld("c", "Effective cohesion c'", "kPa")}${fld("phi", "Effective friction angle φ'", "°")}${fld("su", "Undrained strength su (clays)", "kPa", s.clay || it.alwaysSu)}${fld("suGrad", "su increase with depth", "kPa/m", s.clay || it.alwaysSu)}${fld("suRatio", "or su/σv' ratio (SHANSEP)", "", s.clay || it.alwaysSu)}${fld("suMax", "su cap", "kPa", s.clay || it.alwaysSu)}${kFields()}<div class="note">Blank fields keep the typical value shown. With a ratio su/σv' (typically 0.22 to 0.25 for normally consolidated clay), su on each slice base is the ratio times the effective overburden there, never less than su above. Typical values are a starting point; use site data for design.</div></div>` : ""}</div>`;
+    ${editing && s.hb ? `<div class="subgrid">${fld("gamma", "Unit weight above water γ", "kN/m³")}${fld("gsat", "Saturated unit weight γsat", "kN/m³")}${fld("GSI", "Geological Strength Index GSI", "")}${fld("mi", "Intact rock constant mi", "")}${fld("sci", "Intact compressive strength σci", "MPa")}${fld("D", "Disturbance D", "0–1")}${kFields()}${jointFields()}<div class="note">Generalised Hoek-Brown (2002). Each slice takes the tangent strength at the normal stress on its base, iterated to convergence. Use D 0.7 to 1 for blasted faces.</div></div>` : ""}
+    ${editing && !s.hb ? `<div class="subgrid">${fld("gamma", "Unit weight above water γ", "kN/m³")}${fld("gsat", "Saturated unit weight γsat", "kN/m³")}${fld("c", "Effective cohesion c'", "kPa")}${fld("phi", "Effective friction angle φ'", "°")}${fld("su", "Undrained strength su (clays)", "kPa", s.clay || it.alwaysSu)}${fld("suGrad", "su increase with depth", "kPa/m", s.clay || it.alwaysSu)}${fld("suRatio", "or su/σv' ratio (SHANSEP)", "", s.clay || it.alwaysSu)}${fld("suMax", "su cap", "kPa", s.clay || it.alwaysSu)}${kFields()}${jointFields()}<div class="note">Blank fields keep the typical value shown. With a ratio su/σv' (typically 0.22 to 0.25 for normally consolidated clay), su on each slice base is the ratio times the effective overburden there, never less than su above. Typical values are a starting point; use site data for design.</div></div>` : ""}</div>`;
 }
 
 function layersWidget(p) {
@@ -485,6 +495,16 @@ function layersWidget(p) {
   }).join("");
   return `<div class="f wide"><span class="lab">From the top down<small>each layer lies below its top line and above the next one</small></span>${cards}
     <button type="button" class="btn btn-ghost btn-sm" data-layer-add>Add a layer</button></div>`;
+}
+
+/** Construction stages: the height of each lift below the crest and the consolidation reached before the next. */
+function stagesWidget(p) {
+  const rows = p.stages?.rows || [];
+  const fld = (i, k, l, u, step, sub) => `<div class="f"><span class="lab">${l}${sub ? `<small>${sub}</small>` : ""}</span><span class="num"><input type="number" inputmode="decimal" step="${step}" min="0" data-k="stages.rows.${i}.${k}" value="${rows[i][k] ?? ""}"><span class="unit">${u}</span></span></div>`;
+  const body = rows.map((r, i) => `<div class="bench"><div class="bench-head"><b>Stage ${i + 1}</b><button type="button" class="linkish" data-stage-del="${i}">Remove</button></div>
+      ${fld(i, "h", "Fill to", "m", 0.25)}${fld(i, "U", "Consolidation before the next lift", "%", 5, "average degree U, from settlement records or Terzaghi's theory")}</div>`).join("");
+  return `<div class="f wide"><span class="lab">Stages below the full height<small>the last stage is always the full height, ${p.geom.H} m</small></span>${body}
+    <button type="button" class="btn btn-ghost btn-sm" data-stage-add>Add a stage</button></div>`;
 }
 
 function benchesWidget(p) {
@@ -513,7 +533,7 @@ function loadsWidget(p) {
       <div class="bench-head"><div class="seg" role="group" aria-label="Kind of load">${[["strip", "Strip load"], ["line", "Line load"]].map(([v, n]) => `<button type="button" data-seg="loads.${i}.kind" data-v="${v}" aria-pressed="${(d.kind || "strip") === v}">${n}</button>`).join("")}</div><button type="button" class="linkish" data-load-del="${i}">Remove</button></div>
       ${fld(i, "at", whereL, "m", 0.5, whereS)}
       ${d.kind === "line" ? `${fld(i, "V", "Vertical, downwards", "kN/m", 5, "per metre run of slope")}${fld(i, "H", "Horizontal, towards the face", "kN/m", 5, "bollard pull, wind or earth pressure on a wall")}`
-        : `${fld(i, "width", "Width", "m", 0.5)}${fld(i, "q", "Pressure", "kPa", 1)}`}
+        : `${fld(i, "width", "Width", "m", 0.5)}${fld(i, "q", d.q2 !== undefined && d.q2 !== null && d.q2 !== "" ? "Pressure at the near edge" : "Pressure", "kPa", 1)}${fld(i, "q2", "Pressure at the far edge", "kPa", 1, "blank: uniform; 0 for a triangle, e.g. a stockpile side or a sloping fill")}`}
       <label class="toggle"><span>Permanent<small class="tsub">dead load: kept whole in the earthquake case, not factored as variable</small></span><input type="checkbox" data-k="loads.${i}.permanent" ${d.permanent ? "checked" : ""}></label>
     </div>`).join("");
   return `<div class="f wide"><span class="lab">More loads<small>footings, walls, stockpiles, crane outriggers, bollards</small></span>${cards}
@@ -600,6 +620,13 @@ function onClick(ev) {
     changed(true); return;
   }
   if (b.dataset.copyGround !== undefined) { p.water.line = p.ground; changed(true); return; }
+  if (b.dataset.stageAdd !== undefined) {
+    const st = p.stages || (p.stages = { on: true, ratio: 0.22, rows: [] }), rows = st.rows || (st.rows = []);
+    const last = rows[rows.length - 1];
+    rows.push({ h: +Math.min(+p.geom.H - 0.5, last ? +last.h + 1.5 : +p.geom.H / 2).toFixed(2), U: 70 });
+    changed(true); return;
+  }
+  if (b.dataset.stageDel !== undefined) { p.stages.rows.splice(+b.dataset.stageDel, 1); changed(true); return; }
   if (b.dataset.benchAdd !== undefined) {
     const rows = bermRows(p), last = rows[rows.length - 1] || { h: 3, cot: 2 };
     if (rows.length) rows[rows.length - 1].berm = rows[rows.length - 1].berm || 4;
@@ -923,7 +950,7 @@ function methodsPanel(c) {
   return `<div class="kpis">
       <div class="kpi"><div class="k">Factor of safety</div><div class="v" style="color:${fosColour(c.F, c.target)}">${f3(c.F)}</div><div class="s">needs ${f2(c.target)} · ${c.pass ? "passes" : "fails"} by ${f1(Math.abs(c.ratio - 1) * 100)}%</div></div>
       <div class="kpi"><div class="k">Sliding mass</div><div class="v">${fmt(c.weight, 0)} kN/m</div><div class="s">${fmt(c.weight / 9.81, 0)} t per metre run · depth ${f2(s.depth)} m</div></div>
-      <div class="kpi"><div class="k">Surface</div><div class="v">${s.circle ? "Circle" : s.kind === "block" ? "Block" : "Non-circular"}</div><div class="s">${s.circle ? `centre (${f2(s.circle.xc)}, ${f2(s.circle.yc)}), R ${f2(s.circle.R)} m` : `${s.slip.length} nodes`}</div></div>
+      <div class="kpi"><div class="k">Surface</div><div class="v">${s.circle ? "Circle" : s.kind === "block" ? "Block" : s.kind === "joint" ? "Plane on joints" : "Non-circular"}</div><div class="s">${s.circle ? `centre (${f2(s.circle.xc)}, ${f2(s.circle.yc)}), R ${f2(s.circle.R)} m` : `${s.slip.length} nodes`}</div></div>
       ${c.lambda ? `<div class="kpi"><div class="k">Interslice λ</div><div class="v">${f3(c.lambda)}</div><div class="s">${esc(METHOD_NAMES[c.method])}</div></div>` : ""}
     </div>
     <p class="explain mt-sm">${esc(c.note)}${c.fellBack ? " The rigorous method did not converge on this surface, so Bishop is shown." : ""}${c.fromCircle ? ` A non-circular surface was found ${f1((1 - c.F / c.fromCircle) * 100)}% lower than the best circle.` : ""}${c.staged ? ` Stages on the critical circle: before drawdown F = ${f3(c.staged.F1)}; undrained after drawdown F = ${f3(c.staged.F2)}; with the drained strength where lower (${c.staged.drainedSlices} of ${c.staged.slices} slices) F = ${f3(c.staged.F3)}. The conventional no-drainage analysis gives ${f3(c.staged.conventional)}. R envelope by default φR 14°, cR = c' unless entered: use CU test values.` : ""}</p>
@@ -1192,6 +1219,10 @@ function aboutPanel() {
   <p><b>su from the overburden.</b> For normally and lightly overconsolidated clays su can be a ratio of the effective vertical stress (SHANSEP, Ladd 1991; Slide's vertical stress ratio): on each slice base su = ratio × (weight per width + water standing on it − pore pressure), never less than the su entered and never more than its cap. The finite element tab uses the su entered.</p>
   <p><b>Design bases.</b> Global factors of safety (USACE EM 1110-2-1902), or Eurocode 7: DA1-C2 and DA3 (M2 strengths, variable loads × 1.3), DA1-C1 (A1: permanent external loads × 1.35, variable × 1.5, strengths as measured), DA2* (A1 loads with the ground's resistance divided by γR;e = 1.1), or partial factors of your own. The weight of the ground is one source and is not factored; in the seismic situation loads are × 1.0.</p>
   <p><b>Checks on the inputs.</b> Where an input cannot be used as typed (a crest below the toe, a base above the ground, a water level over the crest, loads past the end of the model, geogrid layers that do not fit), Talus says what it used instead under the load cases and in the report.</p>
+  <p><b>Trapezoidal loads.</b> A strip load can change linearly from q at its near edge to q2 at its far edge (a stockpile toe or a triangular fill); each slice takes the force and centroid of the part of the trapezoid above it.</p>
+  <p><b>Construction pore pressures.</b> On embankments, an extra end-of-construction case on effective strengths adds the pore pressure set up by placing the fill: u = B̄ × the fill weight above each point (Skempton's pore pressure ratio; B̄ about 0.1 to 0.3 in compacted fill, 0.3 to 0.7 in a soft foundation), the same as SLOPE/W's B-bar.</p>
+  <p><b>Staged construction.</b> On a clay foundation the embankment can be raised in lifts with a rest between them. Each lift is checked undrained; under the earlier lifts su grows by ratio × U × the fill pressure (Ladd 1991), U being the consolidation reached before the next lift. With U = 0 the result is the same as building at once.</p>
+  <p><b>Rock joints.</b> A soil or rock can carry a joint set (dip out of the face, a tolerance, and c' and φ' on the joints). A slice base within the tolerance of the joint dip uses the joint strength, and planes along the joints that daylight in the face are searched as well, so plane failure is found as in Hoek and Bray (1981); the verification set checks it against their closed form.</p>
   <p><b>Armour.</b> Rock by Hudson and by Van der Meer (1988), or its shallow-water form (Van Gent et al. 2003) when h &lt; 3Hs, with the larger governing; EN 13383 gradings; toe by Van der Meer (1998); run-up and overtopping by EurOtop (2018). Accropode™ and Accropode™ II by Hudson with CLI's design KD (15 / 11.5 and 16 / 12.3), Core-Loc™ (16 / 13) and Xbloc® (16, heads 1.25 times the volume), valid on 4:3 to 3:2 slopes; units must be designed and placed to the supplier's guidance (Accropode and Core-Loc: CLI; Xbloc: DMC). Concrete cubes and Tetrapods in two layers by Van der Meer (1988) with the damage Nod, and Hudson, the larger governing. The wave height can be given at the toe or in deep water; then it is shoaled and limited by breaking over the seabed slope by Goda (2000).</p>
   <p><b>Rock.</b> Rock masses follow the generalised Hoek-Brown criterion (Hoek, Carranza-Torres and Corkum 2002) from GSI, mi, σci and D. Each slice takes the tangent to the envelope at the effective normal stress on its base (Balmer 1952); the solution is repeated with the new normal stresses until every slice carries the envelope strength. The equivalent c', φ' of Hoek et al. (2002) is in the verification set for comparison.</p>
   <p><b>Reinforcement.</b> Nails and anchors pull along their axis, limited by their strength and their bond beyond the slip. Geogrids pull horizontally where the slip cuts them, limited by their design strength and by pull-out of the shorter end, 2 Ci (c + σv tan φ) per metre. A row of piles or a sheet-pile wall adds its shear capacity per metre run (pile capacity / spacing) where the slip cuts it, against the movement. Every force enters the slices at its own point, in all methods.</p>
@@ -1408,7 +1439,7 @@ function reportInputs(p) {
       if (it.kind === "soil") rows.push([it.l, soilText(soilFrom(get(p, it.k)))]);
       else if (it.kind === "points") rows.push([it.l, ptsText(get(p, it.k))]);
       else if (it.kind === "layers") (p.layers || []).forEach((L, i) => rows.push([`Layer ${i + 1}${i ? `, top ${ptsText(L.top)}` : ", top is the ground"}`, soilText(soilFrom(L.soil))]));
-      else if (it.kind === "loads") (p.loads || []).forEach((d, i) => rows.push([`Load ${i + 1}: ${d.kind === "line" ? "line" : "strip"}${d.permanent ? ", permanent" : ", variable"}`, d.kind === "line" ? `${d.V || 0} kN/m down, ${d.H || 0} kN/m towards the face, at ${d.at} m` : `${d.q || 0} kPa over ${d.width || 0} m from ${d.at} m`]));
+      else if (it.kind === "loads") (p.loads || []).forEach((d, i) => rows.push([`Load ${i + 1}: ${d.kind === "line" ? "line" : "strip"}${d.permanent ? ", permanent" : ", variable"}`, d.kind === "line" ? `${d.V || 0} kN/m down, ${d.H || 0} kN/m towards the face, at ${d.at} m` : `${d.q || 0}${d.q2 !== undefined && d.q2 !== null && d.q2 !== "" && +d.q2 !== +d.q ? ` to ${d.q2}` : ""} kPa over ${d.width || 0} m from ${d.at} m`]));
       else if (it.kind === "benches") { if (bermsOn(p)) rows.push(["Benches, from the crest down", bermRows(p).map((r, i, R) => `${r.h} m at 1:${r.cot}${i < R.length - 1 ? `, berm ${r.berm} m` : ""}`).join("; ")]); }
       else if (it.k && it.kind !== "html") rows.push([typeof it.l === "function" ? it.l(p) : it.l, it.value ? reportValue(it, it.value(p)) : reportValue(it, get(p, it.k))]);
     }
@@ -1419,7 +1450,7 @@ function reportInputs(p) {
 
 const surfaceText = (c) => c.surface.circle
   ? `Critical circle: centre (${f2(c.surface.circle.xc)}, ${f2(c.surface.circle.yc)}) m, radius ${f2(c.surface.circle.R)} m.`
-  : `${c.surface.kind === "block" ? "Critical block along a weak layer" : "Non-circular critical surface"}: ${c.surface.slip.map(([x, y]) => `(${f2(x)}, ${f2(y)})`).join(" ")}.`;
+  : `${c.surface.kind === "block" ? "Critical block along a weak layer" : c.surface.kind === "joint" ? "Critical plane along the joints" : "Non-circular critical surface"}: ${c.surface.slip.map(([x, y]) => `(${f2(x)}, ${f2(y)})`).join(" ")}.`;
 
 /** The report as blocks, shared by the printed (PDF) and the Word versions. */
 function reportBlocks(snapshot) {

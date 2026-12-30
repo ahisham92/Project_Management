@@ -11,15 +11,22 @@ const dark = () => matchMedia("(prefers-color-scheme: dark)").matches
 // Sequential blues, light to dark (dark to light in the dark theme).
 const RAMP_LIGHT = ["#f3f7fc", "#d4e4f7", "#a9c9ef", "#75a8e4", "#4589d9", "#2a6fc4", "#1d549c", "#143b70"];
 const RAMP_DARK = ["#121a24", "#15294a", "#1b3d6e", "#245494", "#2f6dbd", "#4a8ae0", "#7aaced", "#b4d0f6"];
+// Heave, the other way: oranges.
+const HEAVE_LIGHT = ["#fdf8f2", "#fbe6cf", "#f6cba3", "#eda86d", "#dd8440", "#bf6522", "#934a17", "#653410"];
+const HEAVE_DARK = ["#1f1812", "#3f2712", "#633a15", "#8a4f1a", "#b86c28", "#dd8d47", "#ecb17d", "#f6d6b8"];
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 
-export function colourAt(u) {
-  const ramp = (dark() ? RAMP_DARK : RAMP_LIGHT).map(hex);
-  const x = Math.min(1, Math.max(0, u)) * (ramp.length - 1);
+const rampOf = (up) => (up ? (dark() ? HEAVE_DARK : HEAVE_LIGHT) : dark() ? RAMP_DARK : RAMP_LIGHT);
+
+/** The colour of a movement as a share of the scale: blue for settlement, orange for heave. */
+export function colourAt(u, ramp = rampOf(u < 0).map(hex)) {
+  const x = Math.min(1, Math.abs(u)) * (ramp.length - 1);
   const i = Math.min(ramp.length - 2, Math.floor(x)), f = x - i;
   return ramp[i].map((c, k) => Math.round(c + (ramp[i + 1][k] - c) * f));
 }
-export const rampCSS = () => `linear-gradient(90deg, ${(dark() ? RAMP_DARK : RAMP_LIGHT).join(", ")})`;
+export const rampCSS = (up = false) => `linear-gradient(90deg, ${(up ? [...rampOf(true)].reverse() : rampOf(false)).join(", ")})`;
+/** The largest movement the plan is coloured to, m: the design life's, or now's if that is more. */
+export const planScale = (grid) => Math.max(1e-6, grid.scale?.plan || 0, Math.abs(grid.min), Math.abs(grid.max));
 
 /** Round contour levels (in mm) between 0 and max. */
 export function levels(maxMM, n = 8) {
@@ -81,12 +88,12 @@ export function drawPlan(canvas, project, grid, opts = {}) {
   ctx.clearRect(0, 0, rect.width, rect.height);
   if (!grid) return null;
   const g = grid.g, F = frame(canvas, g);
-  const maxMM = Math.max(1e-9, grid.max * 1000);
+  const maxMM = planScale(grid) * 1000;
 
   // the map, smoothed by drawing the grid as a small image scaled up
-  const img = new ImageData(g.nx, g.ny);
+  const img = new ImageData(g.nx, g.ny), down = rampOf(false).map(hex), up = rampOf(true).map(hex);
   for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) {
-    const [r, gg, b] = colourAt((grid.values[j * g.nx + i] * 1000) / maxMM);
+    const [r, gg, b] = colourAt((grid.values[j * g.nx + i] * 1000) / maxMM, grid.values[j * g.nx + i] < 0 ? up : down);
     const k = ((g.ny - 1 - j) * g.nx + i) * 4;
     img.data[k] = r; img.data[k + 1] = gg; img.data[k + 2] = b; img.data[k + 3] = 255;
   }
@@ -106,7 +113,7 @@ export function drawPlan(canvas, project, grid, opts = {}) {
   ctx.restore();
 
   // contours, labelled in mm
-  const lv = levels(maxMM);
+  const lv = levels(maxMM).flatMap((v) => (grid.min < 0 ? [v, -v] : [v]));
   const mm = Array.from(grid.values, (v) => v * 1000);
   const gx = (i) => F.X(g.x1 + ((g.x2 - g.x1) * i) / (g.nx - 1)), gy = (j) => F.Y(g.y1 + ((g.y2 - g.y1) * j) / (g.ny - 1));
   ctx.lineWidth = 1;
@@ -114,7 +121,7 @@ export function drawPlan(canvas, project, grid, opts = {}) {
   const placed = [];
   for (const L of lv) {
     const segs = contour(mm, g.nx, g.ny, L);
-    const strong = L / maxMM > 0.55;
+    const strong = Math.abs(L) / maxMM > 0.55;
     ctx.strokeStyle = strong !== dark() ? "rgba(255,255,255,.75)" : "rgba(11,11,11,.45)";
     ctx.beginPath();
     for (const [[i1, j1], [i2, j2]] of segs) { ctx.moveTo(gx(i1), gy(j1)); ctx.lineTo(gx(i2), gy(j2)); }
@@ -172,6 +179,23 @@ export function drawPlan(canvas, project, grid, opts = {}) {
     const [bx, by] = s.along === "x" ? [F.X(s.a2) - 10, F.Y(s.at) - 9] : [F.X(s.at) + 10, F.Y(s.a1) - 10];
     ctx.textAlign = "right"; ctx.fillText("A′", bx, by);
   }
+
+  // boreholes and cone tests
+  ctx.font = "600 10px system-ui, sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  const mark = (o, i, cone) => {
+    const x = F.X(+o.x || 0), y = F.Y(+o.y || 0), r = 5, label = o.name || `${cone ? "CPT" : "BH"}${i + 1}`;
+    if (x < F.ox || x > F.ox + F.w || y < F.oy || y > F.oy + F.h) return;
+    ctx.fillStyle = css("--surface"); ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    if (cone) { ctx.moveTo(x - r, y - r * 0.8); ctx.lineTo(x + r, y - r * 0.8); ctx.lineTo(x, y + r); ctx.closePath(); } else ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    if (!cone) { ctx.fillStyle = css("--ink"); ctx.beginPath(); ctx.moveTo(x, y); ctx.arc(x, y, r, 0, Math.PI / 2); ctx.closePath(); ctx.moveTo(x, y); ctx.arc(x, y, r, Math.PI, Math.PI * 1.5); ctx.closePath(); ctx.fill(); }
+    const w = ctx.measureText(label).width + 6;
+    ctx.fillStyle = css("--surface"); ctx.globalAlpha = 0.85; ctx.fillRect(x + 8, y - 7, w, 14); ctx.globalAlpha = 1;
+    ctx.fillStyle = css("--ink"); ctx.fillText(label, x + 11, y);
+  };
+  (project.boreholes || []).forEach((h, i) => mark(h, i, false));
+  (project.cpts || []).forEach((c, i) => mark(c, i, true));
 
   // query point
   if (opts.query) {

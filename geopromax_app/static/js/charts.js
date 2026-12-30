@@ -3,6 +3,7 @@
 // and they print as they are in the report.
 
 import { layerTops } from "../engine/settlement.js";
+import { profileAt } from "../engine/ground.js";
 import { contour, levels } from "./plan.js";
 import { grossPressure, outline, foundingDepth, equivalentRaft } from "../engine/stress.js";
 
@@ -34,20 +35,28 @@ export function timeChart(curve, opts = {}) {
   const W = 640, H = 300, L = 54, R = 16, T = 16, B = 40;
   if (!curve?.length) return "";
   const t1 = curve[0].t, t2 = curve[curve.length - 1].t;
-  const smax = Math.max(1e-6, ...curve.map((p) => p.total)) * 1000 * 1.08;
+  // heave is drawn upwards, above the zero line
+  const all = curve.flatMap((p) => [p.total, p.immediate, p.immediate + p.primary]), top = Math.min(0, ...all) * 1080, smax = Math.max(top < 0 ? 0 : 1e-3, ...all.map((v) => v * 1080));
   const X = (t) => L + ((Math.log10(t) - Math.log10(t1)) / (Math.log10(t2) - Math.log10(t1))) * (W - L - R);
-  const Y = (s) => T + (s / smax) * (H - T - B);
+  const Y = (s) => T + ((s - top) / (smax - top)) * (H - T - B);
   const path = (key) => curve.map((p, i) => `${i ? "L" : "M"}${X(p.t).toFixed(1)},${Y(p[key] * 1000).toFixed(1)}`).join("");
   const stackPrimary = curve.map((p, i) => `${i ? "L" : "M"}${X(p.t).toFixed(1)},${Y((p.immediate + p.primary) * 1000).toFixed(1)}`).join("");
   let g = "";
-  for (const v of ticks(0, smax)) g += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)"/><text x="${L - 6}" y="${Y(v) + 3}" text-anchor="end">${n(v, 1)}</text>`;
+  for (const v of ticks(top, smax)) g += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)"/><text x="${L - 6}" y="${Y(v) + 3}" text-anchor="end">${n(v, 1)}</text>`;
   for (let e = Math.ceil(Math.log10(t1)); e <= Math.floor(Math.log10(t2)); e++) {
     const t = 10 ** e;
     g += `<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${H - B}" stroke="var(--grid)"/><text x="${X(t)}" y="${H - B + 14}" text-anchor="middle">${t >= 1 ? t : t.toString()}</text>`;
     for (let k = 2; k < 10; k++) if (t * k < t2) g += `<line x1="${X(t * k)}" x2="${X(t * k)}" y1="${H - B}" y2="${H - B + 3}" stroke="var(--axis)"/>`;
   }
+  if (top < 0) g += `<line x1="${L}" x2="${W - R}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--axis)"/>`;
   let marks = "";
-  for (const s of opts.stages || []) if (s.t > t1 && s.t < t2) marks += `<line x1="${X(s.t)}" x2="${X(s.t)}" y1="${T}" y2="${H - B}" stroke="var(--series-4)" stroke-dasharray="3 3"/><text x="${X(s.t) + 3}" y="${T + 10}" style="fill:var(--series-4)">stage</text>`;
+  let lastLabel = -Infinity;
+  for (const s of opts.stages || []) if (s.t > t1 && s.t < t2) {
+    // Two stages close together share one label rather than writing over each other.
+    const room = X(s.t) - lastLabel > 48;
+    if (room) lastLabel = X(s.t);
+    marks += `<line x1="${X(s.t)}" x2="${X(s.t)}" y1="${T}" y2="${H - B}" stroke="var(--series-4)" stroke-dasharray="3 3"/>${room ? `<text x="${X(s.t) + 3}" y="${T + 10}" style="fill:var(--series-4)">change</text>` : ""}`;
+  }
   if (opts.t && opts.t >= t1 && opts.t <= t2) {
     const now = opts.now;
     marks += `<line x1="${X(opts.t)}" x2="${X(opts.t)}" y1="${T}" y2="${H - B}" stroke="var(--series-2)"/>`;
@@ -89,18 +98,20 @@ export function depthChart(project, res, mode = "stress") {
     ];
     xlabel = "Vertical stress (kPa)";
   }
-  xmax = Math.max(1e-6, ...rows.flatMap((r) => series.map((s) => s.f(r)).filter(Number.isFinite))) * 1.08;
-  const X = (v) => L + (v / xmax) * (W - L - R), Y = (z) => T + (z / D) * (H - T - B);
+  const vals = rows.flatMap((r) => series.map((s) => s.f(r)).filter(Number.isFinite)), xmin = Math.min(0, ...vals) * 1.08;
+  xmax = Math.max(xmin < 0 ? 0 : 1e-6, ...vals) * 1.08;
+  const X = (v) => L + ((v - xmin) / (xmax - xmin)) * (W - L - R), Y = (z) => T + (z / D) * (H - T - B);
   let bands = "";
   project.layers.forEach((l, i) => {
     bands += `<rect x="${L}" y="${Y(tops[i])}" width="${W - L - R}" height="${Y(tops[i] + +l.thickness) - Y(tops[i])}" fill="${soilColour(l, i)}" opacity="0.16"/>`;
     bands += `<line x1="${L}" x2="${W - R}" y1="${Y(tops[i])}" y2="${Y(tops[i])}" stroke="var(--axis)"/>`;
-    bands += `<text x="${W - R - 4}" y="${Y(tops[i]) + 12}" text-anchor="end" style="fill:var(--ink-2)">${esc(l.name)}</text>`;
+    if (Y(tops[i] + +l.thickness) - Y(tops[i]) > 9) bands += `<text x="${W - R - 4}" y="${Y(tops[i]) + 12}" text-anchor="end" style="fill:var(--ink-2)">${esc(l.name)}</text>`;
   });
   const wt = +project.waterTable;
   if (wt < D) bands += `<line x1="${L}" x2="${W - R}" y1="${Y(wt)}" y2="${Y(wt)}" stroke="var(--series-1)" stroke-dasharray="6 3"/><text x="${L + 4}" y="${Y(wt) - 3}" style="fill:var(--series-1)">▽ water table</text>`;
   let g = "";
-  for (const v of ticks(0, xmax)) g += `<line x1="${X(v)}" x2="${X(v)}" y1="${T}" y2="${H - B}" stroke="var(--grid)"/><text x="${X(v)}" y="${T - 6}" text-anchor="middle">${n(v, 1)}</text>`;
+  if (xmin < 0) bands += `<line x1="${X(0)}" x2="${X(0)}" y1="${T}" y2="${H - B}" stroke="var(--axis)"/>`;
+  for (const v of ticks(xmin, xmax)) g += `<line x1="${X(v)}" x2="${X(v)}" y1="${T}" y2="${H - B}" stroke="var(--grid)"/><text x="${X(v)}" y="${T - 6}" text-anchor="middle">${n(v, 1)}</text>`;
   for (const z of ticks(0, D)) g += `<text x="${L - 6}" y="${Y(z) + 3}" text-anchor="end">${n(z, 1)}</text>`;
   let lines = "";
   for (const s of series) {
@@ -128,8 +139,10 @@ export function depthChart(project, res, mode = "stress") {
 export function sectionView(project, sec, data, box, opts = {}) {
   const W = Math.max(320, box.width), H = Math.max(260, box.height);
   const tops = layerTops(project.layers);
-  const D = Math.max(1, tops.length ? tops[tops.length - 1] + (+project.layers[project.layers.length - 1].thickness || 0) : 10);
   const a1 = sec.a1, a2 = sec.a2;
+  // with boreholes the layers slope along the section: the profile is read at many points of it
+  const cuts = (project.boreholes || []).length ? Array.from({ length: 97 }, (_, i) => { const u = a1 + ((a2 - a1) * i) / 96, layers = sec.along === "x" ? profileAt(project, u, sec.at) : profileAt(project, sec.at, u); return { u, tops: layerTops(layers), h: layers.map((l) => l.thickness) }; }) : null;
+  const D = Math.max(1, cuts ? Math.max(...cuts.map((c) => c.tops.at(-1) + c.h.at(-1))) : tops.length ? tops[tops.length - 1] + (+project.layers[project.layers.length - 1].thickness || 0) : 10);
   const L = 48, R = 16, T = opts.titles ? 100 : 136, B = 30;
   const sx = (W - L - R) / (a2 - a1);
   const sz = Math.min((H - T - B) / D, sx * 3);
@@ -137,7 +150,15 @@ export function sectionView(project, sec, data, box, opts = {}) {
   const bottom = Z(D);
   let s = "";
   // soils
-  project.layers.forEach((l, i) => {
+  if (cuts) project.layers.forEach((l, i) => {
+    const line = (f) => cuts.map((c) => `${X(c.u).toFixed(1)},${Z(f(c)).toFixed(1)}`);
+    s += `<path d="M${line((c) => c.tops[i]).join("L")}L${line((c) => c.tops[i] + c.h[i]).reverse().join("L")}Z" fill="${soilColour(l, i)}" fill-opacity="0.55" stroke="var(--ink-2)" stroke-opacity="0.35" stroke-width="0.8"/>`;
+    // the name where the section starts, or where the layer is thickest if it is not there yet
+    const k = cuts[2].h[i] * sz > 16 ? 0 : cuts.reduce((b, c, j) => (c.h[i] > cuts[b].h[i] + 1e-9 ? j : b), 0), at = cuts[Math.min(k, 84)];
+    const low = Math.max(...cuts.slice(Math.min(k, 84), Math.min(k, 84) + 12).map((c) => c.tops[i]));
+    if (at.h[i] * sz > 12) s += `<text x="${X(at.u) + 6}" y="${Z(low) + 13}" style="fill:var(--ink);font-weight:600">${esc(l.name)}</text>`;
+  });
+  else project.layers.forEach((l, i) => {
     s += `<rect x="${L}" y="${Z(tops[i])}" width="${W - L - R}" height="${Math.max(0, Z(tops[i] + +l.thickness) - Z(tops[i]))}" fill="${soilColour(l, i)}" opacity="0.55"/>`;
     s += `<text x="${L + 6}" y="${Z(tops[i]) + 14}" style="fill:var(--ink);font-weight:600">${esc(l.name)}</text>`;
     if (Z(tops[i] + +l.thickness) - Z(tops[i]) > 34) s += `<text x="${L + 6}" y="${Z(tops[i]) + 26}" style="fill:var(--ink-2)">${n(+l.thickness, 1)} m${l.consolidating ? " · consolidates" : ""}</text>`;
@@ -212,12 +233,12 @@ export function sectionView(project, sec, data, box, opts = {}) {
   s += `<line x1="${L}" x2="${W - R}" y1="${ground}" y2="${ground}" stroke="var(--ink)" stroke-width="1.5"/>`;
   // settled ground surface, exaggerated
   if (data?.line && data.xs) {
-    const smax = Math.max(1e-9, ...data.line);
+    const far = data.line.reduce((a, v) => (Math.abs(v) > Math.abs(a) ? v : a), 0), smax = Math.max(1e-6, data.scale?.line || 0, Math.abs(far));
     const ex = Math.max(1, (0.35 * (T - 10)) / (smax * sz));
     const d = data.xs.map((u, i) => `${i ? "L" : "M"}${X(u).toFixed(1)},${(ground + data.line[i] * sz * ex).toFixed(1)}`).join("");
     s += `<path d="${d}" fill="none" stroke="var(--critical)" stroke-width="2.2"/>`;
-    const i = data.line.indexOf(smax);
-    s += `<text x="${X(data.xs[i]) + 6}" y="${ground + smax * sz * ex + 14}" style="fill:var(--critical);font-weight:600">${n(smax * 1000, 0)} mm</text>`;
+    const i = Math.max(0, data.line.indexOf(far));
+    s += `<text x="${X(data.xs[i]) + 6}" y="${ground + far * sz * ex + (far < 0 ? -8 : 14)}" style="fill:var(--critical);font-weight:600">${n(far * 1000, 0)} mm</text>`;
     if (opts.titles) s += `<text x="${W - R}" y="${18}" text-anchor="end" style="fill:var(--muted)">Settled ground in red, drawn ${ex >= 10 ? Math.round(ex) : n(ex, 1)}× deeper than scale</text>`;
     sec.exaggeration = ex;
   }
@@ -229,6 +250,28 @@ export function sectionView(project, sec, data, box, opts = {}) {
     s += `<text x="${L}" y="${34}" style="fill:var(--series-2)">Orange lines: Δσ as a share of the largest stress increase on the section</text>`;
   }
   return `<svg class="section" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Cross-section">${s}</svg>`;
+}
+
+/**
+ * Several quantities against depth, side by side over the same soil: `panels` is
+ * [{ title, max, lines: [{ at, text, col }], col, steps?, pts: [[value, depth], ...] }] (a null value breaks the line),
+ * `bands` [{ top, bottom, colour, name }].
+ */
+export function depthPanels(panels, bands, D, water, label) {
+  const W = 760, H = 420, L = 44, T = 40, B = 10, gap = 14, w = (W - L - 8 - gap * (panels.length - 1)) / panels.length, Y = (z) => T + (Math.min(z, D) / D) * (H - T - B);
+  let s = "";
+  for (const z of ticks(0, D, 8)) s += `<text x="${L - 6}" y="${Y(z) + 3}" text-anchor="end">${n(z, 1)}</text>`;
+  panels.forEach((p, i) => {
+    const x0 = L + i * (w + gap), X = (v) => x0 + (Math.max(0, Math.min(v, p.max)) / p.max) * w;
+    for (const b of bands) if (b.top < D) s += `<rect x="${x0}" y="${Y(b.top)}" width="${w}" height="${Y(b.bottom) - Y(b.top)}" fill="${b.colour}" opacity="0.28"/>${i === 0 && Y(b.bottom) - Y(b.top) > 13 ? `<text x="${x0 + w - 4}" y="${Y(b.top) + 12}" text-anchor="end" style="fill:var(--ink-2)">${esc(b.name)}</text>` : ""}`;
+    for (const v of ticks(0, p.max, 4)) s += `<line x1="${X(v)}" x2="${X(v)}" y1="${T}" y2="${H - B}" stroke="var(--grid)"/><text x="${X(v)}" y="${T - 5}" text-anchor="middle">${n(v, 2)}</text>`;
+    if (water < D) s += `<line x1="${x0}" x2="${x0 + w}" y1="${Y(water)}" y2="${Y(water)}" stroke="var(--water)" stroke-dasharray="6 3"/>`;
+    for (const l of p.lines || []) s += `<line x1="${X(l.at)}" x2="${X(l.at)}" y1="${T}" y2="${H - B}" stroke="${l.col || "var(--ink-2)"}" stroke-dasharray="4 3" stroke-width="1.4"/>${l.text ? `<text x="${X(l.at) + 4}" y="${H - B - 6}" style="fill:${l.col || "var(--ink-2)"}">${esc(l.text)}</text>` : ""}`;
+    let d = "", pen = false;
+    for (const [v, z] of p.pts) { if (v === null || z > D) { pen = false; continue; } d += `${pen ? "L" : "M"}${X(v).toFixed(1)},${Y(z).toFixed(1)}`; pen = true; }
+    s += `<path d="${d}" fill="none" stroke="${p.col || "var(--series-1)"}" stroke-width="1.8"/><rect x="${x0}" y="${T}" width="${w}" height="${H - T - B}" fill="none" stroke="var(--axis)"/><text x="${x0 + w / 2}" y="14" text-anchor="middle" style="fill:var(--ink);font-weight:600">${esc(p.title)}</text>`;
+  });
+  return `<svg class="chart tall" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}">${s}<text transform="translate(11 ${(T + H - B) / 2}) rotate(-90)" text-anchor="middle">Depth (m)</text></svg>`;
 }
 
 // Where a plan outline crosses the section line: [from, to] along the section, or null.

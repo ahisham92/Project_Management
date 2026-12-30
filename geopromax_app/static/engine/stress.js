@@ -4,8 +4,9 @@
 // pressure at a founding depth. A rectangle is solved exactly by the corner
 // method (superposing four signed rectangles that share a corner above the
 // field point), so a point outside a load is as exact as one inside it.
-// Circles, rings, rotated footings, polygons and embankment side slopes are
-// split into strips; the tests hold them to the closed forms.
+// A turned rectangle is solved exactly too, in its own axes. Circles, rings,
+// polygons and embankment side slopes are split into strips; the tests hold
+// them to the closed forms.
 //
 // A load founded at depth Df acts on the soil below Df as a surface load would
 // (the usual, slightly conservative, simplification). Net pressure takes off
@@ -41,6 +42,16 @@ export function westergaardCorner(B, L, z, nu = 0) {
   return Math.atan(1 / t) / (2 * Math.PI);
 }
 
+/** The 2 to 1 rule: the load spread evenly over its own shape, wider by the depth z. For whole rectangles and circles. */
+function spread(r, px, py, z) {
+  if (r.disc) {
+    const { x, y, R, first } = r.disc, Rz = R + z / 2; // the circle is one load, carried by the first of its strips
+    return first && Math.hypot(px - x, py - y) <= Rz + 1e-9 ? (R / Rz) ** 2 : 0;
+  }
+  const B = r.x2 - r.x1, L = r.y2 - r.y1;
+  return px >= r.x1 - z / 2 - 1e-9 && px <= r.x2 + z / 2 + 1e-9 && py >= r.y1 - z / 2 - 1e-9 && py <= r.y2 + z / 2 + 1e-9 ? (B * L) / ((B + z) * (L + z)) : 0;
+}
+
 function signedCorner(method, a, b, z, nu) {
   if (Math.abs(a) < EPS || Math.abs(b) < EPS) return 0;
   const f = method === "westergaard"
@@ -51,6 +62,11 @@ function signedCorner(method, a, b, z, nu) {
 
 /** Influence factor of the rectangle [x1,x2] x [y1,y2] at (px, py), z below it. */
 export function rectInfluence(method, r, px, py, z, nu) {
+  if (r.turn) { // a turned rectangle: look at the point in the rectangle's own axes
+    const { x, y, c, s } = r.turn, u = px - x, v = py - y;
+    px = u * c + v * s; py = v * c - u * s;
+  }
+  if (method === "2to1" && (r.whole || r.disc)) return spread(r, px, py, z);
   const a1 = r.x1 - px, a2 = r.x2 - px, b1 = r.y1 - py, b2 = r.y2 - py;
   return signedCorner(method, a2, b2, z, nu) - signedCorner(method, a1, b2, z, nu)
        - signedCorner(method, a2, b1, z, nu) + signedCorner(method, a1, b1, z, nu);
@@ -139,10 +155,10 @@ export function foundingDepth(l) {
 }
 
 /** The pressure that reaches the soil: gross, or net of the soil dug out
- *  (`overburden(z)` is the total vertical stress at depth z). */
+ *  (`overburden(z, load)` is the total vertical stress at depth z under it). */
 export function appliedPressure(l, overburden) {
   const q = grossPressure(l);
-  if (l.net && overburden && l.type !== "embankment" && l.type !== "pilegroup") return q - overburden(foundingDepth(l));
+  if (l.net && overburden && l.type !== "embankment" && l.type !== "pilegroup") return q - overburden(foundingDepth(l), l);
   return q;
 }
 
@@ -174,6 +190,16 @@ export function outline(l) {
   }
   if (l.type === "pilegroup") { const e = equivalentRaft(l); return [box(e.B / 2, e.L / 2), box(num(l.B) / 2, num(l.L) / 2)]; }
   return [box(num(l.B) / 2, num(l.L) / 2)];
+}
+
+/** Whether a plan point is inside a closed polygon. */
+export function insidePolygon(poly, [x, y]) {
+  let hit = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
+  }
+  return hit;
 }
 
 /** Where the load's centre is, for labels and "go to" buttons. */
@@ -225,15 +251,18 @@ function circleRects(x, y, R, q, zf, out) {
   }
 }
 
-/** The load as uniformly loaded rectangles: [{x1, x2, y1, y2, q, zf}]. */
+/** The load as uniformly loaded rectangles: [{x1, x2, y1, y2, q, zf}], with `turn` when it is in its own axes. */
 export function loadToRects(l, overburden) {
   const out = [];
   const q = appliedPressure(l, overburden), zf = foundingDepth(l);
   if (l.type === "field") {
     // every cell carries its own pressure; net pressure takes the same soil off each
-    const h = num(l.size) / 2, off = l.net && overburden ? overburden(zf) : 0;
+    const h = num(l.size) / 2, off = l.net && overburden ? overburden(zf, l) : 0;
     for (const [x, y, p] of fieldCells(l)) if (h > 0 && p - off) out.push({ x1: x - h, x2: x + h, y1: y - h, y2: y + h, q: p - off, zf });
-  } else if (l.type === "circle") circleRects(num(l.x), num(l.y), num(l.R), q, zf, out);
+  } else if (l.type === "circle") {
+    circleRects(num(l.x), num(l.y), num(l.R), q, zf, out);
+    out.forEach((r, i) => { r.disc = { x: num(l.x), y: num(l.y), R: num(l.R), first: i === 0 }; });
+  }
   else if (l.type === "ring") {
     circleRects(num(l.x), num(l.y), num(l.R), q, zf, out);
     circleRects(num(l.x), num(l.y), Math.min(num(l.Ri), num(l.R)), -q, zf, out);
@@ -254,8 +283,14 @@ export function loadToRects(l, overburden) {
     }
   } else {
     // rectangles (footings, rafts, buildings, the equivalent raft of a pile group) and polygons
+    if (l.type !== "polygon" && num(l.angle) % 180) {
+      const e = l.type === "pilegroup" ? equivalentRaft(l) : { B: num(l.B), L: num(l.L) };
+      if (e.B > 0 && e.L > 0 && q) out.push({ x1: -e.B / 2, x2: e.B / 2, y1: -e.L / 2, y2: e.L / 2, q, zf, whole: true, turn: { x: num(l.x), y: num(l.y), c: Math.cos(rad(l)), s: Math.sin(rad(l)) } });
+      return out;
+    }
     const o = outline(l);
     if (o.length) polygonRects(o[0], q, zf, out);
+    if (l.type !== "polygon") for (const r of out) r.whole = true;
   }
   return out;
 }

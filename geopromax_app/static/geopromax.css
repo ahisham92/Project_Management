@@ -375,9 +375,9 @@ textarea.pts { width: 100%; font: 0.8125rem/1.45 ui-monospace, SFMono-Regular, M
 .verdict .lines b { color: var(--ink); }
 .verdict.pass .fos { color: var(--good-ink); }
 .verdict.fail .fos { color: var(--critical); }
-.vbtn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; font: inherit; font-size: 0.75rem; font-weight: 500;
+.vbtn { background: transparent; border: 0; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; font: inherit; font-size: 0.75rem; font-weight: 500;
   color: var(--ink-2); cursor: pointer; }
-.vbtn[aria-pressed="true"] { color: var(--series-1); }
+.vbtn[aria-pressed="true"] { color: var(--series-1); font-weight: 600; }
 .vbtn svg { width: 14px; height: 14px; }
 .busy { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 0.75rem; color: var(--ink-2); }
 .spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--grid); border-top-color: var(--series-1); animation: spin .8s linear infinite; }
@@ -393,7 +393,7 @@ textarea.pts { width: 100%; font: 0.8125rem/1.45 ui-monospace, SFMono-Regular, M
   border-bottom: 2px solid transparent; cursor: pointer; white-space: nowrap; }
 .dtabs button[aria-selected="true"] { color: var(--ink); font-weight: 500; border-bottom-color: var(--series-1); }
 .dpanel { padding: 12px 0; }
-.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 8px; }
 .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; }
 .kpi .k { font-size: 0.6875rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 500; }
 .kpi .v { font-size: 1.25rem; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
@@ -563,7 +563,9 @@ svg.chart.tall { max-width: 640px; }
 .kpi.main.bad { border-color: var(--critical); box-shadow: 0 0 0 1px var(--critical) inset; }
 .gridform { border: 1px dashed var(--border); border-radius: 10px; padding: 6px 10px; background: var(--raised); }
 .gridform > summary { cursor: pointer; font-size: 0.8125rem; font-weight: 600; color: var(--ink-2); padding: 2px 0; }
-.gridform[open] { display: grid; gap: 8px; padding-bottom: 10px; }
+.gridform[open] { padding-bottom: 10px; }
+.gridform > :not(summary) { margin-top: 8px; }
+table.tight td:first-child { min-width: 96px; }
 .gridform .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; align-items: end; }
 .gridform .two .f { grid-template-columns: minmax(0, 1fr); gap: 3px; }
 .checks .bad-text { color: var(--critical); font-weight: 600; }

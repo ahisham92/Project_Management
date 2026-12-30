@@ -2,7 +2,8 @@
 // the section. Each grid point's result is kept, so moving the time slider only
 // re-reads them (fast) instead of solving the stresses again.
 
-import { computePoint, settlementAt, prepare, stressSection, foundationResults, summarize, betweenFoundations } from "../engine/settlement.js";
+import { computePoint, settlementAt, prepare, stressSection, foundationResults, summarize, betweenFoundations, gridSubLayers } from "../engine/settlement.js";
+import { springs } from "../engine/ssi.js";
 
 let kept = null; // { id, g, project, found, points: [result], line: {xs, results} }
 
@@ -37,14 +38,19 @@ self.onmessage = (ev) => {
     if (m.kind === "grid") {
       const { project: p, g, section } = m;
       const stages = prepare(p);
-      // the same sub-layers as the query point (within reason), so the plan and the headline agree
-      const subLayers = m.sub || 10;
       kept = { id: m.id, g, project: p, points: null, line: null, life: m.life };
       // the foundations first: the verdict comes from them
-      kept.found = foundationResults(p, { stages, subLayers }).map((f) => (f.off ? f : {
+      kept.found = foundationResults(p, { stages }).map((f) => (f.off ? f : {
         ...f, centre: strip(f.centre), edges: f.edges.map((e) => ({ ...e, res: strip(e.res) })), rigid: f.rigid && f.rigid.map((r) => ({ ...r, res: strip(r.res) })),
       }));
-      self.postMessage({ id: m.id, kind: "found", ...foundations(m.t, m.life) });
+      const live = kept.found.filter((f) => !f.off);
+      const solved = { subLayers: Math.max(0, ...live.map((f) => f.subLayers)), rough: live.filter((f) => !f.converged).map((f) => ({ name: f.load.name, change: f.change })) };
+      self.postMessage({ id: m.id, kind: "found", solved, ...foundations(m.t, m.life) });
+      // the springs for SAFE, when a raft's pressures have been brought in
+      const raft = p.loads.find((l) => l.type === "field");
+      if (raft && raft.on !== false) self.postMessage({ id: m.id, kind: "springs", list: springs(p, raft, m.life, { stages }) });
+      // the plan with as many sub-layers as the foundations needed (within reason), so it agrees with the headline
+      const subLayers = gridSubLayers(p, solved.subLayers);
       const points = new Array(g.nx * g.ny);
       for (let j = 0; j < g.ny; j++) {
         const y = g.y1 + ((g.y2 - g.y1) * j) / (g.ny - 1);
@@ -64,7 +70,10 @@ self.onmessage = (ev) => {
       }
       const bulbs = stressSection(p, section.along, section.at, section.a1, section.a2, section.depth, 61, 41);
       kept.points = points; kept.line = { xs, results };
-      self.postMessage({ id: m.id, kind: "grid", g, xs, bulbs, ...values(m.t) });
+      // the plan and the section are drawn to the scale of the design life, so they grow as time plays
+      const end = values(m.life), span = (v) => v.reduce((a, x) => Math.max(a, Math.abs(x)), 0);
+      kept.scale = { plan: span(end.values), line: span(end.line) };
+      self.postMessage({ id: m.id, kind: "grid", g, xs, bulbs, scale: kept.scale, ...values(m.t) });
     } else if (m.kind === "time" && kept && kept.points) {
       self.postMessage({ id: m.id, kind: "time", g: kept.g, xs: kept.line.xs, ...values(m.t), found: foundations(m.t, kept.life) });
     }

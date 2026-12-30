@@ -3,6 +3,9 @@
 
 import { boussinesqCorner, westergaardCorner, buildRects, deltaSigma, equivalentRaft } from "./stress.js";
 import { factors, netUltimate, bearingCheck, pileCapacity, alphaClay } from "./bearing.js";
+import { priebe, columnFactor, janbuStrain } from "./improve.js";
+import { CONE, BLOWS, liquefactionAt, cleanSand, csr, rd } from "./liquefaction.js";
+import { schmertmann, burlandBurbidge } from "./empirical.js";
 import { degreeOfConsolidation, computePoint, computeConverged, settlementAt, radialDegree, layerDegree, foundationSummary } from "./settlement.js";
 
 // Numerical integration of a point-load solution over a rectangle (midpoint rule).
@@ -187,6 +190,68 @@ export function runChecks() {
     const b = pileCapacity(sd, 0, L, d, "bored");
     add("Piles", "Shaft of a bored pile in sand, φ' = 35°", "½·K·γ·L²·tanδ·π·d, K = 0.7", 0.5 * 0.7 * 18 * L * L * Math.tan((35 * Math.PI) / 180) * per, b.shaft, 0.005 * b.shaft, "kN");
     add("Piles", "Toe of the same pile", "½·Nq·σ'v·π·d²/4, Nq = 50", 0.5 * 50 * 180 * area, b.base, 0.01, "kN");
+  }
+  {
+    // a preload left on for good, then taken off: the clay has carried the most of it and swells back along Cr
+    const L = [clay()], on = { ...wide(50), t1: 500 }, s0 = 2 * (18 - 9.81);
+    const p = { waterTable: 0, subLayers: 1, layers: L, loads: [on] };
+    const cc = 2 * 0.3 * Math.log10((s0 + 50) / s0), back = 2 * 0.05 * Math.log10((s0 + 50) / s0);
+    add("Stages", "Preload of 50 kPa taken off after it has done its work", "(Cc − Cr)·H/(1+e0)·log(σ'f/σ'0)", cc - back, computePoint(p, 0, 0).primary, 1e-5, "m");
+    // reloading to 30 kPa stays on Cr
+    p.loads = [on, { ...wide(30), t0: 600 }];
+    add("Stages", "The same clay loaded again to 30 kPa", "back along Cr from the unloaded state", cc - back + 2 * 0.05 * Math.log10((s0 + 30) / s0), computePoint(p, 0, 0).primary, 1e-5, "m");
+    // taken off at t50: the clay has got halfway in strain, and keeps no more than that
+    p.loads = [{ ...wide(50), t1: (0.197 * 4) / 2 }];
+    const sr = s0 * 10 ** ((0.5 * cc) / 0.6);
+    add("Stages", "The same preload taken off at 50% consolidation", "half the strain, less its rebound on Cr", 0.5 * cc - 0.1 * Math.log10(sr / s0), computePoint(p, 0, 0).primary, 2e-4, "m");
+  }
+  {
+    const p = { waterTable: 0, water: [{ t: 1, depth: 3 }], subLayers: 200, loads: [], layers: [{ name: "Sand", thickness: 10, gamma: 18, gammaSat: 20, E: 20000, nu: 0, consolidating: false }] };
+    // at depth z the effective stress grows by (9.81 − 2)·min(z, 3)
+    add("Stages", "Water lowered 3 m in 10 m of sand", "(γw − (γsat − γ))·(3²/2 + 3·7) / E", (7.81 * (4.5 + 21)) / 20000, computePoint(p, 0, 0).immediate, 1e-6, "m");
+  }
+  {
+    const d = buildRects([{ type: "rect", x: 0, y: 0, B: 2, L: 3, q: 100 }, { type: "circle", x: 50, y: 0, R: 2, q: 100 }]);
+    add("Stress", "2 to 1 rule, 2 × 3 m footing at 2 m", "q·B·L / ((B+z)(L+z))", 600 / 20, deltaSigma(d, 0, 0, 2, "2to1"), 1e-9, "kPa");
+    add("Stress", "2 to 1 rule, circle of 2 m radius at 2 m", "q·R² / (R + z/2)²", 400 / 9, deltaSigma(d, 50, 0, 2, "2to1"), 1e-9, "kPa");
+  }
+  {
+    // Kac = tan²(45° − 40°/2) = 0.2174; f(1/3) form of the factor written out
+    const a = 0.25, f = ((2 / 3) * (1 - a)) / (1 / 3 + a), Kac = (1 - Math.sin((40 * Math.PI) / 180)) / (1 + Math.sin((40 * Math.PI) / 180));
+    add("Improvement", "Stone columns, Ac/A = 0.25, φ = 40°", "1 + a·[(½ + f)/(Kac·f) − 1], Priebe (1995)", 1 + a * ((0.5 + f) / (Kac * f) - 1), priebe(a, 40), 1e-9);
+    const c = { on: true, spacing: 1.5, dia: 0.8, pattern: "square", phi: 40 };
+    const p = { waterTable: 0, subLayers: 1, layers: [clay()], loads: [wide(50)] }, q = { ...p, layers: [clay({ columns: c })] };
+    add("Improvement", "Clay between columns settles less by that factor", "untreated / n", computePoint(p, 0, 0).primary / columnFactor(c, 0), computePoint(q, 0, 0).primary, 1e-9, "m");
+  }
+  {
+    add("Settlement", "Janbu, m = 200, j = 0.5, from 50 to 200 kPa", "[√2 − √½] / (m·j)", (Math.SQRT2 - Math.SQRT1_2) / 100, janbuStrain(200, 0.5, 50, 200), 1e-9);
+  }
+  {
+    // footings on uniform dry sand, by hand
+    const p = { waterTable: 50, layers: [{ name: "Sand", thickness: 20, gamma: 18, gammaSat: 20, E: 30000, nu: 0.3, consolidating: false, qc: 10, N: 20 }] };
+    const pad = { type: "pad", x: 0, y: 0, B: 2, L: 2, P: 800, Df: 1 };
+    // square: Iz from 0.1 to Ip at B/2 and to 0 at 2B, so its area is (0.1 + Ip)/2·1 + Ip/2·3
+    const dq = 182, Ip = 0.5 + 0.1 * Math.sqrt(dq / 36), area = (0.1 + Ip) / 2 + 1.5 * Ip;
+    add("Sand tests", "Schmertmann, 2 m footing, qc = 10 MPa, after 10 years", "C1·C2·Δq·ΣIz·Δz / (2.5·qc)", ((1 - 9 / dq) * 1.4 * dq * area) / 25000, schmertmann(p, pad, 10).s, 2e-5, "m");
+    add("Sand tests", "Burland and Burbidge, the same footing, N = 20, after 30 years", "(q' − ⅔σ'v0)·B^0.7·1.71/N^1.4·1.5", ((200 - 12) * 2 ** 0.7 * 1.71 * 1.5) / 20 ** 1.4 / 1000, burlandBurbidge(p, pad, 30).s, 1e-6, "m");
+  }
+  {
+    // clay 2 m thick at one borehole and 6 m at the other: 3 m a quarter of the way, Δσ = 50 kPa, mv = 0.4 m²/MN
+    const p = { waterTable: 0, subLayers: 4, boreholes: [{ x: 0, y: 0 }, { x: 20, y: 0 }], layers: [clay({ model: "mv", mv: 0.4, bh: [2, 6] })], loads: [wide(50)] };
+    add("Boreholes", "Clay 2 m thick at one borehole and 6 m at another, a quarter of the way", "mv·Δσ·3 m", (0.4 / 1000) * 50 * 3, computePoint(p, 5, 0).primary, 1e-6, "m");
+  }
+  {
+    // the SPT and the cone forms were fitted apart, and meet through relative density: Dr = √(N/46) = 0.478·q^0.264 − 1.063
+    const N = 14, q = ((Math.sqrt(N / 46) + 1.063) / 0.478) ** (1 / 0.264);
+    add("Liquefaction", "Resistance at the same density, cone against SPT (N1,60 = 14)", "Boulanger and Idriss (2014), their SPT curve", BLOWS.crr(N), CONE.crr(q), 0.012);
+    add("Liquefaction", "Limiting shear strain at the same density", "Idriss and Boulanger (2008), 1.859·(1.1 − √(N/46))³", 1.859 * (1.1 - Math.sqrt(N / 46)) ** 3, CONE.limit(q), 0.002);
+    // σ'v = 1 atm and M = 7.5: no corrections, so the safety factor is the curve over the stress ratio
+    const z = 5, sv = 90, se = 60;
+    add("Liquefaction", "Stress ratio at 5 m, 0.25 g, M 7.5", "0.65·(σv/σ'v)·a·rd", 0.65 * 1.5 * 0.25 * rd(z, 7.5), csr(z, sv, se, 0.25, 7.5), 1e-9);
+    const loose = { waterTable: 0, quake: { M: 7.5, amax: 0.5 }, layers: [{ name: "Sand", thickness: 4, gamma: 19, gammaSat: 19, N: 5, FC: 0, consolidating: false }] };
+    // far below a safety of 1 the shear strain is over 8%, so each slice strains by 1.5·exp(−0.369·√N1)·0.08
+    const hand = Array.from({ length: 16 }, (_, i) => { const s = Math.max(1, (19 - 9.81) * (i + 0.5) * 0.25); return 1.5 * Math.exp(-0.369 * Math.sqrt(cleanSand(BLOWS, 5, s, 0))) * 0.08 * 0.25; }).reduce((a, b) => a + b, 0);
+    add("Liquefaction", "4 m of very loose sand, strongly shaken", "Σ 1.5·exp(−0.369·√N1)·8%·Δz", hand, liquefactionAt(loose, 0, 0).s, 1e-6, "m");
   }
   return out;
 }

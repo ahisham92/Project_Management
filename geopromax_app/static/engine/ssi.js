@@ -21,7 +21,7 @@ export function parseDelimited(text) {
   if (!lines.length) return [];
   const count = (ch) => lines.slice(0, 8).reduce((a, l) => a + l.split(ch).length - 1, 0);
   const sep = count("\t") > 0 ? "\t" : count(";") > count(",") ? ";" : ",";
-  return lines.map((line) => {
+  const rows = lines.map((line) => {
     const out = [];
     let cur = "", quoted = false;
     for (let i = 0; i < line.length; i++) {
@@ -34,6 +34,18 @@ export function parseDelimited(text) {
     out.push(cur.trim());
     return out;
   });
+  return decimalCommas(rows, sep) ? rows.map((r) => r.map((c) => (/^[-+]?[\d.]*,\d+(e[-+]?\d+)?$/i.test(c) ? c.replace(/\./g, "").replace(",", ".") : c))) : rows;
+}
+
+// "101,5" is a hundred and one and a half where Windows writes decimals with a comma, and "1,015"
+// is a thousand where it does not. One cell that can only be read one way settles it for the
+// table; failing that, a file separated by semicolons comes from a comma-decimal Windows.
+function decimalCommas(rows, sep) {
+  if (sep === ",") return false;
+  const cells = rows.flat().filter((c) => /^[-+]?[\d.,]+(e[-+]?\d+)?$/i.test(c));
+  const comma = cells.some((c) => /^[-+]?\d+,(\d{1,2}|\d{4,})(e|$)/i.test(c) || /^[-+]?0,\d+/.test(c) || /\.\d{3},\d+/.test(c));
+  const point = cells.some((c) => /^[-+]?\d*\.(\d{1,2}|\d{4,})(e|$)/i.test(c) || /^[-+]?0?\.\d+/.test(c) || /,\d{3}(,\d{3})+/.test(c) || /,\d{3}\.\d*/.test(c));
+  return comma !== point ? comma : sep === ";" && !point && cells.some((c) => c.includes(","));
 }
 
 const COLS = {
@@ -255,6 +267,9 @@ export function zonesOf(list, count = 5) {
   return { zones, of };
 }
 
+/** Whether a round's springs moved little enough: by the tolerance on average and three times it anywhere. */
+export const settled = (r, tol) => !!r && r.mean !== null && r.mean !== undefined && r.mean <= tol && r.max <= 3 * tol;
+
 /** One round of the loop, ready to keep in the project and to show. */
 export function round(project, load, t, before, opts = {}) {
   const list = springs(project, load, t, opts);
@@ -269,7 +284,7 @@ export function round(project, load, t, before, opts = {}) {
       kMin: live.length ? Math.min(...live.map((s) => s.k)) : 0, kMax: live.length ? Math.max(...live.map((s) => s.k)) : 0,
       kMean: live.length ? live.reduce((a, s) => a + s.k * s.p, 0) / live.reduce((a, s) => a + s.p, 0) : 0,
       mean: change ? change.mean : null, max: change ? change.max : null,
-      converged: !!change && change.mean <= tol && change.max <= 3 * tol,
+      converged: settled(change, tol),
     },
   };
 }
@@ -277,7 +292,7 @@ export function round(project, load, t, before, opts = {}) {
 // ---------------------------------------------------------------- tables for SAFE
 
 const q = (v) => (typeof v === "string" ? (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v) : Number.isFinite(v) ? String(+v.toPrecision(6)) : "");
-const csv = (rows) => rows.map((r) => r.map(q).join(",")).join("\r\n");
+const csv = (rows) => "\ufeff" + rows.map((r) => r.map(q).join(",")).join("\r\n");
 
 /** The soil properties to define in SAFE, and where each one goes, in the unit system asked for. */
 export function exportTables(list, size, zoning, unitsKey = "kN-m") {

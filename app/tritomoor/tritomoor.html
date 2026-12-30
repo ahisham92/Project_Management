@@ -247,6 +247,11 @@ body.rmin .navrail{top:92px;max-height:calc(100vh - 100px)}
 h2{font-family:var(--display);font-size:15px;margin:20px 0 8px;font-weight:600;color:var(--t0)}
 h2:first-child{margin-top:4px}
 h3{font-size:13.5px;font-weight:600}
+[hidden]#btnStop{display:none}
+.linkbtn{background:none!important;border:0!important;padding:0!important;min-height:0!important;height:auto!important;color:var(--acc-strong)!important;text-decoration:underline;font:inherit;cursor:pointer;display:inline!important}
+.issues ul{margin:4px 0 0;padding-left:18px}.issues li{margin:3px 0;font-size:12.5px}
+.checkbox-panel{border:1px solid var(--stroke);border-radius:6px;padding:7px 10px;margin:0 0 12px}.checkbox-panel summary{cursor:pointer;font-size:12.5px;font-weight:600}
+.scnbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;border:1px solid var(--stroke);border-radius:6px;padding:8px 10px;margin:0 0 12px;background:var(--acc-soft)}.scnbar span{flex:1 1 260px;font-size:12.5px}
 p.note{color:var(--t2);margin:4px 0 10px;max-width:78ch;font-size:12.5px}
 /* NoticeCard: an accent-outlined callout; warning ones in the warning role */
 p.note.warnnote,p.note.swnote{color:var(--t1);border:1px solid var(--warn);border-left-width:4px;background:var(--warn-soft);border-radius:var(--r);padding:8px 12px;max-width:none}
@@ -637,6 +642,8 @@ html[data-theme=dark] .tablewrap.ropechart{background:var(--paper)}
     <div class="qat" aria-label="Quick access">
       <button class="icon" data-qat="btnSave" title="Save project (Ctrl+S)" aria-label="Save project"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 2.5h9l2 2v9h-11z"/><path d="M5 2.5v3.5h5V2.5M5 13.5V9.5h6v4"/></svg></button>
       <button class="icon" data-qat="btnRun" title="Run analysis (Ctrl+Enter)" aria-label="Run analysis"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M4.5 2.8v10.4L13 8z"/></svg></button>
+      <button class="icon" id="btnUndo" title="Undo (Ctrl+Z)" aria-label="Undo" disabled><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5.5 2.5L2.5 5.5l3 3"/><path d="M2.5 5.5H9a4 4 0 010 8H5.5"/></svg></button>
+      <button class="icon" id="btnRedo" title="Redo (Ctrl+Y)" aria-label="Redo" disabled><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10.5 2.5l3 3-3 3"/><path d="M13.5 5.5H7a4 4 0 000 8h3.5"/></svg></button>
     </div>
     <button role="tab" data-rt="home" aria-selected="true">Home</button>
     <button role="tab" data-rt="view" aria-selected="false">View</button>
@@ -653,6 +660,7 @@ html[data-theme=dark] .tablewrap.ropechart{background:var(--paper)}
       </div><div class="rlabel">Project</div></div>
       <div class="rgroup"><div class="ritems">
         <button id="btnRun" class="rbig primary" title="Run every case of every loading condition (Ctrl+Enter)" data-kt="R"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12.5-7.5z"/></svg>Run analysis</button>
+        <button id="btnStop" class="rbig" title="Stop the run" hidden><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>Stop</button>
         <div class="rstack">
           <button class="rsmall" data-go="results"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 13.5h11M4 11V7M7 11V4M10 11V8M13 11V5.5"/></svg>Results</button>
           <button class="rsmall" data-go="scn"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M2 6.5h12M6 3v10"/></svg>Scenarios</button>
@@ -1798,7 +1806,7 @@ const MoorEngine = (() => {
   }
 
   // Levenberg-Marquardt on the scaled residual; variables are [X, Y, psi*Ls] per vessel
-  function equilibrium(M, x0, env, f, tol, driftCap) {
+  function equilibrium(M, x0, env, f, tol, driftCap, maxIt = 6000) {
     let drifted = 0;
     const h = 1e-4, maxStep = 2.0;
     const vars = [];
@@ -1810,7 +1818,7 @@ const MoorEngine = (() => {
     let x = x0.slice(), st = evaluate(M, x, env, f), r = rv(st), n = nrm(r), lam = 1e-4;
     let it = 0, kicks = 0;
     if (!N) return { x, st, ok: true, norm: 0, iters: 0 };
-    for (; it < 6000; it++) {
+    for (; it < maxIt; it++) {
       if (n <= tol) return { x, st, ok: true, norm: n, iters: it };
       const J = [];
       for (let i = 0; i < N; i++) J.push(new Array(N).fill(0));
@@ -1864,6 +1872,41 @@ const MoorEngine = (() => {
       }
     }
     return { x, st, ok: n <= tol, norm: n, iters: it };
+  }
+
+  // Second way to the equilibrium, used only where the search above stalls: a gap that opens and closes (a fender just
+  // touching, a line just slack) can leave it circling. Here the vessel drifts under the net force as if through thick
+  // water, in time steps taken implicitly that lengthen as the force dies away, so it comes to rest where the forces balance.
+  function settleByDrift(M, x0, env, f, tol, driftCap, maxIt = 500) {
+    const h = 1e-4, vars = [];
+    M.ships.forEach((sh, i) => { if (!(M.fixed && M.fixed[i])) vars.push(3 * i, 3 * i + 1, 3 * i + 2); });
+    const N = vars.length, sc = i => M.ships[Math.floor(i / 3)].Ls;
+    const rv = st => vars.map(k => k % 3 === 2 ? st.R[k] / sc(k) : st.R[k]);
+    const nrm = r => Math.sqrt(r.reduce((a, v) => a + v * v, 0));
+    let x = x0.slice(), st = evaluate(M, x, env, f), r = rv(st), n = nrm(r), dt = 0.2 / Math.max(n, 1e-6), it = 0, gone = 0, bx = x, bst = st, bn = n;
+    const far = driftCap != null ? driftCap : 60;
+    for (; it < maxIt && n > tol; it++) {
+      const J = Array.from({ length: N }, () => new Array(N).fill(0));
+      for (let j = 0; j < N; j++) {
+        const xp = x.slice(); xp[vars[j]] += vars[j] % 3 === 2 ? h / sc(vars[j]) : h;
+        const rp = rv(evaluate(M, xp, env, f));
+        for (let i = 0; i < N; i++) J[i][j] = (rp[i] - r[i]) / h;
+      }
+      let took = false;
+      for (let t = 0; t < 12; t++) {
+        const d = solveN(J.map((row, i) => row.map((v, j) => (i === j ? 1 / dt : 0) - v)), r.slice());
+        const dm = d ? Math.max(...d.map(Math.abs)) : Infinity;
+        if (!d || !(dm < 1.5)) { dt /= 4; continue; }
+        const xt = x.slice(); for (let i = 0; i < N; i++) xt[vars[i]] += vars[i] % 3 === 2 ? d[i] / sc(vars[i]) : d[i];
+        const stt = evaluate(M, xt, env, f), rt = rv(stt), nt = nrm(rt);
+        if (nt > 1.5 * n && dm > 0.02) { dt /= 4; continue; }      // overshot into a stiff spring: a shorter step
+        dt = Math.min(1e3, Math.max(1e-9, dt * Math.max(0.3, Math.min(4, n / (nt || 1e-12) * 1.3))));
+        x = xt; st = stt; r = rt; n = nt; gone += dm; took = true; break;
+      }
+      if (n < bn) { bx = x; bst = st; bn = n; }
+      if (!took || gone > far) break;
+    }
+    return { x: bx, st: bst, ok: bn <= tol, norm: bn, iters: it, drift: true };
   }
 
   /* ---------------- load cases and criteria ---------------- */
@@ -1973,7 +2016,7 @@ const MoorEngine = (() => {
     const positions = PassingShip.range(Math.min(lo, hi), Math.max(lo, hi), Number(ps.step) || 0.1);
     return { res, side, dir, positions, combine: ps.combine === 'each' ? 'each' : 'alone', at: x => PassingShip.toShip(res.shape(x), side, dir) };
   }
-  function solveCase(M, pre, cs, Vw, Vc, steps, warm) {
+  function solveCase(M, pre, cs, Vw, Vc, steps, warm, quick) {
     M.waveCase = { wave: cs.thV != null ? cs.thV : null, swell: cs.thS != null ? cs.thS : null };
     const env = envShip(M, cs.thW, cs.thC, Vw, Vc);
     if (cs.pass != null && M.passing) {                  // passing-ship force at this position, on the first vessel
@@ -1987,12 +2030,21 @@ const MoorEngine = (() => {
     if ((env.ships || [env]).every(E => E.Fx === 0 && E.Fy === 0 && E.Mz === 0)) return { env, res: pre, iters: 0 };
     // continuation: start from the neighbouring case's equilibrium (next direction in a sweep) when there is one
     if (warm) {
-      const rw = equilibrium(M, warm.slice(), env, 1, tol);
+      const rw = equilibrium(M, warm.slice(), env, 1, tol, undefined, quick ? 150 : 6000);
       if (rw.ok) return { env, res: rw, iters: rw.iters, warm: true };
     }
     for (let sI = 1; sI <= steps; sI++) {
-      res = equilibrium(M, x, env, sI / steps, sI === steps ? tol : tol * 5, M.driftCap);
+      res = equilibrium(M, x, env, sI / steps, sI === steps ? tol : tol * 5, M.driftCap, quick ? 150 : 6000);
       x = res.x; iters += res.iters;
+      if (quick && !res.ok) break;
+    }
+    if (!res.ok) {                                     // stalled: let the vessel drift to rest, from where it got to and from the start
+      for (const from of [warm, res.x, pre.x]) {
+        if (!from) continue;
+        const q = settleByDrift(M, from, env, 1, tol, M.driftCap);
+        iters += q.iters;
+        if (q.ok) { res = q; break; }
+      }
     }
     return { env, res, iters };
   }
@@ -2278,13 +2330,16 @@ const MoorEngine = (() => {
       const mode = limitWind ? e.windMode : e.currentMode;
       if (!mode || mode === 'off') throw new Error('To find a limiting ' + (limitWind ? 'wind' : 'current') + ' speed, set the ' + (limitWind ? 'wind' : 'current') + ' to follow the heading sweep or a fixed direction.');
     }
-    const Vmax = Number(e.limitMax) > 0 ? Number(e.limitMax) : (limitWind ? 60 : 5);
+    const vTop = Number(limitWind ? e.limitMax : e.limitMaxC), Vmax = vTop > 0 ? vTop : (limitWind ? 60 : 5);
+    const vStep = limitWind ? 5 : 0.5, vTol = limitWind ? 0.005 : 0.001;   // m/s: how the speed is raised, and how closely the limit is found
     const cases = [];
     let warm = null;                                   // last converged position, for the next direction
     for (let k = 0; k < list.length; k++) {
       const cs = list[k];
+      let near = null;                                 // limiting speed: the equilibrium at the highest speed that held, for this direction
       const at = V => {
-        let r = solveCase(M, pre, cs, limitWind ? V : M.Vw, analysis === 'limitCurrent' ? V : M.Vc, steps);
+        const quick = analysis !== 'design' || !!opts.quick;       // many trial runs: give up on a stall early and let the vessel drift to rest instead
+        let r = solveCase(M, pre, cs, limitWind ? V : M.Vw, analysis === 'limitCurrent' ? V : M.Vc, steps, analysis !== 'design' ? near : null, quick);
         // not converged from the start: try again from the neighbouring direction's equilibrium
         if (!r.res.ok && warm && analysis === 'design') {
           const r2 = solveCase(M, pre, cs, M.Vw, M.Vc, steps, warm);
@@ -2293,24 +2348,29 @@ const MoorEngine = (() => {
         if (r.res.ok && analysis === 'design') warm = r.res.x.slice();
         const s = summarise(M, cs, r.env, r.res, r.iters);
         s.check = assess(M, s);
+        if (analysis !== 'design' && s.check.pass) near = r.res.x.slice();
         return s;
       };
       let s;
       if (analysis === 'design') s = at(null);
       else {
-        let lo = 0, hi = Vmax, sLo = at(0), gov = null, reached = true, speed;
+        let lo = 0, hi = 0, sLo = at(0), gov = null, reached = true, speed;
         if (!sLo.check.pass) { speed = 0; s = sLo; gov = sLo.check.gov.text; }
         else {
-          const sHi = at(Vmax);
-          if (sHi.check.pass) { speed = Vmax; s = sHi; reached = false; }
-          else {
-            gov = sHi.check.gov.text;
-            for (let it = 0; it < 14; it++) {
-              const mid = (lo + hi) / 2, sm = at(mid);
-              if (sm.check.pass) { lo = mid; sLo = sm; } else { hi = mid; gov = sm.check.gov.text; }
-            }
-            speed = lo; s = sLo;
+          // raise the speed in steps to the first one that breaks a criterion, then close in on it: the first failure is
+          // the limit, and speeds far beyond it (where no equilibrium exists and the solver only hunts) are never tried
+          reached = false;
+          for (let V = Math.min(vStep, Vmax); ; V = Math.min(V + vStep, Vmax)) {
+            const sv = at(V);
+            if (!sv.check.pass) { hi = V; gov = sv.check.gov.text; reached = true; break; }
+            lo = V; sLo = sv;
+            if (V >= Vmax) break;
           }
+          while (reached && hi - lo > vTol) {
+            const mid = (lo + hi) / 2, sm = at(mid);
+            if (sm.check.pass) { lo = mid; sLo = sm; } else { hi = mid; gov = sm.check.gov.text; }
+          }
+          speed = lo; s = sLo;
         }
         s.limit = { variable: limitWind ? 'wind' : 'current', speed, reached, governing: gov };
       }
@@ -2318,7 +2378,7 @@ const MoorEngine = (() => {
       yield { done: k + 1, total: list.length };
     }
     // second pass: a direction that did not converge is retried from its nearest converged neighbour, either side
-    if (analysis === 'design') for (let pass = 0; pass < 2; pass++) {
+    if (analysis === 'design' && !opts.quick) for (let pass = 0; pass < 2; pass++) {
       const nC = cases.length;
       for (let k = 0; k < nC; k++) {
         if (cases[k].ok) continue;
@@ -2384,6 +2444,35 @@ const MoorEngine = (() => {
   }
 
   // Re-check with one line removed. mode: 'governing' checks the worst-loaded lines, 'all' every line.
+  const rowHolds = r => !!(r.ok && r.pass && r.converged);
+  function damagedVerdict(D) {
+    if (!D || !D.rows || !D.rows.length) return null;
+    const fails = D.rows.filter(r => !rowHolds(r)), ran = D.rows.filter(r => r.ok);
+    const worst = ran.reduce((a, b) => !a || (b.peak || 0) > (a.peak || 0) ? b : a, null);
+    const f = fails[0];
+    return { n: D.rows.length, fails: fails.length, pass: !fails.length, allow: D.allow, peak: worst ? worst.peak : 0, worst: worst ? worst.removed : '',
+      lines: [...new Set(fails.map(r => r.removed))], why: !f ? '' : `without ${f.removed}: ${f.ok ? (f.converged ? f.gov : 'a case does not converge') : f.error}` };
+  }
+  // does a mooring hold with any one of its lines gone? Stops at the first loss it cannot take.
+  function holdsWithLoss(p, stopped) {
+    const names = (p.lines || []).map(l => String(l.name)), allow = Number((p.environment || {}).allowableDamaged) > 0 ? Number(p.environment.allowableDamaged) : (Number((p.environment || {}).allowable) || 50);
+    let peak = 0, worst = '';
+    for (let i = 0; i < names.length; i++) {
+      if (stopped && stopped()) return { ok: false, peak, worst, why: 'stopped' };
+      const q = Object.assign({}, p, { lines: p.lines.filter((l, k) => k !== i), __allowOverride: allow });
+      try {
+        for (const state of statesOf(p)) {
+          const g = run(q, { state, analysis: 'design' }); let r; while (!(r = g.next()).done);
+          for (const c of r.value.cases) {
+            const pk = Math.max(0, ...c.lines.map(l => l.pct), ...c.anchors.map(a => a.pct));
+            if (pk > peak) { peak = pk; worst = names[i]; }
+            if (!c.ok || !c.check.pass) return { ok: false, peak: pk, worst: names[i], why: `without ${names[i]}, ${c.ok ? c.check.gov.text : 'a case does not converge'}` };
+          }
+        }
+      } catch (e) { return { ok: false, peak, worst: names[i], why: `without ${names[i]}, ${e.message}` }; }
+    }
+    return { ok: true, peak, worst, allow, why: '' };
+  }
   function* runDamaged(p, intact, opts = {}) {
     const e = p.environment || {};
     const mode = opts.mode || e.damaged || 'off';
@@ -2660,6 +2749,8 @@ const MoorEngine = (() => {
       });
     };
     const meets = m => m.peak <= allow && m.penalty === 0;
+    const stopped = () => !!(s.stopped && s.stopped());
+    const lossOf = arr => { const q = Object.assign({}, base, { lines: toLines(arr) }); return holdsWithLoss(q, stopped); };
 
     function evalArr(arr) {
       const key = arr.slice().sort((x, y) => x - y).join(',');
@@ -2669,7 +2760,7 @@ const MoorEngine = (() => {
         const q = Object.assign({}, base, { lines: toLines(arr) });
         let u = arr.map(() => 0), pen = 0, bad = 0, quay = 0, fOver = 0, bOver = 0, bPct = 0, other = 0;
         for (const cond of condList) {
-          const g = run(q, { state: cond, analysis: 'design' });
+          const g = run(q, { state: cond, analysis: 'design', quick: true });
           let r; while (!(r = g.next()).done);
           const R = r.value, M = R.M;
           M.lines.forEach((l, i) => { for (const c of R.cases) u[i] = Math.max(u[i], c.lines[i].pct); });
@@ -2799,14 +2890,17 @@ const MoorEngine = (() => {
         break;
       }
       let cur = start, curM = evalArr(cur), best = cur, bestM = curM;
+      const good = new Map();                          // arrangements that meet the criteria intact, for the line-loss check
+      const keepGood = (arr, m) => { if (s.requireLoss && meets(m)) { good.set(arr.slice().sort((x, y) => x - y).join(','), { arr, m }); if (good.size > 60) { const w = [...good].sort((x, y) => y[1].m.obj - x[1].m.obj)[0][0]; good.delete(w); } } };
+      keepGood(cur, curM);
       const trace = [{ e: 1, peak: bestM.peak }];
       const e0 = evals - 1;
       let noImp = 0, iter = 0;
-      while (evals - e0 < budget && iter < budget * 20) {
+      while (evals - e0 < budget && iter < budget * 20 && !stopped()) {
         iter++;
         const next = randomMove(cur, curM);
         if (!next) break;
-        const before = evals, m = evalArr(next);
+        const before = evals, m = evalArr(next); keepGood(next, m);
         if (m.obj < curM.obj - 1e-9) {
           cur = next; curM = m; noImp = 0;
           if (m.obj < bestM.obj - 1e-9) { best = next; bestM = m; trace.push({ e: evals - e0, peak: m.peak }); }
@@ -2819,15 +2913,27 @@ const MoorEngine = (() => {
         if (evals !== before) yield { done: used + (evals - e0), total: budget * Ns.length, N, bestPeak: bestM.peak };
       }
       used += budget;
+      // the best arrangement that also holds with any one line lost: the most promising are tried first
+      let loss = null;
+      if (s.requireLoss && meets(bestM)) {
+        const tryList = [...good.values()].sort((x, y) => x.m.obj - y.m.obj).slice(0, 25);
+        for (let k = 0; k < tryList.length && !stopped(); k++) {
+          const L = lossOf(tryList[k].arr);
+          if (k === 0) loss = L;
+          yield { done: used, total: budget * Ns.length, N, bestPeak: bestM.peak, loss: k + 1, lossOf: tryList.length };
+          if (L.ok) { best = tryList[k].arr; bestM = tryList[k].m; loss = L; break; }
+        }
+      }
+      const holds = !s.requireLoss || !!(loss && loss.ok);
       const order = best.map((ci, i) => i).sort((i, j) => cands[best[j]].a - cands[best[i]].a);
       const lines = toLines(best);
       perN.push({
         N, lines: order.map(i => lines[i]), roles: order.map(i => cands[best[i]]),
         util: order.map(i => bestM.uByCand.get(best[i]) || 0),
         metrics: { peak: bestM.peak, penalty: bestM.penalty, missing: bestM.missing, bad: bestM.bad, quay: bestM.quay, fOver: bestM.fOver, bOver: bestM.bOver, bPct: bestM.bPct, error: bestM.error },
-        meets: meets(bestM), evals: evals - e0, trace
+        meets: meets(bestM) && holds, loss, evals: evals - e0, trace
       });
-      if (s.mode === 'fewest' && meets(bestM)) break;
+      if ((s.mode === 'fewest' && meets(bestM) && holds) || stopped()) break;
       yield { done: used, total: budget * Ns.length, N, bestPeak: bestM.peak };
     }
     let chosen = -1;
@@ -2836,12 +2942,12 @@ const MoorEngine = (() => {
       let bo = Infinity;
       perN.forEach((r, i) => { if (!r.infeasible && r.metrics.peak + r.metrics.penalty < bo) { bo = r.metrics.peak + r.metrics.penalty; chosen = i; } });
     }
-    return { perN, chosen, candidates: cands.length, evals, skipped, ms: Date.now() - t0, allow, settings: JSON.parse(JSON.stringify(s)) };
+    return { perN, chosen, candidates: cands.length, evals, skipped, stopped: stopped(), ms: Date.now() - t0, allow, settings: JSON.parse(JSON.stringify(s)) };
   }
 
   return {
     prepare, passingSetup, evaluate, flatContour, envShip, channelBlockage, equilibrium, run, runAll, conditionsOf, caseList, headingList, parseRows, D2R, waveDrift, waveReflection,
-    classify, candidates, optimise, equalise, runDamaged, settleToAim, settleSequential, settleByPullIn, settleBlend, settleBalanced, buildCoefs, coefSetsFor, startPose, startPoses, shipCount, statesOf, tendingState, berthOf, berthFrame, resolveVessel, hullPolygon, toGlobal, fenderDesign, assess, ROLE_NAMES
+    classify, candidates, optimise, equalise, runDamaged, damagedVerdict, holdsWithLoss, settleToAim, settleSequential, settleByPullIn, settleBlend, settleBalanced, buildCoefs, coefSetsFor, startPose, startPoses, shipCount, statesOf, tendingState, berthOf, berthFrame, resolveVessel, hullPolygon, toGlobal, fenderDesign, assess, ROLE_NAMES
   };
 })();
 if (typeof module !== 'undefined') module.exports = MoorEngine;
@@ -4628,7 +4734,7 @@ function defaultOptimiser() {
   return {
     mode: 'fixed', nLines: 12, nMin: 6, nMax: 16,
     lineType: 'Main line A (example)', tail: 'Tail B (example)', tailLength: 11, pretension: 100,
-    minLen: 25, minLenSts: 8, maxVAngle: 30, maxPerFairlead: 1, maxPerBollard: 2, requireRoles: 'yes',
+    minLen: 25, minLenSts: 8, maxVAngle: 30, maxPerFairlead: 1, maxPerBollard: 2, requireRoles: 'yes', requireLoss: 'no',
     start: 'pattern', effort: 'standard', headStep: 30, loadSteps: 5
   };
 }
@@ -4645,7 +4751,7 @@ function defaultEnvironment() {
     analysis: 'design', conditions: 'laden',
     windMode: 'sweep', windDir: 270, windSpeed: 30,
     currentMode: 'fixed', currentDir: 0, currentSpeed: 0.5,
-    limitMax: 60, rhoAir: 1.225, rhoWater: 1025, waterLevel: 1.0,
+    limitMax: 60, limitMaxC: 5, rhoAir: 1.225, rhoWater: 1025, waterLevel: 1.0,
     headStart: 0, headEnd: 345, headStep: 15, loadSteps: 10, allowable: 50, maxSurge: '', maxSway: '',
     coefficients: { laden: illustrativeCoefficients(), ballast: illustrativeCoefficients() }
   };
@@ -4923,6 +5029,8 @@ function migrate(p) {
   p.states = p.states || [];
   p.scenarios = Array.isArray(p.scenarios) ? p.scenarios : [];
   delete p._berthView;
+  // the current search has its own top speed: it used to share the wind's, 60 m/s
+  if (p.environment.limitMaxC == null) p.environment.limitMaxC = p.environment.analysis === 'limitCurrent' && Number(p.environment.limitMax) > 0 && Number(p.environment.limitMax) <= 10 ? Number(p.environment.limitMax) : 5;
   if (!p.environment.damaged) p.environment.damaged = 'off';
   if (!p.environment.moveAt) p.environment.moveAt = 'target';
   if (Array.isArray(p.fleet) && p.fleet.length) { p.fleetActive = Math.max(0, Math.min(p.fleet.length - 1, Math.round(Number(p.fleetActive) || 0))); } else { delete p.fleet; p.fleetActive = 0; }
@@ -4945,6 +5053,7 @@ function migrate(p) {
   p.vessel2 = Object.assign(defaultVessel2(), p.vessel2 || {});
   p.vessel2.house = Object.assign({ L: 0, B: 0, H: 0 }, p.vessel2.house || {});
   p.vessel2.conditions = Object.assign(defaultVessel2().conditions, p.vessel2.conditions || {});
+  ['laden', 'ballast'].forEach(cn => { const c = p.vessel2.conditions[cn]; if (c) ['cargoL', 'cargoB', 'cargoH'].forEach(k => { if (c[k] === 0) c[k] = ''; }); });
   p.fairleads.forEach(f => { if (f.ship == null) f.ship = 1; });
   p.lines.forEach(l => { if (l.toFairlead == null) l.toFairlead = ''; if (!l.winch) l.winch = 'none'; if (l.brake == null) l.brake = ''; if (l.lead == null) l.lead = ''; });
   p.fenders.forEach(f => { if (!f.kind) f.kind = 'quay'; if (f.host == null) f.host = 1; });
@@ -4968,6 +5077,7 @@ function migrate(p) {
       ['laden', 'ballast'].forEach(cond => { if (c && c[cond]) env.coefSets.push({ ship, cond, hT: '', text: c[cond] }); });
     });
   }
+  env.coefSets.forEach(q => { if (!q.status) q.status = 'indicative'; if (q.source == null) q.source = ''; });
   if (p.berth.depth == null) p.berth.depth = '';
   if (!p.berth.structure) p.berth.structure = 'wall';
   p.berth.deck = Object.assign({ width: '', thickness: '', length: '', pileD: '', pitch: '', rows: '', trestleLength: '', trestleWidth: '', trestleX: '', centreX: '', root: 'east', causeway: '' }, p.berth.deck || {});
@@ -5003,7 +5113,41 @@ function persist(quiet) {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { try { localStorage.setItem(STORE_KEY, JSON.stringify(P)); } catch (e) {} }, 300);
   if (!quiet && cloudTouched) cloudTouched();
+  Hist.touch();
 }
+/* ---------- undo and redo ----------
+   A copy of the inputs is kept for each step, taken once typing pauses. Opening another project starts afresh. The
+   record of analyses and the scenario results are not part of a step. */
+const Hist = (() => {
+  const KEEP = 60;
+  let of = null, cur = null, back = [], fwd = [], timer = 0;
+  const ser = () => JSON.stringify(P, (k, v) => k === 'analyses' ? undefined : v);
+  const show = () => { [['btnUndo', back.length, 'Undo', 'Ctrl+Z'], ['btnRedo', fwd.length, 'Redo', 'Ctrl+Y']].forEach(([id, n, w, k]) => { const b = $(id); if (b) { b.disabled = !n; b.title = `${w} (${k})` + (n ? '' : ': nothing to ' + w.toLowerCase()); } }); };
+  function commit() {
+    clearTimeout(timer); timer = 0;
+    if (P !== of) { of = P; cur = ser(); back = []; fwd = []; show(); return; }
+    const s = ser();
+    if (s === cur) return;
+    back.push(cur); if (back.length > KEEP) back.shift();
+    cur = s; fwd = []; show();
+  }
+  function touch() { if (P !== of) { commit(); return; } clearTimeout(timer); timer = setTimeout(commit, 350); }
+  function step(from, to, word) {
+    if (timer || P !== of) commit();
+    if (!from.length) { showMsg('Nothing to ' + word + '.', 'info'); return; }
+    to.push(cur); cur = from.pop();
+    const log = P.analyses, who = P.fleetActive || 0;
+    P = JSON.parse(cur); if (log) P.analyses = log;
+    of = P;
+    preview = null; selFL = null;
+    if ((P.fleetActive || 0) !== who) resetResults();
+    syncCoefficients(); cur = ser();
+    stale = !!(RES && !resultsCurrent());
+    renderInputs(); renderResults(); setupSlider(); markTabs(); drawPlan();
+    persist(); show();
+  }
+  return { touch, commit, start: () => { of = null; commit(); }, undo: () => step(back, fwd, 'undo'), redo: () => step(fwd, back, 'redo'), get depth() { return [back.length, fwd.length]; } };
+})();
 
 /* ---------- messages ---------- */
 // InfoBar: glyph + word + colour. Errors stay in the page until closed; info closes itself as a toast.
@@ -5027,7 +5171,8 @@ function showMsg(text, kind) {
 function changed(redrawTabs) {
   syncCoefficients();
   persist();
-  if (RES && !stale) { stale = true; renderResults(); setupSlider(); }
+  // results are out of date while the inputs differ from those they were worked out from, and current again if put back
+  if (RES) { const s = !resultsCurrent(); if (s !== stale) { stale = s; renderResults(); setupSlider(); } }
   markTabs();
   if (redrawTabs) renderInputs();
   updateCandInfo();
@@ -5093,6 +5238,7 @@ function setTab(id) {
   });
   drawSteps();
   if (id === 'motion') enterMotion();
+  if (id === 'results') { const c = $('chkPanel'); if (c) c.replaceWith(checkPanel()); }
 }
 function markTabs() { $('tb-results').classList.toggle('stale', !!(RES && stale)); drawSteps(); }
 
@@ -5511,7 +5657,11 @@ function buildOptimoorTables(ship, windName, curName) {
   });
   if (!made.length) return { ok: false, missing: ['the drafts of the loading conditions'] };
   P.environment.coefSets = (P.environment.coefSets || []).filter(q => (Number(q.ship) || 1) !== ship).concat(made);
-  P.environment.rhoAir = 1.28; P.environment.rhoWater = 1020;
+  // the library's densities are put in once; a density entered afterwards on the Environment tab is kept
+  const E = P.environment;
+  if (!E.rhoLib || E.rhoAir === '' || E.rhoAir == null) E.rhoAir = 1.28;
+  if (!E.rhoLib || E.rhoWater === '' || E.rhoWater == null) E.rhoWater = 1020;
+  E.rhoLib = true;
   return { ok: true, n: made.length };
 }
 /* ---------- drag basis: wind and current coefficients from the library, chosen by vessel type ---------- */
@@ -5528,7 +5678,8 @@ const DRAG_DEFAULTS = {
 function dragOf(ship) {
   const v = ship === 2 ? P.vessel2 : P.vessel;
   if (!v) return null;
-  v.drag = Object.assign({ mode: 'library', wind: '', current: '' }, v.drag || {});
+  v.drag = v.drag || {};
+  [['mode', 'library'], ['wind', ''], ['current', '']].forEach(([k, d]) => { if (v.drag[k] === undefined) v.drag[k] = d; });
   const def = DRAG_DEFAULTS[v.type] || DRAG_DEFAULTS.general;
   const cur = OptiMoorVsl.CURRENT_ALIASES[v.drag.current] || v.drag.current;
   return { v, d: v.drag, wind: windBases.some(b => b.name === v.drag.wind) ? v.drag.wind : def[0], current: dragBases.some(b => b.name === cur) ? cur : def[1], def };
@@ -5946,6 +6097,7 @@ const given = x => x !== '' && x != null && Number.isFinite(Number(x));
 
 function renderEnvTab() {
   const te = $('tab-env'); te.innerHTML = '';
+  if (P.designEnv) te.append(scenarioBanner());
   const E = P.environment;
   const lim = E.analysis !== 'design';
   te.append(el('h2', { text: 'Analysis' }));
@@ -5958,7 +6110,7 @@ function renderEnvTab() {
     ...(E.pretensionMode === 'passes' ? [
       { key: 'tendPasses', label: 'Tending passes', help: 'How many times the ship is pressed onto the fenders, every line set to its aim and the ship released. OptiMoor does it twice.' }
     ] : []),
-    ...(lim ? [{ key: 'limitMax', label: 'Search speeds up to', unit: 'm/s', help: 'If every criterion is still met at this speed, the case is reported as not limited.' }] : [])
+    ...(lim ? [{ key: E.analysis === 'limitWind' ? 'limitMax' : 'limitMaxC', label: 'Search speeds up to', unit: 'm/s', help: 'If every criterion is still met at this speed, the case is reported as not limited.' }] : [])
   ]));
   if (E.lineLengths === 'fixed') {
     te.append(el('p', { class: 'note', text: 'Unstretched line lengths are calculated once at the tending state below, then held. Tensions in every other state come from the change in geometry: tide, mean draft, trim and heel. This is the check for how the moorings behave between tendings.' }));
@@ -7118,6 +7270,20 @@ function renderFenderDesign() {
     { key: 'bowRadius', label: 'Bow radius (blank = B/4 + LOA²/16B)', unit: 'm' },
     { key: 'flare', label: 'Bow flare angle', unit: '°' }
   ]);
+  if (P.fleet && P.fleet.length > 1) {
+    // reads and writes the vessel's own values; a value left blank is not stored
+    const own = new Proxy({}, { get: (o, k) => { const v = (P.vessel.berthing || {})[k]; return v == null ? '' : v; },
+      set: (o, k, v) => { const q = P.vessel.berthing = P.vessel.berthing || {}; if (v === '') delete q[k]; else q[k] = v; return true; } });
+    sect(`Values for ${P.vessel.name || 'this vessel'} only`, own, [
+      { key: 'condition', label: 'Design condition', options: [['', 'As above'], ['laden', 'Laden'], ['ballast', 'Ballast']], rerender: true },
+      { key: 'velocity', label: 'Berthing velocity (blank = as above)', unit: 'm/s', placeholder: String(D.velocity ?? '') },
+      { key: 'angle', label: 'Berthing angle (blank = as above)', unit: '°', placeholder: String(D.angle ?? '') },
+      { key: 'bowFrac', label: 'Point of impact from the bow (blank = as above)', unit: '× LBP', placeholder: String(D.bowFrac ?? '') },
+      { key: 'bowRadius', label: 'Bow radius (blank = as above)', unit: 'm', placeholder: String(D.bowRadius ?? '') },
+      { key: 'flare', label: 'Bow flare angle (blank = as above)', unit: '°', placeholder: String(D.flare ?? '') }
+    ]);
+    t.append(el('p', { class: 'note', text: 'The values above are shared by every vessel in the project. A smaller ship usually berths faster and at a larger angle: enter its own values here and they take the place of the shared ones for this vessel.' }));
+  }
   t.append(el('p', { class: 'note', text: 'Displacement and block coefficient are used only here. Left blank they are calculated; enter the design values when you have them.' }));
   const g2 = el('div');
   g2.append(fieldGrid(P.vessel, [
@@ -7302,6 +7468,7 @@ function renderMethod() {
   <h2>Lead angles</h2>
   <p class="note">The vertical lead is the angle of the line at the fairlead above or below the horizontal, and the turn in the fairlead is how far the line has swung in plan from its nominal lead. The nominal lead is the bearing you enter for that fairlead, or the as-moored direction if you leave it blank. Both angles are recalculated in every case as the vessel moves, and both can be given limits that the case must meet.</p>
   <h2>Damaged case</h2>
+  <p class="note">To find a limiting speed, the speed is raised in steps (5 m/s for wind, 0.5 m/s for current) to the first one at which a criterion is broken, and the limit is then closed in on to 0.005 m/s for wind and 0.001 m/s for current. Where the search for the equilibrium stalls, the vessel is let drift under the net force until it comes to rest, and that position is used if the forces balance to the same tolerance.</p>
   <p class="note">The damaged check repeats the whole analysis with one line removed, over the same headings and load states, against a separate damaged allowable. It can try only the most loaded lines or every line in turn. The removed line takes no load at all, so the result shows how the rest of the pattern shares what it was carrying.</p>
   <h2>Tending as OptiMoor does</h2>
   <p class="note">OptiMoor sets pretensions when the analysis is initialised (Ctrl+I). Its rule was worked out from OptiMoor runs on the Tin Can berth. With the ship held at its target fore and aft and in yaw, it is pressed inward until the fenders carry the pull of the lines, every line is set to exactly its aim at that position, and the ship is released and settles. OptiMoor does this twice, the second time starting from where the ship surged to; the second pass moves the ship forward again but leaves the tensions unchanged. The rule is fixed rather than iterative, which is why pressing Ctrl+I again changes nothing, and exactly proportional to the aim, which is why aims of 5, 10 and 20 tonnes give tensions and movements in the ratio 1 : 2 : 4. It has no adjustable factor. Against those runs it reproduces the 64 line tensions to 0.4 tonne on average and the vessel movements to print precision, and across the six loaded Tin Can cases line tensions agree with OptiMoor to 0.27% of MBL and fender thrusts to within OptiMoor's own rounding.</p>
@@ -7348,23 +7515,51 @@ function fenderGate() {
     bad.map(q => `${q.name}: ${q.error || q.why.join('; ')}`).join('. ') + '. Choose a suitable fender on the Fender design tab.');
   return false;
 }
-function runAnalysis() {
-  showMsg('');
-  if (!fenderGate()) { setTab('fend'); return; }
-  let gen;
-  try { gen = MoorEngine.runAll(P); } catch (e) { showMsg('Could not start the analysis. ' + e.message); return; }
-  const btn = $('btnRun'); btn.disabled = true; btn.textContent = 'Running…';
+/* A run works on a copy of the inputs taken when it starts, so editing while it runs cannot mix two sets of inputs:
+   the results then say that the inputs have changed since. Opening another project or vessel stops the run. */
+let RUN = null;
+function resultsCurrent() { return !!(RESALL && RESALL.fp && RESALL.fp === inputPrint(P)); }
+function setRunning(text) {
+  const btn = $('btnRun'), stop = $('btnStop');
+  btn.disabled = !!text; btn.textContent = text || 'Run analysis';
+  if (stop) stop.hidden = !text;
+  if (!text) setTimeout(() => { if (!RUN) $('progress').style.width = '0'; }, 400);
+}
+function cancelRun(say) {
+  if (!RUN) return;
+  const what = RUN.what; RUN = null; setRunning('');
+  if (say) showMsg(what === 'damaged' ? 'The check with one line removed was stopped before it finished. The intact results stand.' : 'The analysis was stopped.', 'info');
+}
+// step a generator in slices so the page stays usable; done(result) is called only if the run was not stopped
+function drive(gen, what, text, frac, done, failed) {
+  const me = RUN = { what };
+  setRunning(text);
   const bar = $('progress');
-  const finish = () => { btn.disabled = false; btn.textContent = 'Run analysis'; setTimeout(() => { bar.style.width = '0'; }, 400); };
   const step = () => {
-    let r;
+    if (RUN !== me) return;
+    let q;
     try {
       const until = performance.now() + 30;
-      do { r = gen.next(); if (!r.done) bar.style.width = (100 * (r.value.run + r.value.done / r.value.total) / r.value.runs) + '%'; }
-      while (!r.done && performance.now() < until);
-    } catch (e) { showMsg('The analysis stopped. ' + e.message); finish(); return; }
-    if (!r.done) { setTimeout(step, 0); return; }
-    RESALL = r.value; stale = false;
+      do { q = gen.next(); if (!q.done) bar.style.width = (100 * frac(q.value)) + '%'; }
+      while (!q.done && performance.now() < until);
+    } catch (e) { RUN = null; setRunning(''); showMsg(failed + e.message); return; }
+    if (!q.done) { setTimeout(step, 0); return; }
+    RUN = null; setRunning('');
+    done(q.value);
+  };
+  setTimeout(step, 0);
+}
+function runAnalysis() {
+  cancelRun();
+  showMsg('');
+  const errs = inputCheck(P).filter(q => q.level === 'error');
+  if (errs.length) { showMsg(issueList('The analysis has not run: ' + (errs.length === 1 ? 'an input is missing.' : errs.length + ' inputs are missing.'), errs)); return; }
+  if (!fenderGate()) { setTab('fend'); return; }
+  const pj = JSON.parse(JSON.stringify(Object.assign({}, P, { fleet: undefined, analyses: undefined }))), fp = inputPrint(P);
+  let gen;
+  try { gen = MoorEngine.runAll(pj); } catch (e) { showMsg('Could not start the analysis. ' + e.message); return; }
+  drive(gen, 'analysis', 'Running…', v => (v.run + v.done / v.total) / v.runs, res => {
+    RESALL = res; RESALL.fp = fp; stale = !resultsCurrent();
     // open the governing condition
     let gi = 0;
     if (RESALL.analysis === 'design') RESALL.runs.forEach((R, i) => { if (runPeak(R) > runPeak(RESALL.runs[gi])) gi = i; });
@@ -7374,18 +7569,18 @@ function runAnalysis() {
     // choose an offset scale that makes movements visible without distorting the picture
     const maxOff = Math.max(0.01, ...RESALL.runs.flatMap(R => R.cases.map(c => Math.max(Math.abs(c.surge), Math.abs(c.sway), Math.abs(c.yaw) * Math.PI / 180 * R.M.LOA / 2))));
     $('mag').value = Math.max(1, Math.min(20, Math.round(0.04 * RES.M.LOA / maxOff)));
-    finish();
     tool = 'view'; preview = null; selFL = null; buildToolbar();
+    const loss = pj.environment.damaged && pj.environment.damaged !== 'off';
+    if (loss) RESALL.damagedPending = true;
+    const id = logAnalysis(pj, fp);
     renderResults(); markTabs(); setTab('results'); setupSlider(); drawPlan();
     if (P.fleet && P.fleet.length) renderVesselTab();
     if (OPT) renderOptResults();
-    logAnalysis();
     const bad = RESALL.runs.reduce((s, R) => s + R.cases.filter(c => !c.ok).length, 0);
     const total = RESALL.runs.reduce((s, R) => s + R.cases.length, 0);
     if (bad && RESALL.analysis === 'design') showMsg(bad + ' of ' + total + ' cases did not converge. Check the flagged rows in the results.');
-    if (P.environment.damaged && P.environment.damaged !== 'off') runDamagedPass();
-  };
-  setTimeout(step, 0);
+    if (loss) runDamagedPass(pj, res, id);
+  }, 'The analysis stopped. ');
 }
 /* ---------- a record of each analysis, kept with the project ----------
    Results themselves are worked out again on each run and are not saved, but every run leaves a short record in
@@ -7395,13 +7590,15 @@ const ANALYSIS_KIND = { design: 'Design check', limitWind: 'Limiting wind speed'
 const LOG_KEEP = 40;
 function inputPrint(src) {
   const keys = ['berth', 'bollards', 'fenders', 'lineTypes', 'fenderTypes', 'environment', 'sts', 'pontoon', 'fenderDesign', 'ropeEdits', ...FLEET_KEYS];
-  const s = JSON.stringify(keys.map(k => src[k] === undefined ? null : src[k]));
+  const limC = src.environment && src.environment.analysis === 'limitCurrent';
+  // fields that say nothing about the inputs are left out, so that records made before they existed still match
+  const s = JSON.stringify(keys.map(k => src[k] === undefined ? null : src[k]), (k, v) => k === 'rhoLib' || (k === 'limitMaxC' && !limC) || (k === 'berthing' && v && Object.values(v).every(x => x === '')) ? undefined : v);
   let h = 5381;
   for (let i = 0; i < s.length; i++) h = (Math.imul(h, 33) ^ s.charCodeAt(i)) >>> 0;
   return h.toString(36) + s.length.toString(36);
 }
-function logAnalysis() {
-  if (!RESALL) return;
+function logAnalysis(pj, fp) {
+  if (!RESALL) return null;
   try {
     const design = RESALL.analysis === 'design';
     const r2 = x => Math.round(x * 100) / 100;
@@ -7416,39 +7613,95 @@ function logAnalysis() {
       return o;
     });
     const top = runs.reduce((a, b) => b.peak > a.peak ? b : a, runs[0]);
-    const entry = { id: Date.now().toString(36), at: new Date().toISOString(), vessel: P.vessel.name || 'Vessel ' + ((P.fleetActive || 0) + 1),
+    const entry = { id: Date.now().toString(36), at: new Date().toISOString(), vessel: pj.vessel.name || 'Vessel ' + ((P.fleetActive || 0) + 1),
       vi: P.fleetActive || 0, kind: RESALL.analysis, cases: runs.reduce((n, q) => n + q.cases, 0),
-      pass: design ? runs.every(q => q.passN === q.cases) : null, peak: top ? top.peak : 0, allow: top ? top.allow : null, fp: inputPrint(P), runs };
+      pass: design ? runs.every(q => q.passN === q.cases) : null, peak: top ? top.peak : 0, allow: top ? top.allow : null, fp, runs };
+    if (RESALL.damagedPending) entry.lossPending = true;      // cleared once the check with a line removed has finished
     if (!design) { const ls = runs.map(q => q.limit).filter(x => x != null); entry.limit = ls.length ? Math.min(...ls) : null; }
     P.analyses = [entry, ...(Array.isArray(P.analyses) ? P.analyses : [])].slice(0, LOG_KEEP);
     persist();
-  } catch (e) { /* a record that cannot be made never stops the results showing */ }
+    return entry.id;
+  } catch (e) { return null; /* a record that cannot be made never stops the results showing */ }
 }
 // the inputs of vessel i as they are now, to tell whether a recorded analysis is still current
 function vesselPrint(i) {
   if (!(P.fleet && P.fleet.length) || i === P.fleetActive) return inputPrint(P);
   return P.fleet[i] ? inputPrint(Object.assign({}, P, P.fleet[i])) : null;
 }
-function runDamagedPass() {
+function runDamagedPass(pj, res, logId) {
   let gen;
-  try { gen = MoorEngine.runDamaged(P, RESALL, { count: Number(P.environment.damagedCount) || 3 }); }
+  try { gen = MoorEngine.runDamaged(pj, res, { count: Number(pj.environment.damagedCount) || 3 }); }
   catch (e) { showMsg('The damaged-case check could not start. ' + e.message); return; }
-  const btn = $('btnRun'), bar = $('progress');
-  btn.disabled = true; btn.textContent = 'Damaged cases…';
-  const finish = () => { btn.disabled = false; btn.textContent = 'Run analysis'; setTimeout(() => { bar.style.width = '0'; }, 400); };
-  const step = () => {
-    let r;
-    try {
-      const until = performance.now() + 30;
-      do { r = gen.next(); if (!r.done) bar.style.width = (100 * r.value.done / r.value.total) + '%'; }
-      while (!r.done && performance.now() < until);
-    } catch (e) { showMsg('The damaged-case check stopped. ' + e.message); finish(); return; }
-    if (!r.done) { setTimeout(step, 0); return; }
-    if (RESALL) RESALL.damaged = r.value;
-    finish();
-    renderResults(); drawPlan();
-  };
-  setTimeout(step, 0);
+  drive(gen, 'damaged', 'Line removed…', v => v.done / v.total, D => {
+    res.damaged = D; res.damagedPending = false;
+    const v = MoorEngine.damagedVerdict(D), entry = (P.analyses || []).find(a => a.id === logId);
+    if (entry && v) {                                  // the verdict on record covers the check with a line removed too
+      delete entry.lossPending;
+      entry.loss = { n: v.n, fails: v.fails, allow: v.allow, peak: Math.round(v.peak * 100) / 100, worst: v.worst, why: v.why };
+      if (res.analysis === 'design' && !v.pass) { entry.passIntact = entry.pass; entry.pass = false; }
+      persist();
+    }
+    if (RESALL === res) { renderResults(); drawPlan(); }
+  }, 'The damaged-case check stopped. ');
+}
+
+/* ---------- input check ----------
+   Blank cells that the engine would read as zero stop the run, with the place to fill them in. The rest are points to
+   look at: the run goes ahead and they are listed on the Results tab. */
+function inputCheck(p) {
+  const out = [], blank = v => v === '' || v == null || !Number.isFinite(Number(v));
+  const err = (tab, text) => out.push({ level: 'error', tab, text }), note = (tab, text) => out.push({ level: 'note', tab, text });
+  const E = p.environment || {}, lines = p.lines || [], two = (p.berth || {}).type === 'sts';
+  const usedF = new Set([...lines.flatMap(l => [String(l.fairlead), String(l.toFairlead || '')]), ...(p.anchors || []).map(a => String(a.fairlead))]);
+  const usedB = new Set(lines.filter(l => !l.toFairlead).map(l => String(l.bollard)));
+  const list = a => a.length > 5 ? a.slice(0, 5).join(', ') + ' and ' + (a.length - 5) + ' more' : a.join(', ');
+  (p.fairleads || []).forEach(f => {
+    if (!usedF.has(String(f.id))) return;
+    const miss = [['a', 'x from midships'], ['offset', 'offset'], ['zk', 'height above keel']].filter(([k]) => blank(f[k])).map(q => q[1]);
+    if (miss.length) err('vessel', `Fairlead ${f.id}: ${miss.join(', ')} is blank.`);
+    const v = two && Number(f.ship) === 2 ? p.vessel2 : p.vessel;
+    if (!blank(f.a) && v && Number(v.LOA) > 0 && Math.abs(Number(f.a)) > Number(v.LOA) / 2 + 1) note('vessel', `Fairlead ${f.id} is ${fmt(Math.abs(Number(f.a)), 1)} m from midships, off the end of a ${fmt(Number(v.LOA), 1)} m ship.`);
+  });
+  (p.bollards || []).forEach(b => {
+    if (!usedB.has(String(b.id))) return;
+    const miss = ['X', 'Y', 'level'].filter(k => blank(b[k]));
+    if (miss.length) err('berth', `Bollard ${b.id}: ${miss.join(', ')} is blank.`);
+  });
+  (p.fenders || []).forEach(f => { if (blank(f.X)) err('berth', `Fender ${f.id}: X is blank.`); });
+  if (E.windMode !== 'off' && E.analysis !== 'limitWind' && blank(E.windSpeed)) err('env', 'The wind is on but its speed is blank. Enter it, or set the wind to not applied.');
+  if (E.currentMode !== 'off' && E.analysis !== 'limitCurrent' && blank(E.currentSpeed)) err('env', 'The current is on but its speed is blank. Enter it, or set the current to not applied.');
+  if (!(Number(E.allowable) > 0)) err('env', 'The allowable line load is blank or zero.');
+  [['wave', 'waves'], ['swell', 'swell']].forEach(([k, w]) => { if (E[k + 'Mode'] && E[k + 'Mode'] !== 'off' && (blank(E[k + 'Hs']) || !(Number(E[k + 'Period']) > 0))) note('env', `The ${w} are on without a height and period, so they add no load.`.replace('swell are', 'swell is').replace('so they add', w === 'swell' ? 'so it adds' : 'so they add')); });
+  const noP = lines.filter(l => blank(l.pretension) || !(Number(l.pretension) > 0)).map(l => l.name);
+  if (noP.length) note('lines', `No pretension on ${list(noP)}: taken as zero.`);
+  const seen = new Set(), dup = new Set(); lines.forEach(l => { const n = String(l.name); if (seen.has(n)) dup.add(n); seen.add(n); });
+  if (dup.size) note('lines', `More than one line is called ${list([...dup])}. Give each its own name so the results can be told apart.`);
+  const noS = (p.bollards || []).filter(b => usedB.has(String(b.id)) && !(Number(b.swl) > 0)).map(b => b.id);
+  if (noS.length) note('berth', `No SWL on bollard ${list(noS)}: the load on ${noS.length === 1 ? 'it' : 'them'} is worked out but not checked.`);
+  if ((p.berth || {}).type === 'alongside' && !(p.fenders || []).length) note('berth', 'There are no fenders on the berth, so nothing holds the ship off the wall.');
+  if (E.currentMode !== 'off' && blank((p.berth || {}).depth) && !(two && (p.sts || {}).mode === 'offshore')) note('berth', 'No water depth at the berth, so the current load does not follow the underkeel clearance. Enter the depth to have it taken into account.');
+  const swept = [E.windMode, E.currentMode, E.waveMode, E.swellMode].some(m => m === 'sweep' || m === 'all');
+  if (swept) {
+    const a = Number(E.headStart) || 0, st = Math.max(1, Number(E.headStep) || 15), z = blank(E.headEnd) ? 345 : Number(E.headEnd);
+    if (z - a + st < 360) note('env', `The heading sweep covers ${a}° to ${z}° only. Loads from other directions are not run.`);
+    else if (st > 30) note('env', `The heading step is ${st}°. A step of 15° or less is safer for finding the worst direction.`);
+  }
+  if ((!E.damaged || E.damaged === 'off') && lines.length) note('env', 'The loss of a line is not checked. Turn on "Re-check with a line removed" under Damaged case to include it.');
+  if (E.damaged === 'governing') note('env', `Only the ${Number(E.damagedCount) || 3} most loaded lines are removed in turn. The line whose loss matters most is not always one of them; "Every line in turn" is the full check.`);
+  const names = (p.fleet && p.fleet.length ? fleetList().map(q => vesselNameOf(q.pj, q.i)) : [vesselNameOf(p, 0)]);
+  (p.scenarios || []).forEach(q => { if (q.vessel && q.vessel !== 'all' && !names.includes(q.vessel)) note('scn', `Scenario "${q.name}" is set to vessel "${q.vessel}", which is not in this project, so it is not run.`); });
+  return out;
+}
+function issueList(head, items) {
+  const tab = Object.fromEntries(TABS);
+  return el('div', { class: 'issues' }, [head ? el('div', { text: head }) : null, el('ul', {}, items.map(q => el('li', {}, [q.text + ' ', el('button', { class: 'linkbtn', onclick: () => setTab(q.tab) }, 'Go to ' + tab[q.tab])])))]);
+}
+function checkPanel() {
+  const all = inputCheck(P), errs = all.filter(q => q.level === 'error'), notes = all.filter(q => q.level === 'note');
+  if (!all.length) return el('p', { class: 'note', id: 'chkPanel', text: 'Input check: nothing missing and nothing to look at.' });
+  const d = el('details', { class: 'checkbox-panel', id: 'chkPanel' }, [el('summary', { text: 'Input check: ' + [errs.length ? `${errs.length} missing` : '', notes.length ? `${notes.length} to look at` : ''].filter(Boolean).join(', ') }), issueList('', [...errs, ...notes])]);
+  d.open = !!errs.length || !RES;
+  return d;
 }
 
 // With a cross sweep there is a case for every wind and current pair. Tables show the
@@ -7545,17 +7798,20 @@ function aggregate(R) {
 
 function renderResults() {
   const box = $('tab-results'); box.innerHTML = '';
+  if (P.designEnv) box.append(scenarioBanner());
   if (!RES) {
     box.append(el('div', { class: 'empty' }, [
       el('h2', { text: 'No results yet' }),
       el('p', { text: 'Check the inputs, then choose Run analysis. Results for every case appear here and the plan view shows the displaced vessel.' })
     ]));
+    box.append(checkPanel());
     return;
   }
   const R = RES, M = R.M, A = aggregate(R), allow = A.allow;
   const limit = R.analysis !== 'design';
   const unit = limit && R.cases[0].limit.variable === 'current' ? 'current' : 'wind';
   if (stale) box.append(el('p', { class: 'flag warn', style: 'display:block;padding:8px 10px;margin:0 0 12px', text: 'Inputs have changed since this run. Run the analysis again before using these results.' }));
+  box.append(checkPanel());
 
   if (RESALL.runs.length > 1) {
     box.append(el('div', { class: 'tools inline', role: 'group', 'aria-label': 'Loading condition' }, RESALL.runs.map((r, i) => {
@@ -7616,6 +7872,10 @@ function renderResults() {
     const passN = R.cases.filter(c => c.check.pass).length;
     card('Cases meeting all criteria', passN + ' / ' + R.cases.length, `${R.cases.filter(c => c.ok).length} converged, ${fmt(R.ms)} ms`, passN < R.cases.length ? '#B7372A' : '#2F7D68');
   }
+  const dv = MoorEngine.damagedVerdict(RESALL.damaged);
+  if (dv) card('With one line lost', limit ? fmt(Math.min(...RESALL.damaged.rows.filter(x => x.minLimit != null).map(x => x.minLimit)), 1) + ' m/s' : `${dv.n - dv.fails} / ${dv.n} hold`,
+    limit ? 'lowest limiting speed' : dv.pass ? `highest ${fmt(dv.peak, 1)}% MBL, without ${dv.worst} (allowable ${fmt(dv.allow, 0)}%)` : dv.why, limit ? null : dv.pass ? '#2F7D68' : '#B7372A');
+  else if (RESALL.damagedPending) card('With one line lost', RUN && RUN.what === 'damaged' ? 'Running…' : 'Not finished', RUN && RUN.what === 'damaged' ? 'each line removed in turn' : 'run the analysis again to complete it', '#C98A12');
   box.append(sum);
   if (!limit && R.pre.check && !R.pre.check.pass) box.append(el('p', { class: 'flag bad', style: 'display:block;padding:8px 10px;margin:10px 0', text: 'With no environmental load the arrangement already fails: ' + R.pre.check.fails.map(f => f.text).join('; ') + '.' }));
 
@@ -8916,7 +9176,7 @@ function wrapText(ctx, text, x, y, maxW, lh) {
 /* ---------- generate lines ---------- */
 let OPT = null, optBusy = false, optStop = false, optSel = 0;
 const EFFORT = { quick: 300, standard: 1000, thorough: 3000 };
-const inputsKey = () => JSON.stringify(Object.assign({}, P, { lines: null, optimiser: null, name: null }));
+const inputsKey = () => JSON.stringify(Object.assign({}, P, { lines: null, optimiser: null, name: null, analyses: null, report: null, scenarios: null, video: null, fleet: null }));
 
 function renderGenerate() {
   const t = $('tab-gen'); t.innerHTML = '';
@@ -8951,7 +9211,8 @@ function renderGenerate() {
     { key: 'maxVAngle', label: 'Maximum vertical angle', unit: '°' },
     { key: 'maxPerFairlead', label: 'Lines per fairlead, max' },
     { key: 'maxPerBollard', label: 'Lines per bollard, max' },
-    { key: 'requireRoles', label: 'Line roles', options: [['yes', 'At least one of each available role'], ['no', 'Any mix']] }
+    { key: 'requireRoles', label: 'Line roles', options: [['yes', 'At least one of each available role'], ['no', 'Any mix']] },
+    { key: 'requireLoss', label: 'With one line lost', options: [['no', 'Not checked'], ['yes', 'Must still hold']], help: 'The most promising arrangements are run again with each line removed in turn, against the damaged allowable on the Environment tab, and the best one that holds is chosen.' }
   ]));
   const info = el('p', { class: 'note', id: 'candInfo' });
   t.append(info);
@@ -8979,7 +9240,7 @@ function optSettings() {
     mode: O.mode, nLines: +O.nLines, nMin: +O.nMin, nMax: +O.nMax,
     lineType: O.lineType, diam: O.diam, mbl: O.mbl, tail: O.tail, tailDiam: O.tailDiam, tailMbl: O.tailMbl, tailLength: +O.tailLength || 0, pretension: +O.pretension || 0,
     minLen: +O.minLen || 0, minLenSts: +O.minLenSts || 8, maxVAngle: Number.isFinite(+O.maxVAngle) && O.maxVAngle !== '' ? +O.maxVAngle : 90,
-    maxPerFairlead: +O.maxPerFairlead || 1, maxPerBollard: +O.maxPerBollard || 1, requireRoles: O.requireRoles !== 'no',
+    maxPerFairlead: +O.maxPerFairlead || 1, maxPerBollard: +O.maxPerBollard || 1, requireRoles: O.requireRoles !== 'no', requireLoss: O.requireLoss === 'yes', stopped: () => optStop,
     start: O.start, budget: EFFORT[O.effort] || 1000, headStep: +O.headStep || 30, loadSteps: +O.loadSteps || 5
   };
 }
@@ -8999,27 +9260,27 @@ function runOptimiser() {
   showMsg('');
   const s = optSettings();
   let gen;
-  try { gen = MoorEngine.optimise(P, s); } catch (e) { showMsg('Could not start the search. ' + e.message); return; }
+  try { gen = MoorEngine.optimise(JSON.parse(JSON.stringify(P)), s); } catch (e) { showMsg('Could not start the search. ' + e.message); return; }
   optBusy = true; optStop = false;
   $('btnOpt').disabled = true; $('btnOptStop').hidden = false;
   const bar = $('progress'), status = $('optStatus');
-  const key = inputsKey();
+  const key = inputsKey(), tok = optTok;
   const step = () => {
     let r;
+    if (tok !== optTok) { status.textContent = ''; done(); return; }      // another project or vessel was opened
     try {
       const until = performance.now() + 40;
       do {
         r = gen.next();
         if (!r.done) {
           bar.style.width = (100 * r.value.done / r.value.total) + '%';
-          status.textContent = `Searching ${r.value.N} lines: ${fmt(r.value.done)} of ${fmt(r.value.total)} arrangements checked. Best peak so far ${fmt(r.value.bestPeak, 1)}% MBL.`;
+          status.textContent = r.value.loss ? `Checking ${r.value.N} lines with each line lost in turn: arrangement ${r.value.loss} of up to ${r.value.lossOf}.` : `Searching ${r.value.N} lines: ${fmt(r.value.done)} of ${fmt(r.value.total)} arrangements checked. Best peak so far ${fmt(r.value.bestPeak, 1)}% MBL.`;
         }
-      } while (!r.done && performance.now() < until && !optStop);
+      } while (!r.done && performance.now() < until);
     } catch (e) { showMsg('The search stopped. ' + e.message); status.textContent = ''; done(); return; }
-    if (optStop) { status.textContent = 'Search stopped. Results from a stopped search are not kept.'; done(); return; }
     if (!r.done) { setTimeout(step, 0); return; }
     OPT = r.value; OPT.key = key; optSel = Math.max(0, OPT.chosen);
-    status.textContent = `Checked ${fmt(OPT.evals)} arrangements from ${OPT.candidates} possible leads in ${fmt(OPT.ms / 1000, 1)} s.` + (OPT.skipped ? ` ${OPT.skipped} current line(s) broke the limits and were not used as a starting point.` : '');
+    status.textContent = (OPT.stopped ? 'Stopped early; the best so far is shown. ' : '') + `Checked ${fmt(OPT.evals)} arrangements from ${OPT.candidates} possible leads in ${fmt(OPT.ms / 1000, 1)} s.` + (OPT.skipped ? ` ${OPT.skipped} current line(s) broke the limits and were not used as a starting point.` : '');
     done();
     showPreview();
     renderOptResults();
@@ -9079,6 +9340,7 @@ function renderOptResults() {
     const cur = Math.max(...RES.cases.map(c => Math.max(...c.lines.map(l => l.pct))));
     card('Current lines (last check)', fmt(cur, 1) + '% MBL', `${RES.M.lines.length} lines`, utilColor(cur, allow));
   }
+  if (r.loss && r.loss.ok) card('With one line lost', fmt(r.loss.peak, 1) + '% MBL', `without ${r.loss.worst}, allowable ${fmt(r.loss.allow, 0)}%`, utilColor(r.loss.peak, r.loss.allow));
   card('Result', r.meets ? 'Meets criteria' : 'Does not meet', `${fmt(r.evals)} arrangements tried`, r.meets ? '#2F7D68' : '#B7372A');
   box.append(sum);
   const issues = [];
@@ -9087,6 +9349,7 @@ function renderOptResults() {
   if (m.quay) issues.push(`hull passes the quay face in ${m.quay} heading(s)`);
   if (m.fOver) issues.push(`fenders beyond their curve in ${m.fOver} heading(s)`);
   if (m.error) issues.push(m.error);
+  if (r.loss && !r.loss.ok) issues.push(r.loss.why === 'stopped' ? 'the check with a line lost was stopped' : 'does not hold with a line lost: ' + r.loss.why);
   if (issues.length) box.append(el('p', { class: 'flag bad', style: 'display:block;padding:8px 10px;margin-top:10px', text: 'Issues: ' + issues.join('; ') + '.' }));
 
   const tw = el('div', { class: 'tablewrap', style: 'margin-top:12px' });
@@ -9124,14 +9387,17 @@ function fleetStoreActive() {
 }
 function fleetSwitch(j) {
   if (!(P.fleet && P.fleet[j]) || j === P.fleetActive) return;
+  leaveScenario(true);
   fleetStoreActive();
   const snap = P.fleet[j], kept = FLEET_RES.get(snap);
   FLEET_KEYS.forEach(k => { if (snap[k] !== undefined) P[k] = JSON.parse(JSON.stringify(snap[k])); });
   P.fleetActive = j;
   P = migrate(P);
-  resetResults();
+  resetResults(true);
   if (kept && kept.RESALL) { RESALL = kept.RESALL; stale = kept.stale; setRun(kept.runSel || 0); sel = kept.sel || 0; }
-  syncCoefficients(); persist(); renderInputs(); markTabs(); renderResults(); setupSlider(); drawPlan();
+  syncCoefficients();
+  if (RES) stale = !resultsCurrent();
+  persist(); renderInputs(); markTabs(); renderResults(); setupSlider(); drawPlan();
   showMsg(`Now working on ${P.vessel.name || 'vessel ' + (j + 1)}. Its fairleads, lines and load states are shown; the berth, line types and environment are shared by every vessel.`, 'info');
 }
 function fleetAdd() {
@@ -9781,9 +10047,33 @@ function parseDirs(text) {
     return [Number(c), w === undefined || w === '' ? null : Number(w)];
   }).filter(q => Number.isFinite(q[0]) && (q[1] === null || Number.isFinite(q[1])));
 }
+/* A scenario opened in the Results tab lends its loading and weather to the Environment tab. What was there before is
+   kept in P.designEnv, so scenarios are always built on the design environment, and it can be put back. */
+const SCN_ENV = ['windSpeed', 'currentSpeed', 'waveHs', 'wavePeriod', 'waterLevel', 'conditions', 'windMode', 'windDir', 'currentMode', 'currentDir', 'waveMode', 'waveDir', 'analysis'];
+function designBase(pj, vi) {
+  const D = P.designEnv; if (!D) return pj;
+  SCN_ENV.forEach(k => { if (D.env[k] === undefined) delete pj.environment[k]; else pj.environment[k] = D.env[k]; });
+  if (vi === D.vi) { pj.states = JSON.parse(JSON.stringify(D.states)); pj.tending = JSON.parse(JSON.stringify(D.tending)); }
+  return pj;
+}
+function leaveScenario(quiet) {
+  if (!P.designEnv) return;
+  designBase(P, P.designEnv.vi); delete P.designEnv;
+  syncCoefficients();
+  if (RES) stale = !resultsCurrent();
+  if (quiet) return;
+  persist(); renderInputs(); renderResults(); markTabs(); setupSlider(); drawPlan();
+  showMsg('The Environment tab is back to the design environment.', 'info');
+}
+function scenarioBanner() {
+  const D = P.designEnv;
+  return el('div', { class: 'scnbar' }, [el('span', { text: `Scenario open: ${D.name}. The Environment tab carries its loading, water level and weather for now; other inputs are the project's own.` }),
+    el('button', { onclick: () => leaveScenario() }, 'Back to the design environment')]);
+}
 function scenarioProject(job, lines) {
   const q = fleetList().find(x => x.i === job.vi);
-  const pj = JSON.parse(JSON.stringify(Object.assign({}, q.pj, { fleet: undefined, analyses: undefined })));
+  const pj = JSON.parse(JSON.stringify(Object.assign({}, q.pj, { fleet: undefined, analyses: undefined, designEnv: undefined })));
+  designBase(pj, job.vi);
   const E = pj.environment, s = job.scn;
   if (lines) pj.lines = JSON.parse(JSON.stringify(lines));
   E.analysis = 'design'; E.damaged = 'off';
@@ -9822,44 +10112,94 @@ function jobSummary(RA) {
   return o;
 }
 // one scenario for one vessel: every current and wave direction pair in turn, the cases gathered into one result
-async function runJob(job, lines, quick) {
+// opts.loss: 'any' asks whether the mooring holds with any one line lost (first failure ends it);
+// otherwise the check set on the Environment tab is repeated for the scenario, with its table of lines
+async function runJob(job, lines, quick, opts = {}) {
   const pj = scenarioProject(job, lines), E = pj.environment;
   const saved = P;
   try { P = pj; syncCoefficients(); } finally { P = saved; }
-  const pairs = parseDirs(job.scn.dirs);
+  const pairs = parseDirs(job.scn.dirs), mode = (P.environment || {}).damaged || 'off';
+  const aim = pr => { if (pr) { E.currentMode = 'fixed'; E.currentDir = pr[0]; if (pr[1] != null) { E.waveMode = 'fixed'; E.waveDir = pr[1]; } } };
   let RA = null;
   for (const pr of (pairs.length ? pairs : [null])) {
-    if (pr) { E.currentMode = 'fixed'; E.currentDir = pr[0]; if (pr[1] != null) { E.waveMode = 'fixed'; E.waveDir = pr[1]; } }
+    aim(pr);
     const g = MoorEngine.runAll(pj); let r;
     while (!(r = g.next()).done);
     r.value.runs.forEach(R => R.cases.forEach(c => { c.scnWave = E.waveMode !== 'off' && Number(E.waveHs) > 0 && E.waveDir !== '' && E.waveDir != null ? Number(E.waveDir) : null; }));
     if (!RA) RA = r.value; else r.value.runs.forEach((R, i) => { if (RA.runs[i]) RA.runs[i].cases.push(...R.cases); });
+    if (scnStop) break;
     if (quick && r.value.runs.some(R => R.cases.some(c => !c.ok || !(c.check && c.check.pass)))) break;   // already fails
     await tick();
   }
-  const out = { job, pj, RESALL: RA, m: jobSummary(RA), fd: null, fdErr: '' };
+  const out = { job, pj, RESALL: RA, m: jobSummary(RA), fd: null, fdErr: '', loss: null };
+  if (opts.loss === 'any' && out.m.pass) {
+    let L = null;
+    for (const pr of (pairs.length ? pairs : [null])) {
+      aim(pr);
+      const q = MoorEngine.holdsWithLoss(pj, () => scnStop);
+      if (!L || !q.ok || q.peak > L.peak) L = q;
+      if (!q.ok) break;
+      await tick();
+    }
+    out.loss = L;
+  } else if (!quick && mode !== 'off') {
+    const rows = new Map(); let D = null;
+    for (const pr of (pairs.length ? pairs : [null])) {
+      if (scnStop) break;
+      aim(pr);
+      const g = MoorEngine.runDamaged(pj, RA, { mode, count: Number(E.damagedCount) || 3 }); let r;
+      while (!(r = g.next()).done) if (opts.breathe) await opts.breathe();
+      D = r.value;
+      D.rows.forEach(x => {                            // the worst direction pair of each line and state stands for it
+        const k = x.removed + '|' + x.state, a = rows.get(k), bad = y => y.ok && y.pass && y.converged ? 0 : 1;
+        if (!a || bad(x) > bad(a) || (bad(x) === bad(a) && (x.peak || 0) > (a.peak || 0))) rows.set(k, x);
+      });
+    }
+    if (D && !scnStop) out.RESALL.damaged = { rows: [...rows.values()], allow: D.allow, mode };
+    out.loss = MoorEngine.damagedVerdict(out.RESALL.damaged);
+  }
+  out.cut = scnStop;
   if (!quick) {
     try { if ((pj.fenders || []).some(f => (f.kind || 'quay') === 'quay')) out.fd = MoorEngine.fenderDesign(pj, pj.fenderDesign || {}); }
     catch (e) { out.fdErr = e.message; }
   }
   return out;
 }
-function scenarioPrint() { return inputPrint(P) + '|' + JSON.stringify(P.scenarios || []) + '|' + (P.fleet ? P.fleet.length : 1); }
+// the inputs behind the scenario results: the same whichever vessel is being worked on and whether or not a scenario is open
+function scenarioPrint() {
+  const vs = fleetList().map(q => {
+    const pj = designBase(Object.assign({}, q.pj, { environment: Object.assign({}, q.pj.environment) }), q.i), E = pj.environment;
+    // tables made from the library follow from the vessel and are left out
+    E.coefSets = (E.coefSets || []).filter(c => !/^Library:/.test(c.source || ''));
+    return inputPrint(pj);
+  });
+  return vs.join('|') + '|' + JSON.stringify(P.scenarios || []);
+}
+// vessels saved by an earlier version are brought up to date first, so that switching to one does not change its inputs
+function fleetRefresh() {
+  if (!(P.fleet && P.fleet.length)) return;
+  P.fleet = P.fleet.map((sn, i) => { if (i === P.fleetActive) return sn; const kept = FLEET_RES.get(sn), n = fleetSnap(migrate(JSON.parse(JSON.stringify(Object.assign({}, P, sn, { fleet: undefined, analyses: undefined }))))); if (kept) FLEET_RES.set(n, kept); return n; });
+}
 async function runScenarios(onProgress) {
   if (scnBusy) return SCN;
   scnBusy = true; scnStop = false; showMsg('');
   try {
-    fleetStoreActive();
-    const jobs = scenarioJobs(), list = [];
+    fleetRefresh();
+    const jobs = scenarioJobs(), list = [], of = P, fp = scenarioPrint();
+    let t0 = performance.now();
+    const breathe = async () => { if (performance.now() - t0 > 60) { await tick(); t0 = performance.now(); } };
     for (let i = 0; i < jobs.length; i++) {
       if (scnStop) break;
       scnProgress = `Running ${i + 1} of ${jobs.length}: ${jobs[i].vessel}, ${jobs[i].scn.name}`;
       if (onProgress) onProgress(i, jobs.length, jobs[i]);
       await tick();
-      try { list.push(await runJob(jobs[i])); }
+      if (scnStop || P !== of) break;
+      try { list.push(await runJob(jobs[i], null, false, { breathe })); }
       catch (e) { list.push({ job: jobs[i], error: e.message }); }
     }
-    if (!scnStop) SCN = { at: new Date().toISOString(), fp: scenarioPrint(), list };
+    if (P !== of) SCN = null;                          // another project was opened meanwhile
+    else if (!scnStop) SCN = { at: new Date().toISOString(), fp, list };
+    else { const whole = list.filter(r => !r.cut); if (whole.length) SCN = { at: new Date().toISOString(), fp, list: whole, part: jobs.length }; }
   } finally { scnBusy = false; scnProgress = ''; }
   return SCN;
 }
@@ -9867,11 +10207,12 @@ const scnStale = () => !!(SCN && SCN.fp !== scenarioPrint());
 
 /* Can lines come off? For one vessel: each line removed in turn, then lines taken off one at a time (always the one
    whose loss leaves the mooring least loaded) for as long as every case of every scenario still meets the criteria. */
-async function lineReduction(vi, onProgress) {
+async function lineReduction(vi, onProgress, opts = {}) {
+  const withLoss = opts.loss !== false;                // each smaller set must also hold with any one of its lines lost
   if (scnBusy) return null;
   scnBusy = true; scnStop = false;
   try {
-    fleetStoreActive();
+    fleetRefresh();
     const jobs = scenarioJobs().filter(j => j.vi === vi);
     const q = fleetList().find(x => x.i === vi), all = JSON.parse(JSON.stringify(q.pj.lines || []));
     const evalSet = async (lines, quick) => {
@@ -9884,9 +10225,23 @@ async function lineReduction(vi, onProgress) {
       }
       return { pass, util, pct, why };
     };
+    // with any one line lost, in every scenario
+    const lossSet = async lines => {
+      let pct = 0, worst = '';
+      for (const j of jobs) {
+        let q; try { q = await runJob(j, lines, true, { loss: 'any' }); } catch (e) { return { ok: false, pct, why: e.message }; }
+        if (!q.loss) return { ok: false, pct, why: 'the intact mooring does not meet the criteria' };
+        if (q.loss.peak > pct) { pct = q.loss.peak; worst = q.loss.worst; }
+        if (!q.loss.ok) return { ok: false, pct, why: q.loss.why + ` (${j.scn.name})` };
+        if (scnStop) return { ok: false, pct, why: 'stopped' };
+      }
+      return { ok: true, pct, worst, why: '' };
+    };
     const say = t => { scnProgress = t; if (onProgress) onProgress(t); };
     say('Checking the mooring as it is');
     const base = await evalSet(all, false);
+    let baseLoss = null, lastLoss = null;
+    if (withLoss && base.pass) { say('Checking the mooring as it is, with each line lost in turn'); await tick(); baseLoss = lastLoss = await lossSet(all); }
     const singles = [];
     for (let i = 0; i < all.length && !scnStop; i++) {
       say(`Without ${all[i].name} (${i + 1} of ${all.length})`);
@@ -9895,24 +10250,34 @@ async function lineReduction(vi, onProgress) {
     }
     // greedy removal
     let cur = all.slice(), removed = [], last = base;
-    while (cur.length > 4 && base.pass && !scnStop) {
-      let pick = null;
+    while (cur.length > 4 && base.pass && (!withLoss || (baseLoss && baseLoss.ok)) && !scnStop) {
+      let pick = null; const can = [];
       for (let i = 0; i < cur.length && !scnStop; i++) {
         say(`${cur.length - 1} lines: trying without ${cur[i].name}`);
         await tick();
         const r = await evalSet(cur.filter((l, k) => k !== i), true);
-        if (r.pass && (!pick || r.util < pick.r.util)) pick = { i, r };
+        if (r.pass) can.push({ i, r });
+      }
+      // least loaded first; the first that also holds with any one of the remaining lines lost is taken
+      can.sort((a, b) => a.r.util - b.r.util);
+      for (const c of can) {
+        if (scnStop) break;
+        if (!withLoss) { pick = c; break; }
+        say(`${cur.length - 1} lines, without ${cur[c.i].name}: each other line lost in turn`); await tick();
+        const L = await lossSet(cur.filter((l, k) => k !== c.i));
+        if (L.ok) { pick = c; lastLoss = L; break; }
       }
       if (!pick) break;
       removed.push(String(cur[pick.i].name)); cur = cur.filter((l, k) => k !== pick.i); last = pick.r;
     }
-    const out = { vi, vessel: vesselNameOf(q.pj, vi), n: all.length, base, singles, removed, left: cur.map(l => String(l.name)), last, stopped: scnStop, scenarios: jobs.length };
+    const out = { vi, vessel: vesselNameOf(q.pj, vi), n: all.length, base, singles, removed, left: cur.map(l => String(l.name)), last, withLoss, baseLoss, lastLoss, stopped: scnStop, scenarios: jobs.length };
     LRED = LRED || {}; LRED[vi] = out;
     return out;
   } finally { scnBusy = false; scnProgress = ''; }
 }
 
 const kNt = v => `${fmt(v, 0)} kN (${fmt(tonnes(v), 0)} t)`;
+let scnLoss = true;
 function renderScenarioTab() {
   const t = $('tab-scn'); if (!t) return;
   t.innerHTML = '';
@@ -9921,7 +10286,7 @@ function renderScenarioTab() {
   const names = fleetList().map(q => vesselNameOf(q.pj, q.i));
   t.append(editTable(P.scenarios, [
     { key: 'name', label: 'Scenario', kind: 'wide' },
-    { key: 'vessel', label: 'Vessel', kind: 'select', options: () => [['all', 'Every vessel'], ...names.map(n => [n, n])] },
+    { key: 'vessel', label: 'Vessel', kind: 'select', options: q => [['all', 'Every vessel'], ...names.map(n => [n, n]), ...(q && q.vessel && q.vessel !== 'all' && !names.includes(q.vessel) ? [[q.vessel, q.vessel + ' (not in this project)']] : [])] },
     { key: 'cond', label: 'Loading', kind: 'select', options: () => [['', 'As set'], ['laden', 'Laden'], ['ballast', 'Ballast']] },
     { key: 'draft', label: 'Draft (m)', kind: 'num', help: 'Blank = the draft of the loading condition' },
     { key: 'waterLevel', label: 'Water level (m CD)', kind: 'num' },
@@ -9942,38 +10307,44 @@ function renderScenarioTab() {
   const jobs = scenarioJobs();
   const prog = el('span', { class: 'note', id: 'scnProg', text: scnProgress });
   const upd = () => { const p = $('scnProg'); if (p) p.textContent = scnProgress; };
+  const ghosts = (P.scenarios || []).filter(q => q.vessel && q.vessel !== 'all' && !names.includes(q.vessel));
+  if (ghosts.length) t.append(el('p', { class: 'note flag warn', text: ghosts.map(q => `"${q.name}" is set to vessel "${q.vessel}"`).join('; ') + ', which is not in this project, so ' + (ghosts.length === 1 ? 'it is' : 'they are') + ' not run. Choose a vessel for ' + (ghosts.length === 1 ? 'it' : 'them') + ' in the table.' }));
   t.append(el('div', { class: 'rowbtns' }, [
-    el('button', { class: 'primary', disabled: scnBusy, onclick: async () => { await runScenarios(upd); renderScenarioTab(); } }, `Run ${jobs.length === 1 ? 'the scenario' : 'all ' + jobs.length + ' runs'}`),
+    el('button', { class: 'primary', disabled: scnBusy, onclick: async () => { const job = runScenarios(upd); renderScenarioTab(); await job; renderScenarioTab(); } }, `Run ${jobs.length === 1 ? 'the scenario' : 'all ' + jobs.length + ' runs'}`),
     el('button', { disabled: scnBusy, onclick: () => Video.open(), title: 'A video that walks through the berth, each vessel and each scenario, with the results on screen' }, 'Export video…'),
     scnBusy ? el('button', { onclick: () => { scnStop = true; } }, 'Stop') : null,
     prog
   ]));
-  t.append(el('p', { class: 'note', text: `${jobs.length} run${jobs.length === 1 ? '' : 's'}: ${names.length} vessel${names.length === 1 ? '' : 's'} × ${Math.max(1, (P.scenarios || []).filter(s => String(s.name || '').trim()).length)} scenario${(P.scenarios || []).length === 1 ? '' : 's'}.` }));
+  t.append(el('p', { class: 'note', text: `${jobs.length} run${jobs.length === 1 ? '' : 's'}: ${names.length} vessel${names.length === 1 ? '' : 's'} × ${Math.max(1, (P.scenarios || []).filter(s => String(s.name || '').trim()).length)} scenario${(P.scenarios || []).length === 1 ? '' : 's'}. ` + (P.environment.damaged && P.environment.damaged !== 'off' ? `Each run is repeated with ${P.environment.damaged === 'all' ? 'every line' : 'the most loaded lines'} removed in turn, as set under Damaged case.` : 'The loss of a line is not checked: turn it on under Damaged case on the Environment tab to include it.') }));
   if (!SCN) return;
+  if (SCN.part) t.append(el('p', { class: 'note flag warn', text: `Stopped early: ${SCN.list.length} of ${SCN.part} runs are shown.` }));
   if (scnStale()) t.append(el('p', { class: 'note flag warn', text: 'The inputs have changed since these results were worked out. Run the scenarios again to update them.' }));
   const ok = SCN.list.filter(r => !r.error);
   t.append(el('h2', { text: 'Results by scenario' }));
+  const lossOn = ok.some(r => r.loss);
   const tbl = el('table');
-  tbl.innerHTML = '<thead><tr><th>Vessel</th><th>Scenario</th><th class="n">Cases</th><th class="n">Highest line (% MBL)</th><th class="n">Used of allowable</th><th class="n">Highest bollard</th><th class="n">Used of SWL</th><th class="n">Highest fender</th><th class="n">Deflection</th><th class="n">Surge (m)</th><th class="n">Sway (m)</th><th>Result</th><th></th></tr></thead>';
+  tbl.innerHTML = '<thead><tr><th>Vessel</th><th>Scenario</th><th class="n">Cases</th><th class="n">Highest line (% MBL)</th><th class="n">Used of allowable</th><th class="n">Highest bollard</th><th class="n">Used of SWL</th><th class="n">Highest fender</th><th class="n">Deflection</th><th class="n">Surge (m)</th><th class="n">Sway (m)</th><th>Result</th>' + (lossOn ? '<th>With one line lost</th>' : '') + '<th></th></tr></thead>';
   const tb = el('tbody');
   SCN.list.forEach((r, k) => {
     const tr = el('tr');
-    if (r.error) { tr.innerHTML = `<td>${esc(r.job.vessel)}</td><td>${esc(r.job.scn.name)}</td><td colspan="10"><span class="flag bad">could not run</span> ${esc(r.error)}</td><td></td>`; tb.append(tr); return; }
+    if (r.error) { tr.innerHTML = `<td>${esc(r.job.vessel)}</td><td>${esc(r.job.scn.name)}</td><td colspan="${lossOn ? 11 : 10}"><span class="flag bad">could not run</span> ${esc(r.error)}</td><td></td>`; tb.append(tr); return; }
     const m = r.m;
     tr.innerHTML = `<td>${esc(r.job.vessel)}</td><td>${esc(r.job.scn.name)}</td><td class="n">${m.cases}</td>
       <td class="n" style="background:${heatBg(m.pct, m.allow)}">${fmt(m.pct, 1)} <span class="note">${esc(m.line)}</span></td><td class="n">${fmt(m.pct / m.allow * 100, 0)}%</td>
       <td class="n">${fmt(m.bol, 0)} kN <span class="note">${esc(m.bolId)}</span></td><td class="n">${m.bolSwl > 0 ? fmt(m.bolU * 100, 0) + '%' : '–'}</td>
       <td class="n">${fmt(m.fen, 0)} kN <span class="note">${esc(m.fenId)}</span></td><td class="n">${fmt(m.fenD * 1000, 0)} mm${m.fenRated > 0 ? ` <span class="note">${fmt(m.fenD / m.fenRated * 100, 0)}% of rated</span>` : ''}</td>
       <td class="n">${fmt(m.surge, 2)}</td><td class="n">${fmt(m.sway, 2)}</td>
-      <td>${m.pass ? '<span class="flag ok">criteria met</span>' : `<span class="flag bad">${esc(m.bad ? m.bad + ' not converged' : (m.gov ? m.gov.text : 'not met'))}</span>`}</td>`;
+      <td>${m.pass ? '<span class="flag ok">criteria met</span>' : `<span class="flag bad">${esc(m.bad ? m.bad + ' not converged' : (m.gov ? m.gov.text : 'not met'))}</span>`}</td>${!lossOn ? '' : !r.loss ? '<td>–</td>' : `<td>${r.loss.pass ? '<span class="flag ok">holds</span>' : `<span class="flag bad">${esc(r.loss.why)}</span>`} <span class="note">up to ${fmt(r.loss.peak, 1)}% of ${fmt(r.loss.allow, 0)}% MBL</span></td>`}`;
     tr.append(el('td', { class: 'acts' }, el('button', { title: 'Open this run in the Results tab', onclick: () => openScenarioResult(k) }, 'Open')));
     tb.append(tr);
   });
   tbl.append(tb);
   const w = el('div', { class: 'tablewrap' }); w.append(tbl); t.append(w);
+  t.append(el('div', { class: 'rowbtns' }, el('button', { onclick: exportScenarioCSV }, 'Export scenario results (CSV)')));
 
   // per vessel: the fender berthing check and how much of each line is used over every scenario
   t.append(el('h2', { text: 'Each vessel: berthing on the fenders, and use of the lines' }));
+  t.append(el('label', { class: 'chk' }, [el('input', { type: 'checkbox', checked: scnLoss, onchange: e => { scnLoss = e.target.checked; } }), ' When taking lines off, each smaller set must also hold with any one of its lines lost']));
   const byV = new Map();
   ok.forEach(r => { if (!byV.has(r.job.vi)) byV.set(r.job.vi, []); byV.get(r.job.vi).push(r); });
   const vt = el('table');
@@ -9990,15 +10361,15 @@ function renderScenarioTab() {
     tr.innerHTML = `<td>${esc(rs[0].job.vessel)}</td><td class="n">${fd ? fmt(fd.EA, 0) : '–'}</td><td>${fTxt}</td><td class="n">${per.length}</td>
       <td class="n">${esc(hi.name)} ${fmt(hi.pct, 1)}%</td><td class="n">${esc(lo.name)} ${fmt(lo.pct, 1)}%</td>
       <td class="n" style="background:${heatBg(util * allow, allow)}">${fmt(util * 100, 0)}% <span class="note">of the governing limit</span></td>`;
-    tr.append(el('td', { class: 'acts' }, el('button', { disabled: scnBusy, title: 'Take lines off one at a time and re-run every scenario, to see how few lines still meet the criteria', onclick: async () => { await lineReduction(vi, upd); renderScenarioTab(); } }, 'Can lines be removed?')));
+    tr.append(el('td', { class: 'acts' }, el('button', { disabled: scnBusy, title: 'Take lines off one at a time and re-run every scenario, to see how few lines still meet the criteria', onclick: async () => { const job = lineReduction(vi, upd, { loss: scnLoss }); renderScenarioTab(); await job; renderScenarioTab(); } }, 'Can lines be removed?')));
     vb.append(tr);
     const L = LRED && LRED[vi];
     if (L) {
       const tr2 = el('tr');
       const one = L.singles.map(s2 => `${esc(s2.name)}: ${s2.pass ? 'passes, ' + fmt(s2.pct, 1) + '% MBL' : '<span class="flag bad">fails</span> ' + esc(s2.why)}`).join(' · ');
-      tr2.innerHTML = `<td colspan="8"><b>${esc(L.vessel)}, ${L.n} lines.</b> ${L.base.pass ? `As moored the highest line is ${fmt(L.base.pct, 1)}% MBL and ${fmt(L.base.util * 100, 0)}% of the governing limit is used.` : 'The mooring as it stands does not meet the criteria, so no line can come off.'}
-        ${L.base.pass ? (L.removed.length ? `<b>${L.left.length} lines still meet every criterion in all ${L.scenarios} scenario${L.scenarios === 1 ? '' : 's'}</b> (taken off: ${esc(L.removed.join(', '))}; left: ${esc(L.left.join(', '))}), the highest line then ${fmt(L.last.pct, 1)}% MBL and ${fmt(L.last.util * 100, 0)}% of the governing limit used.` : '<b>No line can be taken off</b> without a criterion being exceeded.') : ''}
-        ${L.stopped ? ' (Stopped before it finished.)' : ''}<br><span class="note">With one line removed: ${one}. This is a check of the intact mooring with fewer lines; it does not allow for a line failing, the minimum pattern a terminal or class rule asks for, or the crew’s practice, so treat a smaller number as a candidate to confirm.</span></td>`;
+      tr2.innerHTML = `<td colspan="8"><b>${esc(L.vessel)}, ${L.n} lines.</b> ${L.base.pass ? `As moored the highest line is ${fmt(L.base.pct, 1)}% MBL and ${fmt(L.base.util * 100, 0)}% of the governing limit is used.` : 'The mooring as it stands does not meet the criteria, so no line can come off.'}${L.withLoss && L.baseLoss ? (L.baseLoss.ok ? ` With any one line lost it holds, at up to ${fmt(L.baseLoss.pct, 1)}% MBL.` : ` <span class="flag bad">does not hold with a line lost</span> ${esc(L.baseLoss.why)}, so no line can come off.`) : ''}
+        ${L.base.pass && !(L.withLoss && !(L.baseLoss && L.baseLoss.ok)) ? (L.removed.length ? `<b>${L.left.length} lines still meet every criterion in all ${L.scenarios} scenario${L.scenarios === 1 ? '' : 's'}</b> (taken off: ${esc(L.removed.join(', '))}; left: ${esc(L.left.join(', '))}), the highest line then ${fmt(L.last.pct, 1)}% MBL and ${fmt(L.last.util * 100, 0)}% of the governing limit used${L.withLoss && L.lastLoss ? `, and ${fmt(L.lastLoss.pct, 1)}% MBL with any one of them lost` : ''}.` : `<b>No line can be taken off</b> without a criterion being exceeded${L.withLoss ? ', intact or with a line lost' : ''}.`) : ''}
+        ${L.stopped ? ' (Stopped before it finished.)' : ''}<br><span class="note">With one line removed: ${one}. ${L.withLoss ? 'Every smaller set was also checked with any one of its lines lost, against the damaged allowable. It does not cover' : 'This is a check of the intact mooring with fewer lines; it does not allow for a line failing, or for'} the minimum pattern a terminal or class rule asks for, or the crew’s practice, so treat a smaller number as a candidate to confirm.</span></td>`;
       vb.append(tr2);
     }
   });
@@ -10009,14 +10380,22 @@ function renderScenarioTab() {
 // show one scenario run in the ordinary Results tab and views
 function openScenarioResult(k) {
   const r = SCN && SCN.list[k]; if (!r || r.error) return;
+  cancelRun(); leaveScenario(true);
   if (r.job.vi !== (P.fleetActive || 0) && P.fleet && P.fleet[r.job.vi]) fleetSwitch(r.job.vi);
-  const E = P.environment, pe = r.pj.environment;
-  ['windSpeed', 'currentSpeed', 'waveHs', 'wavePeriod', 'waterLevel', 'conditions', 'waveMode'].forEach(k2 => { E[k2] = pe[k2]; });
-  if (pe.conditions === 'states') P.states = JSON.parse(JSON.stringify(r.pj.states));
+  const E = P.environment, pe = r.pj.environment, copy = q => JSON.parse(JSON.stringify(q));
+  const D = { name: `${r.job.vessel}, ${r.job.scn.name}`, vi: P.fleetActive || 0, env: {}, states: copy(P.states || []), tending: copy(P.tending || {}) };
+  SCN_ENV.forEach(q => { D.env[q] = E[q]; });
+  SCN_ENV.forEach(q => { if (pe[q] !== undefined) E[q] = pe[q]; });
+  // of several current and wave directions, the governing pair
+  const c = r.RESALL.runs[r.m.run].cases[r.m.case], many = parseDirs(r.job.scn.dirs).length;
+  if (many) { E.currentDir = c.currentHeading; if (c.scnWave != null) E.waveDir = c.scnWave; }
+  if (pe.conditions === 'states') P.states = copy(r.pj.states);
+  if (pe.lineLengths === 'fixed') P.tending = copy(r.pj.tending);
+  P.designEnv = D;
   syncCoefficients(); persist(); renderInputs();
-  RESALL = r.RESALL; stale = false; setRun(r.m.run); sel = r.m.case;
+  RESALL = r.RESALL; RESALL.fp = inputPrint(P); stale = false; setRun(r.m.run); sel = r.m.case;
   renderResults(); markTabs(); setTab('results'); setupSlider(); drawPlan();
-  showMsg(`Showing ${r.job.vessel}, ${r.job.scn.name}. The Environment tab now carries this scenario's loading, water level and weather.`, 'info');
+  showMsg(`Showing ${D.name}. ` + (many > 1 ? `The results cover its ${many} current and wave directions; the Environment tab shows the governing pair.` : 'The Environment tab carries its loading and weather for now.'), 'info');
 }
 
 /* ---------- video export: the project walked through on camera, saved as a video file ----------
@@ -11477,7 +11856,7 @@ const Video = (() => {
   async function start(record) {
     const st = $('vidState');
     if (!Moor3D.available()) { st.textContent = 'The 3D view is not available in this browser, so a video cannot be made.'; return; }
-    if (!SCN || scnStale()) {
+    if (!SCN || SCN.part || scnStale()) {
       st.textContent = 'Running the scenarios first…';
       await runScenarios(() => { st.textContent = scnProgress; });
       renderScenarioTab();
@@ -11576,7 +11955,7 @@ const Video = (() => {
     const jobs = scenarioJobs();
     $('vidNote').textContent = `The video opens on the berth, then takes each vessel in turn: berthing on the fenders, its scenarios at their governing case with the line loads on screen, a close-up of its most squeezed fender and most loaded bollard, and the movement from above. It ends on a table of every result. There ${jobs.length === 1 ? 'is 1 run' : 'are ' + jobs.length + ' runs'}; where they do not all fit the length chosen, the most demanding scenario of each vessel is kept and the rest appear in the closing table, so choose a longer video to see more of them. `
       + 'Download video makes the file by itself, frame by frame, shows how far it is and saves it when it is done. If you move the camera yourself or choose WebM, or this browser cannot encode video, it is recorded while it plays instead, which takes as long as the video is, with this tab kept in front. Moving the camera yourself: drag to orbit, Shift-drag to pan, scroll to zoom, keys 1 to 6 for set views. Space pauses, the arrow keys skip a shot, Esc stops.';
-    $('vidState').textContent = SCN && !scnStale() ? 'The scenarios have been run.' : 'The scenarios will be run first.';
+    $('vidState').textContent = SCN && !SCN.part && !scnStale() ? 'The scenarios have been run.' : 'The scenarios will be run first.';
     if (!dlg.open) dlg.showModal();
   }
   function init() {
@@ -11592,7 +11971,7 @@ const Video = (() => {
 function defaultReportMeta() {
   const d = new Date();
   return { title: 'Mooring analysis report', projectNo: '', docNo: '', client: '', preparedBy: '', checkedBy: '', approvedBy: '', revision: 'A', date: d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }),
-    inc: { inputs: true, figures: true, results: true, cases: true, fender: true, method: true } };
+    inc: { inputs: true, figures: true, results: true, cases: true, scenarios: true, fender: true, method: true } };
 }
 function b64Bytes(b64) { const s = atob(b64), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; }
 function snap2jpeg(cv) {
@@ -11645,7 +12024,7 @@ function buildReportBlocks() {
   const IMG = (img, caption, widthFrac) => { if (img) blocks.push({ t: 'img', data: img.data, w: img.w, h: img.h, caption: `Figure ${++fig} — ${caption}`, widthFrac }); };
   const ok = t => ({ text: t, tone: 'ok' }), bad = t => ({ text: t, tone: 'bad' }), warn = t => ({ text: t, tone: 'warn' });
   const n = (v, d = 0) => fmt(Number(v), d);
-  const modeTxt = (m, dir) => m === 'off' ? 'Not applied' : m === 'fixed' ? `Fixed, from ${dir}°` : 'Follows the heading sweep';
+  const modeTxt = (m, dir) => m === 'off' ? 'Not applied' : m === 'fixed' ? `Fixed, from ${dir}°` : m === 'all' ? 'Every direction, independently of the other load' : 'Follows the heading sweep';
 
   blocks.push({ t: 'title', text: RM.title || 'Mooring analysis report', sub: P.name || '' });
   KV([['Project', RM.projectNo], ['Client', RM.client], ['Document number', RM.docNo], ['Revision', RM.revision], ['Date', RM.date], ['Vessel', V.name],
@@ -11671,6 +12050,9 @@ function buildReportBlocks() {
       const gi = governingIndex(R), g = R.cases[gi], unit = g.limit.variable;
       return [(R.state && R.state.name) || R.M.V.label, `Limiting ${unit} speed`, g.limit.reached ? `${n(g.limit.speed, 1)} m/s (${n(g.limit.speed * 1.943844, 1)} kn): ${g.limit.governing}` : `Not limited up to ${n(R.limitMax)} m/s`, caseLabel(g), warn('Operational limit')];
     });
+    const dv = MoorEngine.damagedVerdict(RESALL.damaged);
+    if (dv && RESALL.analysis === 'design') rows.push(['One line removed', RESALL.damaged.mode === 'all' ? 'Every line in turn' : 'The most loaded lines', dv.pass ? `Highest ${n(dv.peak, 1)}% MBL, without ${dv.worst} (allowable ${n(dv.allow)}%)` : dv.why, '–', dv.pass ? ok(`All ${dv.n} hold`) : bad(`${dv.fails} of ${dv.n} fail`)]);
+    else if (!dv && RESALL.damagedPending) rows.push(['One line removed', '–', 'The check was not finished', '–', warn('Not finished')]);
     TB(['State', 'Analysis', 'Governing result', 'Case', 'Outcome'], rows, { widths: [1.4, 1.6, 3.8, 1, 2.2] });
   }
   if (inc.fender) {
@@ -11737,12 +12119,14 @@ function buildReportBlocks() {
     }
     H2('Environment and criteria');
     KV([['Analysis', { design: 'Loads for the design environment', limitWind: 'Limiting wind speed', limitCurrent: 'Limiting current speed' }[E.analysis]],
-      ['Loading conditions', { laden: 'Laden', ballast: 'Ballast', both: 'Laden and ballast' }[E.conditions]],
+      ['Loading conditions', { laden: 'Laden', ballast: 'Ballast', both: 'Laden and ballast', states: 'Load states table' }[E.conditions]],
+      ...(P.designEnv ? [['Scenario', P.designEnv.name]] : []),
       ['Passing ship', (() => { const ps = E.passing || {}; if (ps.on !== 'on') return 'not included';
         return `${ps.method === 'seelig' ? 'Seelig–Wang' : 'Flory–Remery'}; LBP ${ps.L2} × beam ${ps.B2} × draft ${ps.T2} m${ps.method === 'seelig' ? '' : `, ${fmt(ps.disp2, 0)} t`}; ${ps.speed} kn over ground, current ${ps.current || 0} kn; gap ${ps.gap} m on the ${ps.side === 'stbd' ? 'starboard' : 'port'} side, travelling ${ps.dir === 'fromAhead' ? 'stern-wards' : 'bow-wards'}; positions ${ps.from} to ${ps.to} L in steps of ${ps.step}; ${ps.combine === 'each' ? 'with each wind and current case' : 'no wind or current'}`; })()],
       ['Other steady force (kN, kNm)', (Number(E.extraFx) || Number(E.extraFy) || Number(E.extraMz)) ? `${n(E.extraFx, 1)} longitudinal, ${n(E.extraFy, 1)} transverse, ${n(E.extraMz, 1)} yaw` : 'none'],
       ['Winches tensioned', E.pretensionMode === 'settled' ? 'To the aim tension once the vessel has settled'
         : E.pretensionMode === 'pullin' ? 'Heaved in evenly to the average aim'
+          : E.pretensionMode === 'passes' ? `As OptiMoor does: the ship pressed onto the fenders, every line set to its aim and the ship released, ${E.tendPasses} times`
           : E.pretensionMode === 'balanced' ? 'To the aim, balanced so the vessel stays on its berth marks'
             : E.pretensionMode === 'blend' ? `Part way to the settled aim (factor ${n(E.tendBlend, 2)})` : 'To the aim tension at the berthing position'],
       ['Line lengths', E.lineLengths === 'fixed' ? `Set once at the tending state (${P.tending.cond}, water level ${P.tending.waterLevel === '' ? n(E.waterLevel, 2) : n(P.tending.waterLevel, 2)} m, trim ${n(P.tending.trim, 2)} m, heel ${n(P.tending.heel, 2)}°) and then fixed` : 'Re-tended in every state, pretension held'],
@@ -11750,7 +12134,7 @@ function buildReportBlocks() {
       ['Current', modeTxt(E.currentMode, E.currentDir) + (E.currentMode !== 'off' && E.analysis !== 'limitCurrent' ? `, ${n(E.currentSpeed, 2)} m/s` : '')],
       ...[['wave', 'Waves'], ['swell', 'Swell']].filter(([k]) => E[k + 'Mode'] && E[k + 'Mode'] !== 'off').map(([k, lbl]) => [lbl, `${modeTxt(E[k + 'Mode'], E[k + 'Dir'])}, Hs ${n(E[k + 'Hs'], 2)} m, period ${n(E[k + 'Period'], 1)} s (mean drift calculated)`]),
       ...(E.windMode === 'sweep' || E.currentMode === 'sweep' || E.waveMode === 'sweep' || E.swellMode === 'sweep' ? [['Heading sweep', `${E.headStart}° to ${E.headEnd}° in ${E.headStep}° steps (from the bow toward port)`]] : []),
-      ...(E.analysis !== 'design' ? [['Speed search range', `0 to ${n(E.limitMax, 1)} m/s`]] : []),
+      ...(E.analysis !== 'design' ? [['Speed search range', `0 to ${n(E.analysis === 'limitWind' ? E.limitMax : E.limitMaxC, 1)} m/s`]] : []),
       ['Water level (m CD)', n(E.waterLevel, 2)], ['Water depth at the berth (m below CD)', B.depth === '' || B.depth == null ? 'not entered' : n(B.depth, 2)],
       ['Air / water density (kg/m³)', `${E.rhoAir} / ${E.rhoWater}`],
       ['Allowable line and chain load', `${E.allowable}% MBL`], ['Surge / sway limits (m)', `${E.maxSurge || 'none'} / ${E.maxSway || 'none'}`],
@@ -11910,6 +12294,20 @@ function buildReportBlocks() {
       { small: true, align: ['l', 'l', 'r', 'r', 'l', 'r', 'l'] });
   }
 
+  /* scenarios */
+  if (inc.scenarios && SCN && SCN.list.length) {
+    H1('Scenarios');
+    if (scnStale()) Pp('The inputs changed after the scenarios were run. The results below do not reflect the current inputs.', 'bad');
+    if (SCN.part) Pp(`The scenario runs were stopped early: ${SCN.list.length} of ${SCN.part} are listed.`, 'warn');
+    const loss = SCN.list.some(q => q.loss);
+    Pp('Each scenario is run for the vessels it applies to, with the lines tended in its own loading and water level. Values are the highest over every case of the run.');
+    TB(['Vessel', 'Scenario', 'Line % MBL', 'Allowable', 'Bollard (kN)', 'Fender (kN)', 'Surge / sway (m)', 'Result', ...(loss ? ['With one line lost'] : [])],
+      SCN.list.map(q => { const m = q.m; if (q.error) return [q.job.vessel, q.job.scn.name, '', '', '', '', '', bad(q.error), ...(loss ? [''] : [])];
+        return [q.job.vessel, q.job.scn.name, `${n(m.pct, 1)} (${m.line})`, n(m.allow) + '%', `${n(m.bol)} (${m.bolId})`, `${n(m.fen)} (${m.fenId})`, `${n(m.surge, 2)} / ${n(m.sway, 2)}`,
+          m.pass ? ok('criteria met') : bad(m.bad ? m.bad + ' not converged' : m.gov ? m.gov.text : 'not met'), ...(loss ? [!q.loss ? '–' : q.loss.pass ? ok(`holds, ${n(q.loss.peak, 1)}% MBL`) : bad(q.loss.why)] : [])]; }),
+      { small: true, align: ['l', 'l', 'r', 'r', 'r', 'r', 'r', 'l', ...(loss ? ['l'] : [])] });
+  }
+
   /* fender design */
   if (inc.fender) {
     let fd = null;
@@ -11966,7 +12364,7 @@ function openReportDialog() {
     { key: 'preparedBy', label: 'Prepared by', text: true }, { key: 'checkedBy', label: 'Checked by', text: true }, { key: 'approvedBy', label: 'Approved by', text: true }
   ]));
   const inc = $('repInc'); inc.innerHTML = '';
-  [['inputs', 'Input data'], ['figures', 'Plan and 3D figures'], ['results', 'Results'], ['cases', 'Case-by-case table'], ['fender', 'Fender design'], ['method', 'Method and assumptions']].forEach(([k, label]) => {
+  [['inputs', 'Input data'], ['figures', 'Plan and 3D figures'], ['results', 'Results'], ['cases', 'Case-by-case table'], ['scenarios', 'Scenarios (when they have been run)'], ['fender', 'Fender design'], ['method', 'Method and assumptions']].forEach(([k, label]) => {
     inc.append(el('label', { class: 'chk' }, [el('input', { type: 'checkbox', checked: RM.inc[k], onchange: e => { RM.inc[k] = e.target.checked; persist(); } }), ' ' + label]));
   });
   if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
@@ -12005,7 +12403,7 @@ function exportCSV() {
   const q = v => { const t = String(v ?? ''); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
   const rows = [];
   const add = arr => rows.push(arr.map(q).join(','));
-  add(['Project', P.name]); add(['Vessel', P.vessel.name]); add(['Berth', P.berth.type === 'med' ? 'Mediterranean' : 'Alongside']);
+  add(['Project', P.name]); add(['Vessel', P.vessel.name]); add(['Berth', ({ med: 'Mediterranean', sts: 'Ship-to-ship', pontoon: 'Floating pontoon' })[P.berth.type] || 'Alongside']);
   add(['Analysis', RESALL.analysis]); add(['Allowable (% MBL)', P.environment.allowable]);
   if (stale) add(['WARNING', 'Inputs changed after this run']);
   RESALL.runs.forEach(R => {
@@ -12036,7 +12434,21 @@ function exportCSV() {
     add(['Case', 'Wind from deg', 'Wind m/s', 'Current from deg', 'Current m/s', 'Env Fx kN', 'Env Fy kN', 'Env Mz kNm', 'Surge m', 'Sway m', 'Yaw deg', 'Hull clearance m', 'Converged', 'Meets criteria', 'Governing', ...(R.analysis !== 'design' ? ['Limiting speed m/s', 'First criterion'] : [])]);
     R.cases.forEach(c => add([lab(c), c.windHeading ?? 'off', c.env.Vw.toFixed(2), c.currentHeading ?? 'off', c.env.Vc.toFixed(2), c.env.Fx.toFixed(1), c.env.Fy.toFixed(1), c.env.Mz.toFixed(0), c.surge.toFixed(4), c.sway.toFixed(4), c.yaw.toFixed(4), c.clearance.toFixed(3), c.ok ? 'yes' : 'NO', c.check.pass ? 'yes' : 'NO', c.check.gov ? c.check.gov.text : '', ...(c.limit ? [c.limit.reached ? c.limit.speed.toFixed(2) : '>' + R.limitMax, c.limit.governing || 'not limited'] : [])]));
   });
-  download(safeName() + '_results.csv', rows.join('\r\n'), 'text/csv');
+  if (RESALL.damaged && RESALL.damaged.rows.length) {
+    add([]); add(['WITH ONE LINE REMOVED', `allowable ${RESALL.damaged.allow}% MBL`]);
+    add(['Line removed', 'State', 'Peak %MBL', 'Limiting speed m/s', 'Governing', 'Case', 'Converged', 'Meets criteria']);
+    RESALL.damaged.rows.forEach(x => add(x.ok ? [x.removed, x.state, x.peak.toFixed(2), x.minLimit != null ? x.minLimit.toFixed(2) : '', x.gov, x.govCase, x.converged ? 'yes' : 'NO', x.pass ? 'yes' : 'NO'] : [x.removed, x.state, '', '', x.error || 'did not run', '', 'NO', 'NO']));
+  }
+  download(safeName() + '_results.csv', '\ufeff' + rows.join('\r\n'), 'text/csv');   // the mark tells Excel the text is UTF-8, so ° and § come out right
+}
+function exportScenarioCSV() {
+  if (!SCN) return;
+  const q = v => { const t = String(v ?? ''); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  const rows = [['Project', P.name], ...(scnStale() ? [['WARNING', 'Inputs changed after these runs']] : []), [],
+    ['Vessel', 'Scenario', 'Cases', 'Highest line', 'Max %MBL', 'Allowable %MBL', 'Highest bollard', 'Max bollard kN', 'Bollard % of SWL', 'Highest fender', 'Max fender kN', 'Max deflection mm', 'Surge m', 'Sway m', 'Meets criteria', 'Governing', 'Holds with one line lost', 'Peak %MBL with a line lost']];
+  SCN.list.forEach(r => { const m = r.m; rows.push(r.error ? [r.job.vessel, r.job.scn.name, '', 'could not run: ' + r.error]
+    : [r.job.vessel, r.job.scn.name, m.cases, m.line, m.pct.toFixed(2), m.allow, m.bolId, m.bol.toFixed(1), m.bolU > 0 ? (m.bolU * 100).toFixed(1) : '', m.fenId, m.fen.toFixed(1), (m.fenD * 1000).toFixed(0), m.surge.toFixed(3), m.sway.toFixed(3), m.pass ? 'yes' : 'NO', m.gov ? m.gov.text : '', r.loss ? (r.loss.pass ? 'yes' : 'NO') : 'not checked', r.loss ? r.loss.peak.toFixed(2) : '']); });
+  download(safeName() + '_scenarios.csv', '\ufeff' + rows.map(x => x.map(q).join(',')).join('\r\n'), 'text/csv');
 }
 
 /* ---------- wiring ---------- */
@@ -12074,6 +12486,8 @@ const Cloud = (() => {
   const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
   const resultFlag = a => !a ? el('span', { class: 'note', text: 'No analysis run yet' })
     : a.pass == null ? el('span', { class: 'flag warn', text: (ANALYSIS_KIND[a.kind] || 'Limiting speed') + (a.limit != null ? ' ' + fmt(a.limit, 1) + ' m/s' : '') })
+    : a.lossPending && a.pass ? el('span', { class: 'flag warn', text: 'Meets criteria intact; line-loss check not finished' })
+    : a.pass === false && a.passIntact ? el('span', { class: 'flag bad', text: 'Fails with a line lost' })
     : a.pass ? el('span', { class: 'flag ok', text: 'Meets all criteria' }) : el('span', { class: 'flag bad', text: 'Fails criteria' });
   const peakText = a => a && a.peak != null ? `peak line ${fmt(a.peak, 1)}% MBL` + (a.allow != null ? ` (allowable ${fmt(a.allow, 0)}%)` : '') : '';
 
@@ -12454,7 +12868,7 @@ const Cloud = (() => {
         atb.append(el('tr', {}, [el('td', { title: new Date(a.at).toLocaleString(), text: when(a.at) }), el('td', { text: a.vessel || '' }),
           el('td', { text: ANALYSIS_KIND[a.kind] || a.kind || '' }), el('td', { text: rs.map(q2 => q2.cond).filter(Boolean).join(', ') }),
           el('td', { class: 'n', text: String(a.cases || 0) }),
-          el('td', {}, [resultFlag(a), rs.length && a.pass === false ? el('div', { class: 'note', style: 'margin:2px 0 0', text: (rs.find(q2 => q2.gov && q2.passN < q2.cases) || {}).gov || '' }) : null]),
+          el('td', {}, [resultFlag(a), rs.length && a.pass === false ? el('div', { class: 'note', style: 'margin:2px 0 0', text: (rs.find(q2 => q2.gov && q2.passN < q2.cases) || {}).gov || (a.loss && a.loss.why) || '' }) : null]),
           el('td', { class: 'n', style: a.allow != null && a.peak > a.allow ? 'color:var(--bad);font-weight:600' : '', text: fmt(a.peak, 1) + (a.allow != null ? ' / ' + fmt(a.allow, 0) : '') }),
           el('td', { class: 'n', text: fmt(mx('lineT'), 1) + ' / ' + fmt(mx('bollardT'), 1) + ' / ' + fmt(mx('fenderT'), 1) }),
           el('td', { class: 'n', text: fmt(mx('surge'), 2) + ' / ' + fmt(mx('sway'), 2) }),
@@ -12468,14 +12882,14 @@ const Cloud = (() => {
     host.append(ab, more);
 
     // the berth and its environment
-    const sweep = (m, d, v) => m === 'sweep' ? `${fmt(Number(v), 1)} m/s from every heading` : m === 'off' ? 'none' : `${fmt(Number(v), 1)} m/s from ${fmt(Number(d), 0)}°`;
+    const sweep = (m, d, v) => m === 'sweep' ? `${fmt(Number(v), 1)} m/s from every heading` : m === 'off' ? 'none' : m === 'all' ? `${fmt(Number(v), 1)} m/s from every direction` : `${fmt(Number(v), 1)} m/s from ${fmt(Number(d), 0)}°`;
     const kv = pairs => el('dl', { class: 'kv' }, pairs.filter(([, v]) => v !== '' && v != null).flatMap(([k, v]) => [el('dt', { text: k }), el('dd', { text: String(v) })]));
     const bb = box('Berth and environment', '', [btn('Edit', () => goWork(() => setTab('berth')))]);
     bb.append(el('div', { class: 'in' }, kv([
-      ['Berth', berthName(b.type)], ['Structure', ({ wall: 'Quay wall', deck: 'Piled deck', jetty: 'Jetty with dolphins' })[b.structure] || b.structure || ''],
+      ['Berth', berthName(b.type)], ['Structure', ({ wall: 'Quay wall', deck: 'Piled deck', pier: 'Pier on piles', jetty: 'Jetty with dolphins' })[b.structure] || b.structure || ''],
       ['Water depth', b.depth !== '' && b.depth != null ? fmt(Number(b.depth), 1) + ' m' : ''],
       ['Bollards', (P.bollards || []).length], ['Fenders', (P.fenders || []).length], ['Line types', (P.lineTypes || []).length],
-      ['Analysis', ANALYSIS_KIND[env.analysis] || env.analysis || ''], ['Loading', (P.states || []).length ? plural(P.states.length, 'load state') : ({ laden: 'Laden', ballast: 'Ballast', both: 'Laden and ballast' })[env.conditions] || env.conditions || ''],
+      ['Analysis', ANALYSIS_KIND[env.analysis] || env.analysis || ''], ['Loading', env.conditions === 'states' && (P.states || []).length ? plural(P.states.length, 'load state') : ({ laden: 'Laden', ballast: 'Ballast', both: 'Laden and ballast' })[env.conditions] || env.conditions || ''],
       ['Wind', sweep(env.windMode, env.windDir, env.windSpeed)], ['Current', sweep(env.currentMode, env.currentDir, env.currentSpeed)],
       ['Allowable line load', env.allowable !== '' && env.allowable != null ? fmt(Number(env.allowable), 0) + '% MBL' : '']])));
     right.append(bb);
@@ -12869,6 +13283,8 @@ const CDT = (() => {
     const work = () => document.body.dataset.mode !== 'home' && document.body.dataset.mode !== 'dash';
     if (work()) {
       add('Commands', 'Run analysis', 'run', () => $('btnRun').click(), ['Ctrl', 'Enter']);
+      add('Commands', 'Undo', 'open', Hist.undo, ['Ctrl', 'Z']); add('Commands', 'Redo', 'open', Hist.redo, ['Ctrl', 'Y']);
+      add('Commands', 'Check the inputs', 'results', () => setTab('results'));
       add('Commands', 'Save project as a file', 'save', () => $('btnSave').click(), ['Ctrl', 'S']);
       add('Commands', 'Open a project file', 'open', () => $('fileOpen').click());
       add('Commands', 'Export report', 'report', () => $('btnReport').click());
@@ -12922,11 +13338,19 @@ const CDT = (() => {
 
   /* ---------- shortcuts, switches, sliders ---------- */
   function keys() {
+    document.addEventListener('focusin', e => { if (e.target && 'value' in e.target) e.target._v0 = e.target.value; });
     document.addEventListener('keydown', e => {
       const mod = e.ctrlKey || e.metaKey, work = document.body.dataset.mode !== 'home' && document.body.dataset.mode !== 'dash';
       const k = e.key.toLowerCase();
       if (mod && k === 'k') { e.preventDefault(); palette(); }
       else if (mod && e.shiftKey && k === 'l') { e.preventDefault(); toggle(); }
+      else if (work && mod && (k === 'z' || k === 'y') && !document.querySelector('dialog[open]')) {
+        // while a cell is being typed in, the browser's own undo works on the text; otherwise step back through the inputs
+        const t = document.activeElement, typing = t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && !/checkbox|radio|range|file|button/.test(t.type)));
+        if (typing && t._v0 !== undefined && t._v0 !== t.value) return;
+        e.preventDefault(); if (typing) t.blur();
+        if (k === 'y' || e.shiftKey) Hist.redo(); else Hist.undo();
+      }
       else if (work && mod && k === 's' && !e.shiftKey) { e.preventDefault(); $('btnSave').click(); }
       else if (work && mod && e.key === 'Enter' && !$('btnRun').disabled && !document.querySelector('dialog[open]')) { e.preventDefault(); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); $('btnRun').click(); }
       else if (work && mod && e.key === 'F1') { e.preventDefault(); $('ribbonMin').click(); }
@@ -12975,6 +13399,9 @@ function init() {
   setupSlider();
   $('projName').addEventListener('input', e => { P.name = e.target.value; persist(); });
   $('btnRun').addEventListener('click', runAnalysis);
+  $('btnStop').addEventListener('click', () => { cancelRun(true); renderResults(); });
+  $('btnUndo').addEventListener('click', Hist.undo); $('btnRedo').addEventListener('click', Hist.redo);
+  Hist.start();
   $('btnSave').addEventListener('click', () => download(safeName() + '.trito', JSON.stringify(P, null, 2), 'application/json'));
   $('exampleSel').addEventListener('change', e => {
     const which = e.target.value; e.target.value = '';
@@ -13022,7 +13449,8 @@ function init() {
   drawPlan();
   Cloud.init();
 }
-function resetResults() { SCN = null; LRED = null; RES = null; RESALL = null; runSel = 0; sel = 0; stale = false; OPT = null; preview = null; selFL = null; view = { z: 1, cx: null, cy: null }; }
+let optTok = 0;
+function resetResults(keepScn) { cancelRun(); optTok++; if (!keepScn) { SCN = null; LRED = null; } RES = null; RESALL = null; runSel = 0; sel = 0; stale = false; OPT = null; preview = null; selFL = null; view = { z: 1, cx: null, cy: null }; }
 window.__mooringPlanGeom = () => geom;
 // for scripted use and checks: the open project, the scenario runs and the video
 window.TritoMoor = { get project() { return P; }, get scenarios() { return SCN; }, runScenarios, lineReduction, scenarioJobs, video: Video, refresh: () => { renderInputs(); drawPlan(); } };

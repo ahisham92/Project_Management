@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Collection
 from dataclasses import replace
@@ -16,7 +17,7 @@ from ..alignment import (
     tag_part,
     trim_ends,
 )
-from ..axes import infer_axes, set_signs
+from ..axes import in_global_directions, infer_axes, needs_directions, set_signs
 from ..elements import ElementType
 from ..forces import scale_forces
 from ..geometry import elements_geometry, section_geometry
@@ -464,6 +465,12 @@ def _design(
         a["kind"] == "plate" and a["element"] in plates and "positive" not in a for a in found
     ):
         found = infer_axes(workbook.elements())[0]  # read before Triton read the sign
+    elif needs_directions(found, plates):
+        found = infer_axes(workbook.elements())[0]  # read before Triton read which way the axes point
+    if plates:
+        # Every plate as if its local axes pointed along +X and +Y, before anything is turned.
+        by_name = {a["element"]: a for a in found if a["kind"] == "plate"}
+        sheets = {n: in_global_directions(c, by_name.get(n)) if n in plates else c for n, c in sheets.items()}
     axes = {a["element"]: a.get("local") for a in found}
     signs = set_signs({a["element"]: a for a in found if a["kind"] == "plate"}, section.elements, settings)
     parts, alignment = line if plates else ([], {"parts": [], "points": []})
@@ -725,3 +732,15 @@ def _design(
         approach_slabs.append(approach_design)
     if missing:
         skipped.append(f"Load multiplier sheets not in the workbook: {', '.join(missing)}.")
+    _where(found_so_far, sheets, section.load_factors)
+
+
+def _where(found: dict[str, Any], sheets: dict[str, Any], factors: list[Any]) -> None:
+    """Where each governing load came from (governing3d.where). Display only: a failure here never stops
+    a design."""
+    from ..governing3d import where
+
+    try:
+        where(found, sheets, factors)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).exception("could not place the governing loads")

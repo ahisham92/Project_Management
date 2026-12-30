@@ -10,7 +10,8 @@ import { initial, equilibrium, above, uprightDraft, immersed, waterplane, waveNu
 import { beamWinkler, modes } from "./fe.js";
 import { steelCHS, concreteSection, barsSquare, barsCircle, timberRound } from "./members.js";
 import { broms, requiredEmbedment, pileResponse } from "./geotech.js";
-import { connections, pileGuides, gangwayDesign, seismicBasis, designCoefficient, as4997, mooringDesign } from "./extras.js";
+import { connections, pileGuides, gangwayDesign, seismicBasis, designCoefficient, as4997, mooringDesign, fingerRoot } from "./extras.js";
+import { frameDesign, stringerList, stringerEI } from "./frame.js";
 
 const r2 = (v) => Math.round(v * 100) / 100, r3 = (v) => Math.round(v * 1000) / 1000;
 const fx = (v, d = 2) => (Number.isFinite(v) ? (+v.toFixed(d)).toString() : "–");
@@ -180,9 +181,8 @@ function structure(el, p, gw, site, depthHAT) {
       unit: "kN", src: "AS 3600 Cl 8.2.4 (kv = 200/(1000+1.3dv) ≤ 0.10)",
       working: [`bv = 2 × ${mm(P.tw)}, dv = max(0.72D, 0.9d); φVuc = ${fx(vu, 2)} kN`],
     }));
-  } else if (p.type === "framed") {
-    const Mr = +p.section.frameMr || 60;
-    checks.push(check(el.name, "Frame bending (supplier capacity)", Mstar, Mr, { unit: "kN·m", src: "Supplier's φMb for the frame (AS/NZS 1664 / AS 4100 / AS 1720.1)", working }));
+  } else if (p.type === "framed" || sec.parts.kind === "framed") {
+    out.working = working; // the frame is designed member by member in frame.js
   } else {
     checks.push(check(el.name, "Mat bending (design actions)", Mstar, null, { unit: "kN·m", src: "Supplier to confirm the cube connectors", working }));
   }
@@ -593,6 +593,29 @@ export function analyse(input) {
   const Vb = C.berthingSpeed(v.L);
   const Cm = 1 + (2 * v.hullDraft) / v.beam;
   const berth = { V: Vb, Cm, E: 0.5 * v.disp * Vb * Vb * Cm, disp: v.disp };
+  // framed pontoons: the stringers set the module's stiffness on the water; take the lightest that passes
+  let frames = null;
+  if (p.type === "framed") {
+    frames = {};
+    const root = fingerRoot(p, lay, loads, berth);
+    for (const k of Object.keys(struct)) {
+      const el = els[k], grade = p.section.timberGrade || "F17", frame = p.section.frame || "aluminium";
+      const given = Array.isArray(p.section.stringer) ? [p.section.stringer] : null;
+      const list = given || stringerList(frame);
+      let pick = null;
+      for (const sg of list) {
+        const { EI } = stringerEI(frame, sg, grade);
+        const e2 = { ...el, sec: { ...el.sec, EI } };
+        const st = structure(e2, p, gw, p.site, depthHAT);
+        const fd = frameDesign(p, e2, st, sg, { Fb: root.Fb, Mf: k === "finger" ? root.Mf : 0 });
+        pick = { st, fd, EI };
+        if (fd.checks.every((c) => c.pass || c.name.startsWith("Frame weight"))) break;
+      }
+      floats[k].sec.EI = pick.EI; el.sec.EI = pick.EI;
+      struct[k] = pick.st; struct[k].checks.push(...pick.fd.checks);
+      frames[k] = pick.fd;
+    }
+  }
   // serviceability environment (AS 4997 Cl 4.3): SLS wind, unfactored current and waves
   const slsWind = windSpeed(p, C.SLS.windR);
   const slsCombos = [
@@ -643,7 +666,7 @@ export function analyse(input) {
     checks.push(check("Gangway", "Gangway length (accessible)", glen, C.GANGWAY_SLOPE.accessibleLength, { unit: "m", src: C.GANGWAY_SLOPE.src }));
     checks.push(check("Layout", "Accessible berths within 200 m of the land", lay.totalWalk, C.WALKWAY.accessible.maxLength, { unit: "m", src: C.WALKWAY.src, note: "Total walkway length as the path of travel (conservative)." }));
   }
-  const gwy = gangwayDesign(p, lay, floats, { length: glen, rise, slope: gslope }, gw);
+  const gwy = gangwayDesign(p, lay, floats, { length: glen, rise, slope: gslope }, gw, { wind, levels });
   checks.push(...gwy.checks);
   if (lay.shape === "comb") checks.push(check("Layout", "Fairway between arms", lay.fairway, lay.fairwayNeed, {
     unit: "m", sense: "min", src: C.FAIRWAY.src,
@@ -681,7 +704,7 @@ export function analyse(input) {
   const worst = checks.filter((c) => c.ratio !== null).reduce((a, c) => (!a || c.ratio > a.ratio ? c : a), null);
   return {
     project: p, kindName: KIND_NAMES[p.type], layout: lay, vessel: v, gw, levels, floats, struct, wind, loads, berth, piles, dyn,
-    sls, slsWind, seismic: eqB, connections: conn, guides, gangwayDesign: gwy, as4997: a4997, mooring: chains ? piles : null,
+    sls, slsWind, seismic: eqB, frames, connections: conn, guides, gangwayDesign: gwy, as4997: a4997, mooring: chains ? piles : null,
     advice, attenuation: { ...att, behind, climate }, gangway: { length: glen, rise, slope: gslope }, checks,
     pass: checks.every((c) => c.pass), worst, ms: Date.now() - t0,
   };

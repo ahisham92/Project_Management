@@ -19,6 +19,16 @@ function box(x0, x1, y0, y1, z0, z1, mat) {
   return m;
 }
 
+/** A square member of side a from p0 to p1 (each [x, y, z]). */
+function strut(p0, p1, a, mat) {
+  const v = new THREE.Vector3(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]), len = v.length();
+  const m = new THREE.Mesh(new THREE.BoxGeometry(len, a, a), mat);
+  m.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), v.normalize());
+  m.position.set((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2, (p0[2] + p1[2]) / 2);
+  m.castShadow = true;
+  return m;
+}
+
 function hull(L, B, H, mat) {
   // plan shape: square stern, pointed bow at +x
   const s = new THREE.Shape();
@@ -156,8 +166,16 @@ export class View3D {
       } else if (it.kind === "gangway") {
         const len = Math.hypot(it.x1 - it.x0, it.z1 - it.z0), ang = Math.atan2(it.z1 - it.z0, it.x1 - it.x0);
         const g = new THREE.Group();
-        g.add(box(0, len, -it.w / 2 - 0.05, it.w / 2 + 0.05, -0.08, 0.04, M.gangway));
-        for (const s of [-1, 1]) g.add(box(0, len, s * (it.w / 2 + 0.05) - 0.025, s * (it.w / 2 + 0.05) + 0.025, 0, 1.0, M.gangway));
+        const W = r.gangwayDesign, tr = W?.truss, yc = (W ? W.w : it.w + 0.1) / 2;
+        g.add(box(0, len, -yc, yc, -0.02 - (W ? W.plank.d / 1000 : 0.04), -0.02, M.deck));
+        if (tr) {
+          const sc = len / W.L, size = (grp) => (W.sel[grp === "top" || grp === "bottom" ? "chord" : grp === "post" ? "post" : "diag"][1]) / 1000;
+          for (const s of [-1, 1]) for (const m of tr.mem) {
+            const [xi, zi] = tr.nodes[m.i], [xj, zj] = tr.nodes[m.j];
+            g.add(strut([xi * sc, s * yc, zi], [xj * sc, s * yc, zj], size(m.g), M.gangway));
+          }
+          for (let i = 0; i <= W.n; i++) g.add(strut([i * W.a * sc, -yc, -0.04 - W.sel.beam[0] / 2000], [i * W.a * sc, yc, -0.04 - W.sel.beam[0] / 2000], W.sel.beam[1] / 1000, M.gangway));
+        } else for (const s of [-1, 1]) g.add(box(0, len, s * yc - 0.025, s * yc + 0.025, 0, 1.0, M.gangway));
         g.position.set(it.x0, it.y || 0, it.z0); g.rotation.y = -ang;
         this.world.add(g);
         this.world.add(box(it.x0 - 4, it.x0, (it.y || 0) - 3, (it.y || 0) + 3, it.z0 - 2, it.z0, M.pconcrete));

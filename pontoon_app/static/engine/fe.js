@@ -244,3 +244,39 @@ export function modes(opts, count = 6) {
     return { omega, f: omega / (2 * Math.PI), T: omega > 0 ? (2 * Math.PI) / omega : Infinity, shape: w.map((v) => v / peak), x: xs };
   });
 }
+
+/**
+ * Plane pin-jointed truss by the direct stiffness method.
+ *   nodes:    [[x, y], ...]
+ *   members:  [{ i, j, EA }, ...]
+ *   supports: { node: [fixX, fixY] }
+ *   cases:    [[{ n, Fx, Fy }, ...], ...] one array of nodal loads per load case
+ * Returns, per case, nodal displacements u (2 per node) and member forces N (tension +),
+ * and the support reactions. Units: whatever the caller uses consistently.
+ */
+export function truss2d(nodes, members, supports, cases) {
+  const nd = nodes.length * 2, K = zeros(nd);
+  const geo = members.map(({ i, j, EA }) => {
+    const [xi, yi] = nodes[i], [xj, yj] = nodes[j];
+    const L = Math.hypot(xj - xi, yj - yi), c = (xj - xi) / L, s = (yj - yi) / L;
+    const k = EA / L, v = [c, s, -c, -s], dof = [2 * i, 2 * i + 1, 2 * j, 2 * j + 1];
+    for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) K[dof[a]][dof[b]] += k * v[a] * v[b];
+    return { L, c, s, k, dof };
+  });
+  const fixed = new Set();
+  for (const [n, [fx, fy]] of Object.entries(supports)) { if (fx) fixed.add(2 * +n); if (fy) fixed.add(2 * +n + 1); }
+  const free = [...Array(nd).keys()].filter((d) => !fixed.has(d));
+  const Kff = free.map((a) => Float64Array.from(free, (b) => K[a][b]));
+  return cases.map((loads) => {
+    const F = new Float64Array(nd);
+    for (const { n, Fx = 0, Fy = 0 } of loads) { F[2 * n] += Fx; F[2 * n + 1] += Fy; }
+    const uf = solveSPD(Kff, Float64Array.from(free, (d) => F[d]));
+    const u = new Float64Array(nd);
+    free.forEach((d, k) => { u[d] = uf[k]; });
+    const N = geo.map((g) => g.k * (g.c * (u[g.dof[2]] - u[g.dof[0]]) + g.s * (u[g.dof[3]] - u[g.dof[1]])));
+    // reactions: K u − F at the restrained freedoms
+    const R = {};
+    for (const d of fixed) { let r = -F[d]; for (let b = 0; b < nd; b++) r += K[d][b] * u[b]; R[d] = r; }
+    return { u, N, R, L: geo.map((g) => g.L) };
+  });
+}

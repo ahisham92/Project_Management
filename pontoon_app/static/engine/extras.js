@@ -14,14 +14,8 @@ import { sectionDefaults } from "./project.js";
 const fx = (v, d = 2) => (Number.isFinite(v) ? (+v.toFixed(d)).toString() : "–");
 const mm = (m) => `${Math.round(m * 1000)} mm`;
 
-export function check(group, name, value, limit, { unit = "", sense = "max", src = "", working = [], note = "", key } = {}) {
-  let ratio = null, pass = true;
-  if (limit !== null && limit !== undefined && Number.isFinite(value)) {
-    if (sense === "max") { ratio = limit > 0 ? value / limit : value > 0 ? Infinity : 0; pass = value <= limit * (1 + 1e-9); }
-    else { ratio = value > 0 ? limit / value : Infinity; pass = value >= limit * (1 - 1e-9); }
-  } else if (!Number.isFinite(value)) pass = false;
-  return { key: key || `${group}:${name}`, group, name, value, limit, unit, sense, ratio, pass, src, working, note };
-}
+export { check } from "./check.js";
+import { check } from "./check.js";
 
 // ------------------------------------------------------------------ steel helpers
 
@@ -54,25 +48,19 @@ export function shs(b, t, le = 0) {
   };
 }
 
-/** Threaded rod or bolt, AS 4100 Cl 9.3.2: φNtf = 0.8 As fuf, φVf = 0.8 × 0.62 fuf Ac (threads in the plane). */
-export function boltCapacity(d, grade = "A4-70") {
-  const g = C.BOLT.grades[grade] || C.BOLT.grades["A4-70"];
-  const row = C.BOLT.sizes.find((r) => r[0] === d) || C.BOLT.sizes[2];
-  const [, As, Ac] = row;
-  return { d, grade, name: g.name, fuf: g.fuf, As, Ac, phiNtf: (C.BOLT.phi * As * g.fuf) / 1e3, phiVf: (C.BOLT.phi * 0.62 * g.fuf * Ac) / 1e3 };
-}
-/** Smallest rod (from the AS 1275 list) that carries tension N and shear V with the Cl 9.3.2.3 interaction. */
-function sizeRod(N, V, grade) {
-  for (const [d] of C.BOLT.sizes) {
-    const b = boltCapacity(d, grade);
-    const u = (V / b.phiVf) ** 2 + (N / b.phiNtf) ** 2;
-    if (u <= 1) return { ...b, u };
-  }
-  const b = boltCapacity(C.BOLT.sizes[C.BOLT.sizes.length - 1][0], grade);
-  return { ...b, u: (V / b.phiVf) ** 2 + (N / b.phiNtf) ** 2 };
-}
+export { boltCapacity, sizeRod } from "./fittings.js";
+import { boltCapacity, sizeRod, sizePin, plateOnPin, steelFillet, boxWeld, lugWeld, sizeShackle } from "./fittings.js";
 
 // ------------------------------------------------------------------ connections
+
+/** Finger root actions: berthing on the tip (1.25 × the fender force) or the moored boat beam-on. */
+export function fingerRoot(p, lay, loads, berth) {
+  const kf = +p.fender.k || 400;
+  const Fb = 1.25 * Math.sqrt(2 * berth.E * kf);
+  const boatX = Math.max(...loads.map((L) => L.combo.wind * (L.parts.windX / Math.max(1, L.parts.shelter * lay.sides)) + L.combo.current * (L.parts.boatCurX / Math.max(1, L.parts.shelter * lay.sides))));
+  const Mb = Fb * lay.fingerL, Mw = boatX * lay.fingerL / 2;
+  return { Fb, kf, boatX, Mb, Mw, Mf: Math.max(Mb, Mw) };
+}
 
 /**
  * Module-to-module joints of the main walkway and finger-to-walkway joints.
@@ -111,11 +99,7 @@ export function connections(p, lay, floats, loads, berth, nPiles) {
   }));
   // finger joints: cantilever from the walkway, worst of berthing on the tip and the moored boat's
   // beam-on wind and current shared along the finger
-  const kf = +p.fender.k || 400;
-  const Fb = 1.25 * Math.sqrt(2 * berth.E * kf);
-  const boatX = Math.max(...loads.map((L) => L.combo.wind * (L.parts.windX / Math.max(1, L.parts.shelter * lay.sides)) + L.combo.current * (L.parts.boatCurX / Math.max(1, L.parts.shelter * lay.sides))));
-  const Mb = Fb * lay.fingerL, Mw = boatX * lay.fingerL / 2;
-  const Mf = Math.max(Mb, Mw);
+  const { Fb, kf, boatX, Mb, Mw, Mf } = fingerRoot(p, lay, loads, berth);
   const zf = Math.max(0.3, lay.fingerW - 2 * 0.1);
   // rods per side at the finger root: as given, more (up to 6) when the largest rod is not enough
   let nF = perSide, Tf, Vf, rodF, uf;
@@ -147,7 +131,14 @@ export function pileGuides(p, piles, floats) {
   const H = Math.max(...piles.results.map((r) => r.H));
   const M = (H / 2) * a;                          // each arm takes half, cantilever
   let pick = null;
-  for (const [b, t] of C.SHS) { const s = shs(b, t); if (s.phiMs >= M && s.phiVv >= H / 2) { pick = s; break; } }
+  // the arm must also take its root weld: fillet leg no larger than the wall (AS 4100 Cl 9.7.3.10 with the wall's shear)
+  const rootWeld = (sx) => {
+    const bw = boxWeld(sx.b, sx.b, { M, V: H / 2 });
+    const wallMm = (0.9 * 0.6 * 430 * sx.t) / 1e3; // parent wall in shear along the weld toe, per mm
+    const fw = C.STEEL_WELD.legs.filter((l) => l <= sx.t).map(steelFillet).find((f) => Math.min(f.perMm, wallMm) >= bw.f);
+    return fw ? { ...fw, perMm: Math.min(fw.perMm, wallMm), wallMm } : null;
+  };
+  for (const [b, t] of C.SHS) { const s = shs(b, t); if (s.phiMs >= M && s.phiVv >= H / 2 && rootWeld(s)) { pick = s; break; } }
   pick ||= shs(...C.SHS[C.SHS.length - 1]);
   checks.push(check("Connections", "Pile guide arm bending", M, pick.phiMs, {
     unit: "kN·m", src: "AS 4100 Cl 5.1, 5.2 (cold-formed SHS C350L0)",
@@ -164,115 +155,35 @@ export function pileGuides(p, piles, floats) {
     unit: "", src: C.BOLT.src,
     working: [`Four rods per arm base, 0.3 m apart: tension M*/0.3/2 = ${fx(M / 0.6, 2)} kN, shear H*/4 = ${fx(H / 4, 2)} kN → M${rod.d} ${rod.name}`],
   }));
-  return { checks, H, a, M, shs: pick, gap, rod, roller: { force: H, note: "UHMWPE or polyurethane rollers rated for H* at the guide" } };
-}
-
-// ------------------------------------------------------------------ gangway
-
-/** Gangway: two side trusses, simply supported, AS 3962 Cl 4.5 live loads. */
-export function gangwayDesign(p, lay, floats, gangway, gw) {
-  const g = p.gangway;
-  const L = gangway.length, w = lay.gangwayW + 0.1;
-  const live = C.GANGWAY_LIVE[p.access === "restricted" ? "restricted" : "unrestricted"];
-  const dead = +g.dead || C.GANGWAY_SLS.deadKPa;
-  const qG = dead * w, qQ = live.udl * w;          // kN/m, whole gangway
-  const Mstar = Math.max((1.2 * qG + 1.5 * qQ) * L * L / 8, 1.2 * qG * L * L / 8 + 1.5 * live.point * L / 4, 1.35 * qG * L * L / 8);
-  const panel = +g.panel || 1.0;
-  const alu = g.material !== "steel";
-  const truss = (h, b, t) => {
-    const checks = [];
-    const Mtruss = Mstar / 2, Nchord = Mtruss / h;
-    let chord, phiNt, phiNc, desc, E;
-    if (alu) {
-      // AS/NZS 1664.1: 6061-T6, tension φFty A; compression with a column curve (Cl 3.4.7, simplified: Euler with φc)
-      const A = C.ALUMINIUM, bi = b - 2 * t;
-      const Ar = b * b - bi * bi, I = (b ** 4 - bi ** 4) / 12, r = Math.sqrt(I / Ar);
-      const slend = (panel * 1000) / r, Fe = (Math.PI ** 2 * A.E) / (slend * slend);
-      const Fc = Math.min(A.fty, Fe * 0.877);
-      chord = { b, t, A: Ar, I, r, slend };
-      phiNt = (A.phiY * A.fty * Ar) / 1e3; phiNc = (A.phiC * Fc * Ar) / 1e3; E = A.E;
-      desc = `SHS ${b} × ${t} 6061-T6 aluminium chords`;
-    } else {
-      const s = shs(b, t, panel * 1000);
-      chord = s; phiNt = s.phiNt; phiNc = s.phiNc; E = 200000;
-      desc = `SHS ${s.b} × ${s.t} C350L0 steel chords`;
-    }
-    const Itruss = 2 * chord.A * (h * 1000 / 2) ** 2 * 0.8; // mm⁴ per truss, 0.8 for shear deformation of the web
-    const EI = (E * Itruss) / 1e9 * 2;                       // kN·m², both trusses
-    const dLive = (5 * qQ * L ** 4) / (384 * EI);
-    const m = (qG / G) * 1000;                               // kg/m
-    const f1 = (Math.PI / (2 * L * L)) * Math.sqrt((EI * 1000) / m);
-    const work = [
-      `Span ${fx(L, 2)} m, ${fx(w, 2)} m wide, two side trusses ${fx(h, 2)} m deep, ${desc}, panels ${fx(panel, 2)} m`,
-      `G = ${fx(dead, 2)} kPa → ${fx(qG, 2)} kN/m; Q = ${live.udl} kPa → ${fx(qQ, 2)} kN/m, or ${live.point} kN (AS 3962 Cl 4.5)`,
-      `M* = max[(1.2G + 1.5Q)L²/8, 1.2GL²/8 + 1.5PL/4, 1.35GL²/8] = ${fx(Mstar, 2)} kN·m; per truss ${fx(Mtruss, 2)} kN·m → chord force ${fx(Nchord, 2)} kN`,
-    ];
-    checks.push(check("Gangway", "Bottom chord tension", Nchord, phiNt, { unit: "kN", src: alu ? "AS/NZS 1664.1 Cl 3.4.1" : "AS 4100 Cl 7.2", working: [...work, `φNt = ${fx(phiNt, 1)} kN`] }));
-    checks.push(check("Gangway", "Top chord compression between panel points", Nchord, phiNc, {
-      unit: "kN", src: alu ? "AS/NZS 1664.1 Cl 3.4.7 (column)" : "AS 4100 Cl 6.3.3 (αb = −0.5)",
-      working: [`Effective length = panel ${fx(panel, 2)} m (deck cross-members restrain the chord); φNc = ${fx(phiNc, 1)} kN`],
-    }));
-    checks.push(check("Gangway", "Live load deflection", dLive, L / C.GANGWAY_SLS.deflection, {
-      unit: "m", src: C.GANGWAY_SLS.src,
-      working: [`I per truss = 2 A (h/2)² × 0.8 = ${fx(Itruss / 1e12, 5)} m⁴; EI both trusses = ${fx(EI, 0)} kN·m²`, `δ = 5 q L⁴ / 384 EI = ${fx(dLive * 1000, 1)} mm ≤ L/${C.GANGWAY_SLS.deflection} = ${fx((L / C.GANGWAY_SLS.deflection) * 1000, 1)} mm`],
-    }));
-    checks.push(check("Gangway", "First vertical frequency", f1, C.GANGWAY_SLS.frequency, {
-      unit: "Hz", sense: "min", src: C.GANGWAY_SLS.src,
-      working: [`f1 = (π / 2L²) √(EI/m), m = ${fx(m, 0)} kg/m → ${fx(f1, 2)} Hz`],
-    }));
-    return { checks, h, Nchord, phiNt, phiNc, dLive, f1, desc, chord, ok: checks.every((c) => c.pass) };
-  };
-  // chord and depth: as given, or the lightest SHS (then a deeper truss, to 1.5 m) that passes
-  const h0 = +g.depth || 1.1;
-  let T;
-  if (+g.chord > 0) T = truss(h0, +g.chord, +g.chordT || (alu ? 6 : 5));
-  else {
-    const sizes = C.SHS.filter(([b]) => b <= 150);
-    const depths = +g.depth > 0 ? [h0] : [1.1, 1.2, 1.3, 1.4, 1.5];
-    outer: for (const h of depths) for (const [b, t] of sizes) { T = truss(h, b, t); if (T.ok) break outer; }
-    T.auto = true;
-  }
-  const checks = T.checks, h = T.h;
-  const { Nchord, phiNt, phiNc, dLive, f1, desc, chord } = T;
-  // the landing on the pontoon: the gangway reaction at the end of a module, with the flotation
-  // load on the deck. The landing module is widened (0.1 m steps) until it keeps the reserve.
-  const walk = floats.walkway;
-  // AS 3962 Cl 4.7.3: the flotation load is applied on the deck and on the gangway
-  const acc = C.FLOTATION[p.access] || C.FLOTATION.unrestricted;
-  const qF = acc.flotation * w, R = (qG + qF) * L / 2;
-  const landingAt = (B, kind = p.type) => {
-    const sec = B === lay.walkW && kind === p.type ? walk.sec : section(kind, kind === p.type ? p.section : sectionDefaults("concrete"), B);
-    const ini = initial(sec.rects, sec.w, sec.zg, gw * sec.cover);
-    const kW = gw * sec.cover * waterplane(sec.rects, ini.T).b;
-    const qf = acc.flotation * B;
-    const r = beamWinkler({ L: lay.moduleL, EI: sec.EI, k: kW, n: 60 }, [{ x: 0, P: R }], () => qf);
-    return { B, kind, sec, T: ini.T, kW, qf, sink: r.w[0], top: sec.top - ini.T - r.w[0] };
-  };
-  const given = +p.gangway.landingWidth > 0;
-  const widen = (kind, Bmax) => {
-    let l = landingAt(lay.walkW, kind);
-    while (l.top < C.FREEBOARD.reserve && l.B < Bmax) l = landingAt(Math.round((l.B + 0.1) * 10) / 10, kind);
-    return l;
-  };
-  let land;
-  if (given) land = landingAt(+p.gangway.landingWidth, p.gangway.landingKind || p.type);
-  else {
-    land = widen(p.type, 8);
-    // a light framed or modular walkway is usually landed on a concrete landing pontoon
-    if (land.top < C.FREEBOARD.reserve && p.type !== "concrete" && p.type !== "attenuator") land = widen("concrete", 8);
-  }
-  checks.push(check("Gangway", "Flotation reserve at the landing", land.top, C.FREEBOARD.reserve, {
-    unit: "m", sense: "min", src: "AS 3962 Cl 4.7.1(b) with the gangway reaction (Cl 4.5)",
-    working: [
-      `Reaction on the pontoon end with the flotation load on the gangway (Cl 4.7.3): R = (G + ${acc.flotation} kPa × w)·L/2 = (${fx(qG, 2)} + ${fx(qF, 2)}) × ${fx(L, 2)} / 2 = ${fx(R, 2)} kN`,
-      `${land.kind !== p.type ? "Concrete landing pontoon" : "Landing module"} ${fx(land.B, 1)} m wide${land.B > lay.walkW ? ` (walkway ${fx(lay.walkW, 1)} m, widened${given ? "" : " until it keeps the reserve"})` : ""} × ${fx(lay.moduleL, 1)} m: draft ${fx(land.T, 4)} m, k = ${fx(land.kW, 1)} kN/m², EI ${fx(land.sec.EI, 0)} kN·m²`,
-      `On the water with the flotation load ${fx(land.qf, 2)} kN/m and R at its end: end sinkage ${fx(land.sink * 1000, 1)} mm`,
-      `Top of flotation at the landing: ${fx(land.sec.top, 3)} − ${fx(land.T, 4)} − ${fx(land.sink, 4)} = ${fx(land.top, 4)} m`,
-    ],
+  // the arm's root weld to its base plate: all round the SHS, moment and shear
+  const bw = boxWeld(pick.b, pick.b, { M, V: H / 2 });
+  const weld = rootWeld(pick) || { ...steelFillet(Math.min(pick.t, 12)), wallMm: (0.9 * 0.6 * 430 * pick.t) / 1e3 };
+  weld.perMm = Math.min(weld.perMm, weld.wallMm);
+  checks.push(check("Connections", "Pile guide arm root weld", bw.f, weld.perMm, {
+    unit: "kN/mm", src: `${C.STEEL_WELD.src}; AS 4100 Cl 9.7.3.10 parent metal`,
+    working: [`Fillet weld all round SHS ${pick.b} × ${pick.t}: Zw = bh + h²/3 = ${fx(bw.Zw, 0)} mm², length ${fx(bw.Lw, 0)} mm`, `M*/Zw = ${fx(bw.fn, 4)} kN/mm, V*/2h = ${fx(bw.fv, 4)} kN/mm → ${fx(bw.f, 4)} kN/mm`, `${weld.leg} mm fillet (no larger than the ${pick.t} mm wall) φvw = ${fx(steelFillet(weld.leg).perMm, 4)} kN/mm; wall in shear 0.9 × 0.6 fu t = ${fx(weld.wallMm, 4)} kN/mm`],
   }));
-  const sink = land.sink;
-  return { checks, auto: !!T.auto, L, w, h, Mstar, Nchord, phiNt, phiNc, dLive, f1, R, sink, desc, chord, landing: { B: land.B, kind: land.kind, top: land.top, sec: land.sec, T: land.T } };
+  // base plate bending between the arm and its rods (rods ±150 mm from the arm centre)
+  const Trod = M / 0.3 / 2, e = Math.max(20, 150 - pick.b / 2), beff = 2 * e;
+  const tp = [12, 16, 20, 25, 32].find((t) => (0.9 * 350 * beff * t * t) / 4 / 1e6 >= (Trod * e) / 1e3) || 32;
+  const phiMp = (0.9 * 350 * beff * tp * tp) / 4 / 1e6;
+  checks.push(check("Connections", "Pile guide base plate", (Trod * e) / 1e3, phiMp, {
+    unit: "kN·m", src: "AS 4100 Cl 5.1 (plate in bending, plastic, G350)",
+    working: [`Rod tension ${fx(Trod, 2)} kN, ${fx(e, 0)} mm from the SHS face; yield line width 2e = ${fx(beff, 0)} mm`, `M* = ${fx((Trod * e) / 1e3, 3)} kN·m ≤ φMs = 0.9 fy b t²/4 = ${fx(phiMp, 3)} kN·m with a ${tp} mm plate`],
+  }));
+  // roller axle: the whole guide force on one roller, axle in double shear through two bracket plates
+  const axle = sizePin(H, { b: 100, c: 12, g: 5 });
+  const brk = plateOnPin(H / 2, { d: axle.d, t: 12, R: axle.d + 20, fu: 430 });
+  checks.push(check("Connections", "Pile guide roller axle and brackets", Math.max(axle.u, brk.u), 1, {
+    src: `${C.PIN.src}; AS 4100 Cl 9.2.2.4`,
+    working: [`H* = ${fx(H, 2)} kN on one 100 mm roller; axle Ø${axle.d} A4-70: φVf ${fx(axle.phiV, 1)} kN, M = F(b + 2c + 4g)/8 = ${fx(axle.M, 3)} ≤ φM ${fx(axle.phiM, 3)} kN·m`, `Bracket plates 2 × 12 mm: bearing ${fx(brk.bearing, 1)}, tear-out ${fx(brk.tear, 1)}, net ${fx(brk.net, 1)} kN for H/2`],
+  }));
+  return { checks, H, a, M, shs: pick, gap, rod, weld: { ...bw, weld }, plate: { t: tp, e, Trod }, axle, roller: { force: H, note: "UHMWPE or polyurethane rollers rated for H* at the guide" } };
 }
+
+// ------------------------------------------------------------------ gangway (gangway.js)
+
+export { gangwayDesign, prattTruss } from "./gangway.js";
 
 // ------------------------------------------------------------------ earthquake (AS 1170.4)
 
@@ -369,6 +280,9 @@ export function mooringDesign(p, lay, floats, loads, levels, gw) {
     unit: "kN", src: C.ANCHOR.src,
     working: [`Required submerged weight W' = FOS·H/μ = ${C.ANCHOR.fos} × ${fx(gov.H, 2)} / ${mu} = ${fx(Wsub, 1)} kN`, `Concrete block ${fx(side, 1)} m cube (${fx(side ** 3 * C.ANCHOR.gammaC / G, 1)} t in air)`],
   }));
+  // ---- fittings: shackles at both ends, the padeye on the pontoon, the U-bar in the block
+  const fit = mooringFittings(p, gov, d, loss, life, side);
+  checks.push(...fit.checks);
   // the hanging chain is weight on the pontoon
   const walk = floats.walkway, sec = walk.sec;
   const b = waterplane(sec.rects, walk.ini.T).b * sec.cover;
@@ -386,5 +300,72 @@ export function mooringDesign(p, lay, floats, loads, levels, gw) {
   const xOf = (H) => chainLen - catenary(gov.h, H, w).s + catenary(gov.h, H, w).x;
   const dH = H0 * 0.05, kc = dH / (xOf(H0 + dH) - xOf(H0));
   const stiffness = 2 * kc * n; // both chains of each pair, all points
-  return { type: "chains", n, d, dEnd, w, mbl, rows, gov, chainLen, radius, grounded, block: { side, Wsub, mu }, checks, stiffness, angle, Vstatic };
+  return { type: "chains", n, d, dEnd, w, mbl, rows, gov, chainLen, radius, grounded, block: { side, Wsub, mu }, checks, stiffness, angle, Vstatic, fittings: fit };
+}
+
+/**
+ * Mooring fittings for the governing chain tension T at the fairlead: a bow shackle at each end
+ * (MBS ≥ FOS × T after corrosion, through an enlarged end link), a galvanised G350 padeye on a base
+ * plate through-bolted to the pontoon (a cast-in nib in a concrete pontoon, the frame in a framed one),
+ * and a galvanised D500N U-bar cast into the anchor block.
+ */
+export function mooringFittings(p, gov, chainD, loss, life, blockSide) {
+  const checks = [], T = gov.T, Th = gov.H, Tv = gov.V;
+  const shackle = sizeShackle(T, C.CHAIN.fos, loss, chainD);
+  checks.push(check("Moorings", "Shackles (MBS / FOS)", C.CHAIN.fos * T, shackle.mbsEnd, {
+    unit: "kN", src: C.SHACKLE.src,
+    working: [`Chain tension at the fairlead T = ${fx(T, 2)} kN; FOS ${C.CHAIN.fos} as for the chain → MBS ≥ ${fx(C.CHAIN.fos * T, 1)} kN`,
+      `Bow shackle WLL ${shackle.wll} t: MBS = 6 × WLL = ${fx(shackle.mbs, 0)} kN; body Ø${shackle.body} mm less ${fx(loss, 1)} mm corrosion over ${life} years → ${fx(shackle.mbsEnd, 0)} kN`,
+      `Pin Ø${shackle.pin} mm through an enlarged end link of the Ø${chainD} chain (clear about ${fx(C.SHACKLE.endLink * chainD, 0)} mm)${shackle.fits ? "" : ": does not fit, use a larger end link or a joining shackle"}`],
+  }));
+  // padeye: plate thickness that fits the shackle jaw (6 mm clear) and carries T*
+  const dpin = shackle.pin, R = dpin + 30;
+  const tps = C.PADEYE.plates.filter((t) => t <= shackle.width - 6);
+  let pe = null;
+  for (const t of tps.length ? tps : [C.PADEYE.plates[0]]) { pe = plateOnPin(T, { d: dpin, t, R, fu: C.PADEYE.fu }); if (pe.u <= 1) break; }
+  const ang = Math.atan2(Tv, Th);
+  const lw = lugWeld(2 * R + 100, R + 15, { H: Th, V: Tv });
+  const weld = C.STEEL_WELD.legs.map(steelFillet).find((f) => f.perMm >= lw.f) || steelFillet(C.STEEL_WELD.legs.at(-1));
+  const s = 250; // rods on a 250 mm square under the padeye
+  const Nr = Tv / 4 + (Th * ((R + 15 + 20) / 1000)) / (s / 1000) / 2, Vr = Th / 4;
+  const rods = sizeRod(Nr, Vr, p.connections?.grade || "A4-70");
+  checks.push(check("Moorings", "Pontoon padeye, weld and bolts", Math.max(pe.u, lw.f / weld.perMm, rods.u), 1, {
+    src: C.PADEYE.src,
+    working: [`T* = ${fx(T, 2)} kN at ${fx((ang * 180) / Math.PI, 0)}° below horizontal (H ${fx(Th, 2)} kN, V ${fx(Tv, 2)} kN)`,
+      `Padeye ${pe.t} mm G350, hole Ø${pe.dh} for the Ø${dpin} pin, edge radius ${R} mm: bearing ${fx(pe.bearing, 1)}, tear-out ${fx(pe.tear, 1)}, net ${fx(pe.net, 1)} kN`,
+      `Fillet welds 2 × ${fx(lw.L, 0)} mm, pin ${fx(lw.e, 0)} mm up: ${fx(lw.f, 4)} kN/mm ≤ ${weld.leg} mm fillet ${fx(weld.perMm, 4)} kN/mm`,
+      `Base plate on 4 × M${rods.d} ${rods.name} at ${s} mm: N*tf = ${fx(Nr, 2)} kN, V*f = ${fx(Vr, 2)} kN per rod → interaction ${fx(rods.u, 3)}`],
+  }));
+  let nib = null;
+  if (p.type === "concrete" || p.type === "attenuator") {
+    // punching of the rod group's 150 mm backing plate through a cast-in nib (AS 3600 Cl 9.3.3, βh = 1)
+    const fc = +p.section.fc || 40, cover = 30;
+    for (const t of [150, 200, 250, 300, 350]) {
+      const dom = t - cover, u = 4 * (s + 150 + dom);
+      const fcv = Math.min(0.17 * (1 + 2 / 1) * Math.sqrt(fc), 0.34 * Math.sqrt(fc));
+      const phiV = (0.7 * u * dom * fcv) / 1e3;
+      nib = { t, dom, u, fcv, phiV };
+      if (phiV >= T) break;
+    }
+    checks.push(check("Moorings", "Concrete nib at the padeye (punching)", T, nib.phiV, {
+      unit: "kN", src: "AS 3600 Cl 9.3.3 (φ = 0.7, fcv ≤ 0.34√f'c)",
+      working: [`Rods and a backing plate spread the pull over ${s + 150} mm square; nib ${nib.t} mm thick cast into the shell (dom ${nib.dom} mm)`, `u = 4(${s + 150} + dom) = ${fx(nib.u, 0)} mm; fcv = ${fx(nib.fcv, 2)} MPa → φVuc = ${fx(nib.phiV, 1)} kN ≥ T* ${fx(T, 1)} kN`],
+    }));
+  } else if (p.type === "modular") {
+    checks.push(check("Moorings", "Mooring connector on the cubes (supplier)", T, null, { unit: "kN", src: "Supplier's rated mooring connector", working: [`The cube supplier's mooring connector must be rated for T* = ${fx(T, 2)} kN at ${fx((ang * 180) / Math.PI, 0)}° below horizontal`] }));
+  }
+  // U-bar cast into the anchor block: two legs, corrosion on the exposed loop, development in the block
+  const fcB = 32, cov = 75;
+  let ub = null;
+  for (const db of [20, 24, 28, 32, 36, 40]) {
+    const dEnd = db - loss, phiN = (0.8 * 500 * 2 * Math.PI * dEnd * dEnd) / 4 / 1e3;
+    const k2 = (132 - db) / 100, Lsy = Math.max((0.5 * 500 * db) / (k2 * Math.sqrt(fcB)), 29 * db);
+    ub = { db, dEnd, phiN, Lsy, fits: Lsy <= blockSide * 1000 - cov };
+    if (phiN >= T && ub.fits) break;
+  }
+  checks.push(check("Moorings", "Anchor block U-bar", T, ub.fits ? ub.phiN : 0, {
+    unit: "kN", src: "AS 3600 Cl 2.2.2 (φ = 0.8), Cl 13.1.2.2 (Lsy.tb, k1 = k3 = 1), f'c 32 MPa",
+    working: [`N${ub.db} galvanised U-bar, two legs, Ø${fx(ub.dEnd, 1)} mm after ${fx(loss, 1)} mm loss: φNs = 0.8 × 500 × 2 × π d²/4 = ${fx(ub.phiN, 1)} kN`, `Development Lsy.tb = 0.5 fsy db / (k2 √f'c) ≥ 29 db = ${fx(ub.Lsy, 0)} mm; block ${fx(blockSide * 1000, 0)} mm less ${cov} mm cover${ub.fits ? "" : ": the block is too small for this bar, enlarge it"}`],
+  }));
+  return { checks, shackle, padeye: { ...pe, R, weld, lw, rods, s }, nib, ubar: ub, T, angle: ang };
 }

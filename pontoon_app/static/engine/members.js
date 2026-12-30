@@ -188,3 +188,68 @@ export function timberRound({ D, grade = "F17", phi = TIMBER.phi, k1 = TIMBER.k1
   const phiN = (phi * k1 * g.fc * A) / 1e3; // Cl 3.3.1 with k12 = 1 (short, laterally supported by the ground)
   return { A, Z, I, phiM, phiV, phiN, EI: (g.E * I) / 1e9, grade: g };
 }
+
+// ------------------------------------------------------------------ steel RHS / SHS
+
+/**
+ * Cold-formed C350L0 RHS h × b × t (mm) to AS 4100, bending about the x axis (h deep).
+ * Table 5.2 (cold-formed hollow sections): flange in uniform compression λep 30, λey 40; web in
+ * bending λep 82, λey 115. Cl 6.2.4 form factor with λey = 40 for every wall. Cl 6.3.3 column curve,
+ * αb = −0.5 (cold-formed, not stress relieved). Members fully restrained against lateral buckling
+ * (closed sections at these proportions, Cl 5.3.2 not governing).
+ */
+export function steelRHS(h, b, t, { lex = 0, ley = 0, fy = 350, fu = 430 } = {}) {
+  const hi = h - 2 * t, bi = b - 2 * t, k = Math.sqrt(fy / 250);
+  const A = h * b - hi * bi, Ix = (b * h ** 3 - bi * hi ** 3) / 12, Iy = (h * b ** 3 - hi * bi ** 3) / 12;
+  const Zx = Ix / (h / 2), Zy = Iy / (b / 2), Sx = (b * h * h - bi * hi * hi) / 4, Sy = (h * b * b - hi * bi * bi) / 4;
+  const rx = Math.sqrt(Ix / A), ry = Math.sqrt(Iy / A);
+  const Ze = (flange, web, Z, S) => {
+    const lf = (flange / t) * k, lw = (web / t) * k;
+    const rf = lf / 40, rw = lw / 115; // the element nearest its yield limit governs
+    const Zc = Math.min(S, 1.5 * Z);
+    const [ls, lp, ly, plate] = rf >= rw ? [lf, 30, 40, true] : [lw, 82, 115, false];
+    if (ls <= lp) return Zc;
+    if (ls <= ly) return Z + ((ly - ls) / (ly - lp)) * (Zc - Z);
+    return plate ? Z * (ly / ls) : Z * (ly / ls) ** 2;
+  };
+  const Zex = Ze(bi, hi, Zx, Sx), Zey = Ze(hi, bi, Zy, Sy);
+  const be = (w) => Math.min(w, w * (40 / Math.max(1e-9, (w / t) * k)));
+  const kf = (A - 2 * (bi - be(bi)) * t - 2 * (hi - be(hi)) * t) / A;
+  const alphaC = (le, r) => {
+    if (!(le > 0)) return 1;
+    const ln = (le / r) * Math.sqrt(kf) * k, ab = -0.5;
+    const aa = (2100 * (ln - 13.5)) / (ln * ln - 15.3 * ln + 2050);
+    const lam = ln + aa * ab, eta = Math.max(0, 0.00326 * (lam - 13.5));
+    const xi = ((lam / 90) ** 2 + 1 + eta) / (2 * (lam / 90) ** 2);
+    return Math.min(1, xi * (1 - Math.sqrt(Math.max(0, 1 - (90 / (xi * lam)) ** 2))));
+  };
+  const ac = Math.min(alphaC(lex, rx), alphaC(ley, ry));
+  return {
+    h, b, t, A, Ix, Iy, Zx, Zy, rx, ry, Aw: 2 * hi * t, material: "steel", fy, fu, kf, alphaC: ac,
+    mass: (A / 1e6) * 7850,
+    phiNt: (0.9 * Math.min(A * fy, 0.85 * A * fu)) / 1e3, phiNc: (0.9 * ac * kf * fy * A) / 1e3,
+    phiMx: (0.9 * fy * Zex) / 1e6, phiMy: (0.9 * fy * Zey) / 1e6,
+    phiVx: (0.9 * 0.6 * fy * 2 * hi * t) / 1e3, phiVy: (0.9 * 0.6 * fy * 2 * bi * t) / 1e3,
+    EIx: (200000 * Ix) / 1e9, EIy: (200000 * Iy) / 1e9,
+    Nex: lex > 0 ? (Math.PI ** 2 * 200000 * Ix) / lex ** 2 / 1e3 : Infinity,
+    Ney: ley > 0 ? (Math.PI ** 2 * 200000 * Iy) / ley ** 2 / 1e3 : Infinity,
+    desc: `${h === b ? "SHS" : "RHS"} ${h}${h === b ? "" : ` × ${b}`} × ${t} C350L0`,
+  };
+}
+
+/**
+ * Sawn rectangular timber d × b (mm), AS 1720.1 Cl 3.2: φMd = φ k1 k4 k6 k9 k12 f'b Z,
+ * φVd = φ k1 k4 k6 f's As (As = 2/3 b d), φNt = φ k1 k4 k6 k11 f't A (f't taken as 0.5 f'b, conservative
+ * where Table H2.1 is not to hand). Laterally restrained by the deck: k12 = 1. k1 = 0.94 (5-day
+ * load, AS 1720.1 Table 2.3, conservative for crowd and wave loads), k4 = 1 (unseasoned F-grades).
+ */
+export function timberRect(d, b, grade = "F17", phi = TIMBER.phi) {
+  const g = TIMBER.grades[grade] || TIMBER.grades.F17, k1 = 0.94;
+  const A = b * d, Z = (b * d * d) / 6, I = (b * d ** 3) / 12, Zy = (d * b * b) / 6;
+  return {
+    h: d, b, t: b, A, Ix: I, Zx: Z, material: "timber", grade, mass: (A / 1e6) * 1100,
+    phiMx: (phi * k1 * g.fb * Z) / 1e6, phiMy: (phi * k1 * g.fb * Zy) / 1e6, phiVx: (phi * k1 * g.fs * (2 / 3) * A) / 1e3,
+    phiNt: (phi * k1 * 0.5 * g.fb * A) / 1e3, phiNc: (phi * k1 * g.fc * A) / 1e3,
+    EIx: (g.E * I) / 1e9, desc: `${d} × ${b} ${grade} hardwood`,
+  };
+}

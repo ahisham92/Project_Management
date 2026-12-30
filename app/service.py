@@ -256,7 +256,19 @@ def portfolio_card(project: Mapping[str, Any], data_date: str | None = None) -> 
     snapshot = project_snapshot(project, data_date)
     totals, budget = snapshot["totals"], snapshot["budget"]
     end_date = max((t["due_date"] for t in snapshot["tasks"]), default=snapshot["ntp_date"])
+    as_at = to_iso(data_date or today())
+    try:
+        curve = project_s_curve(project, as_at, samples=30)
+    except Exception:                                 # noqa: BLE001 - a trend never breaks the list
+        curve = []
+    from .charts import trend, trend_spark
+
+    moved = trend(curve, as_at)
     return {
+        "spark": trend_spark(curve, as_at, f"{project['code']}: planned (dashed) against "
+                                           "earned progress"),
+        "earned_moved": moved["earned_moved"],
+        "planned_moved": moved["planned_moved"],
         "id": project["id"],
         "code": project["code"],
         "name": project["name"],

@@ -95,4 +95,35 @@ def account():
             flash("Password changed", "success")
             return redirect(url_for("auth.account"))
 
-    return render_template("account.html")
+    from ..alerts import configured, due_items, last_run, local_today
+
+    day = local_today()
+    return render_template("account.html", alerts_on=bool(_alerts_flag(g.user)),
+                           alerts_ready=configured(), alerts_preview=due_items(g.user, day),
+                           alerts_last=last_run(g.user["id"]))
+
+
+def _alerts_flag(user) -> int:
+    try:
+        return int(user["alerts"]) if user["alerts"] is not None else 1
+    except (IndexError, KeyError):
+        return 1
+
+
+@bp.post("/account/alerts")
+def account_alerts():
+    """Turns the morning e-mail on or off, or sends one now to see it."""
+    if not g.user:
+        return redirect(url_for("auth.login"))
+    from ..db import execute
+
+    action = request.form.get("action") or ""
+    if action in ("on", "off"):
+        execute("UPDATE users SET alerts = ? WHERE id = ?", (1 if action == "on" else 0, g.user["id"]))
+        flash("Morning e-mails turned " + action, "success")
+    elif action == "test":
+        from ..alerts import local_today, send_one
+
+        result = send_one(g.user, local_today(), request.host_url.rstrip("/"), force=True)
+        flash(result["detail"], "success" if result["ok"] else "error")
+    return redirect(url_for("auth.account") + "#alerts")

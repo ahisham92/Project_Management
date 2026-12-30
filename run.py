@@ -8,6 +8,7 @@
     python run.py init-db         create an empty database
     python run.py backup          back everything up and put it on Google Drive
     python run.py backup --if-due only if tonight's has not been taken yet
+    python run.py alerts          e-mail each person what is late or due (run hourly)
     python run.py restore FILE    put a backup back
     python run.py drive-auth      connect a Google account, once
 
@@ -161,6 +162,24 @@ def _backup(args: argparse.Namespace) -> int:
     if result.get("link"):
         print(result["link"])
     return 0 if result["ok"] else 1
+
+
+def _alerts(args: argparse.Namespace) -> int:
+    """The morning e-mails of what is late or due — for a scheduler, hourly."""
+    from app import create_app
+    from app.alerts import configured, send_due
+
+    app = create_app()
+    with app.app_context():
+        if not configured():
+            print("No mail server is set up: set SMTP_HOST (and SMTP_USER, SMTP_PASSWORD, SMTP_FROM).")
+            return 1
+        results = send_due(force=args.now)
+    if not results:
+        print("Nothing to send — before the hour, or everybody has had today's.")
+    for row in results:
+        print(f"{row['email']}: {row['detail']}")
+    return 0 if all(r["ok"] for r in results) else 1
 
 
 def _restore(args: argparse.Namespace) -> int:
@@ -332,6 +351,11 @@ def main(argv: list[str] | None = None) -> int:
     back.add_argument("--if-due", action="store_true",
                       help="only if tonight's has not been taken yet")
     back.set_defaults(func=_backup)
+
+    alerts = sub.add_parser("alerts", help="send the morning e-mails of what is late or due")
+    alerts.add_argument("--now", action="store_true",
+                        help="send now, even before the hour and to people already sent today")
+    alerts.set_defaults(func=_alerts)
 
     put = sub.add_parser("restore", help="put a backup back over the live database")
     put.add_argument("file", help="the backup zip")

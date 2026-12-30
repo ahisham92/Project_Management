@@ -679,6 +679,7 @@ system Python. Without it, `pip install -r requirements.txt` still works.
 | `python run.py seed` | Create the first account and load the Sibline Port demo project |
 | `python run.py create-user` | Add another account, prompting for the details |
 | `python run.py init-db` | Create an empty database with no demo data |
+| `python run.py alerts` | Send the morning e-mails of what is late or due (`--now` to send straight away) |
 
 Your data lives in one file: **`data/pm.sqlite`**. Copy it to back the whole system up.
 
@@ -699,6 +700,51 @@ Your data lives in one file: **`data/pm.sqlite`**. Copy it to back the whole sys
 | **How to use** | Every tab explained in the order you would use it, and every word in the app defined — 74 definitions, searchable. The same text drives the helper strip at the top of every other tab. |
 | **Task List** | Opens on **this week**: everything the project wants of us between Monday and Sunday, compiled from the programme and both registers. One button opens the weekly meeting. Behind it, the internal register — the same record as the Minutes, kept for us rather than the client. Either register reads **as at a past date**, which is what to show a client asking where things stood then. |
 | **Setup** | Deliverables, weights, trade splits, sections, **which office each trade is handled by**, the design workflow, revision rules, **teams with their working weeks and holidays**, what a minuted item may affect, and who can see the project. Dates are amended on the Schedule. **Locked** by default, and round-trips to **Excel**. |
+
+### My actions, across every project
+
+**My actions** (account menu, or the button on the Portfolio) is one list, by date, of what you
+owe on every active project: minutes actions you own or your trade owns, client comments your
+trade answers, and your trade's deliverables that are late or due in the next two weeks. Who you
+are on a project comes from the meeting roster: the row with your account's e-mail (or name) and
+the trade on it. A project manager also gets items owned by "PM", unassigned comments, and the
+whole programme. **Everything open** drops the "mine" test.
+
+### Updating several deliverables at once
+
+On the Progress tab, tick lines in the WBS column (or **All shown**) and use the bar at the foot
+of the list: one status for the workflow lines, one percentage for the others, one note. A line
+given nothing that fits it is skipped and counted.
+
+### Excel downloads
+
+The Progress tab, the document register and the Portfolio each have an **Excel** button that
+downloads the list as it is filtered and ordered on screen, with percentages and dates as real
+numbers. The Portfolio also filters by status (Active, On hold, Complete, Archived) and searches
+code, name and client; its tiles add up only what is listed. Each project row carries a small
+trend line, planned dashed against earned solid, and how much each moved in the last four
+weeks — read from the progress history, so it is there from the first day.
+
+### Morning e-mails
+
+Once a day each person gets an e-mail of what is theirs and late, or due within three days (the
+My actions list, cut down). No e-mail on a day with nothing due; anyone can turn it off, preview
+it, or send themselves one now under **Your account**. Nothing is sent until a mail server is set
+on the host:
+
+| Variable | Meaning |
+|---|---|
+| `SMTP_HOST` | the server, e.g. `smtp.office365.com` (required) |
+| `SMTP_PORT` | 587 by default, 465 with `SMTP_SSL=1` |
+| `SMTP_USER`, `SMTP_PASSWORD` | the sign-in, if the server wants one |
+| `SMTP_FROM` | the sender; `SMTP_USER` when not given |
+| `SMTP_SSL` / `SMTP_STARTTLS` | `SMTP_SSL=1` for TLS from the start; `SMTP_STARTTLS=off` for a private relay |
+| `ALERT_HOUR`, `ALERT_ZONE` | when it goes out: 7 in `Africa/Cairo` by default |
+| `PUBLIC_URL` | the site's address, for the links |
+
+Run `python run.py alerts` hourly from the host's scheduler (it sends each person once a day,
+however often it runs). Without a scheduler, the first page opened after the hour sends them;
+`ALERTS_ON_REQUEST=off` stops that.
 
 ### Minutes of meeting
 

@@ -328,6 +328,69 @@ def export_progress(project_id: int):
                       "progress", "The progress list", shown)
 
 
+@bp.post("/tasks/bulk")
+@login_required
+def bulk_progress(project_id: int):
+    """Several deliverables moved at once: the ticked lines on the Progress tab.
+
+    Workflow lines take the status chosen, straight-percent lines the percent
+    typed; a line that was given nothing that fits it is left alone and counted
+    as skipped, so one bar can serve a mixed selection.
+    """
+    project, _role = load_project(project_id, "member")
+    ids = {i for i in (_to_int(v) for v in request.form.getlist("task_ids")) if i}
+    data_date = from_input_or(request.form.get("data_date"), today())
+    note = (request.form.get("note") or "").strip()
+    status_key = request.form.get("status_key")
+    status_key = None if status_key in (None, "__keep__") else status_key.strip()
+    typed_raw = (request.form.get("actual_pct") or "").strip()
+    typed = _to_float(typed_raw, -1) if typed_raw else None
+
+    if not ids:
+        flash("Tick at least one deliverable first", "error")
+        return _return_to_tasks(project_id)
+    if typed is not None and not 0 <= typed <= 100:
+        flash("Progress must be a value between 0% and 100%", "error")
+        return _return_to_tasks(project_id)
+    if status_key is None and typed is None:
+        flash("Choose a status or type a percentage to apply", "error")
+        return _return_to_tasks(project_id)
+
+    steps = load_steps(project_id)
+    marks = ",".join("?" for _ in ids)
+    rows = [dict(r) for r in query(f"SELECT * FROM tasks WHERE project_id = ? AND id IN ({marks})",
+                                   (project_id, *ids))]
+    done = skipped = 0
+    trouble = ""
+    for task in rows:
+        if uses_workflow(task):
+            if status_key is None:
+                skipped += 1
+                continue
+            try:
+                set_status(task, status_key, note, data_date, g.user["id"], steps)
+            except WorkflowError as exc:
+                trouble = str(exc)
+                break
+        else:
+            if typed is None:
+                skipped += 1
+                continue
+            record_progress(task, typed / 100, note or "Updated with others", data_date,
+                            g.user["id"])
+        done += 1
+
+    if trouble:
+        flash(trouble, "error")
+    else:
+        message = f"{done} deliverable{'' if done == 1 else 's'} updated"
+        if skipped:
+            message += (f"; {skipped} skipped (a status applies to workflow lines, "
+                        "a percentage to the others)")
+        flash(message, "success" if done else "error")
+    return _return_to_tasks(project_id)
+
+
 @bp.post("/tasks/<int:task_id>/progress")
 @login_required
 def update_progress(project_id: int, task_id: int):

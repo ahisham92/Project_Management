@@ -17,6 +17,7 @@
       <a class="btn btn-ghost" href="{{ url_for('portfolio.export', status=status or none, q=search or none, data_date=date_input(data_date)) }}"
          title="The projects listed below, one a row, as an Excel workbook">Excel</a>
     {% endif %}
+    <a class="btn btn-ghost" href="{{ url_for('portfolio.my_work') }}">My actions</a>
     <a class="btn btn-primary" href="{{ url_for('portfolio.new_project') }}">New project</a>
   </div>
 </div>
@@ -116,6 +117,19 @@
               <p class="small state-{{ variance_state(p['variance']) }}" style="margin-top:4px">
                 {{ signed_pct(p['variance']) }} against plan
               </p>
+              {% if p['spark'] %}
+                <div class="trend-row" style="margin-top:8px">
+                  {{ p['spark'] }}
+                  <p class="small muted" style="margin-top:2px">
+                    Trend: planned dashed, earned solid.
+                    {% if p['earned_moved'] is not none %}
+                      Last 4 weeks:
+                      <span class="tabular {{ 'good-text' if p['earned_moved'] >= (p['planned_moved'] or 0) else 'bad-text' }}">{{ signed_pct(p['earned_moved']) }} earned</span>
+                      against {{ signed_pct(p['planned_moved'] or 0) }} planned.
+                    {% endif %}
+                  </p>
+                </div>
+              {% endif %}
             </div>
             <div>
               <p class="small muted">Hours booked</p>

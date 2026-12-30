@@ -185,6 +185,9 @@ def init_db(path: Path | str | None = None) -> None:
             # Which programs an account may open, comma-separated. NULL is every
             # program, which is what accounts made before the choice existed keep.
             ("users", "programs", "TEXT"),
+            # Whether the account gets the morning e-mail of what is late or
+            # due in three days. On unless they turn it off.
+            ("users", "alerts", "INTEGER NOT NULL DEFAULT 1"),
         ):
             _ensure_column(conn, table, column, definition)
         # After the register's own tables, not with the other columns above:
@@ -194,6 +197,21 @@ def init_db(path: Path | str | None = None) -> None:
                      " ON users(username COLLATE NOCASE) WHERE username IS NOT NULL")
         _ensure_column(conn, "time_entries", "submittal_id",
                        "INTEGER REFERENCES submittals(id) ON DELETE SET NULL")
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS alert_runs (
+              id       INTEGER PRIMARY KEY AUTOINCREMENT,
+              user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              day      TEXT    NOT NULL,              -- the local day it was for
+              sent_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+              ok       INTEGER NOT NULL DEFAULT 0,
+              items    INTEGER NOT NULL DEFAULT 0,
+              detail   TEXT    NOT NULL DEFAULT ''
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_alert_runs_user ON alert_runs(user_id, day)")
 
         _migrate_months_to_dates(conn)
         _ensure_workflow_steps(conn)

@@ -11330,7 +11330,7 @@ const Video = (() => {
       if (sub) text(x, sub, pad + 26 * k, H * 0.56 + 24 * k + tl.length * lh + 30 * k, 20, '#CFE1E7');
     } else if (s.head) {
       const maxP = Math.min(W - 2 * pad, (s.kind === 'vessel' || s.kind === 'berthing' ? 860 : 1000) * k); x.font = `500 ${Math.round(16.5 * k)}px ${FONT()}`;
-      const hl = [].concat(...s.lines.map(ln => wrap(x, ln, maxP - 44 * k))), pwid = Math.min(maxP, Math.max(420 * k, ...hl.map(q => x.measureText(q).width + 44 * k)));
+      const hl = [].concat(...s.lines.map(ln => wrap(x, ln, maxP - 44 * k))), wl = Math.max(420 * k, ...hl.map(q => x.measureText(q).width + 44 * k)); x.font = `600 ${Math.round(25 * k)}px ${FONT()}`; const pwid = Math.min(maxP, Math.max(wl, x.measureText(s.head).width + 48 * k));
       const lh = 27 * k, hh = 62 * k + hl.length * lh;
       panel(x, pad, H - hh - 46 * k, pwid, hh);
       text(x, s.head, pad + 22 * k, H - hh - 46 * k + 40 * k, 25, '#fff', 600);

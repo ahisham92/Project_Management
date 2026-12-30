@@ -11,7 +11,7 @@
 // nodes move one at a time while the surface stays kinematically admissible.
 
 import { yAt, circleThrough, arcY } from "./geometry.js";
-import { buildSlices, constants, SHAPES, momentCentre, factors, valueOf, DEG, rigorous, momentF, forceF, ordinaryF, janbuF0 } from "./lem.js";
+import { buildSlices, constants, SHAPES, momentCentre, factors, valueOf, DEG, rigorous, momentF, forceF, ordinaryF, janbuF0, hasPassive, passiveSolve } from "./lem.js";
 
 /** A circle as a slip polyline (engine frame) between its two ground crossings. */
 export function circleSlip(P, circle, xa, xb, n) {
@@ -47,6 +47,10 @@ function bishopFast(K) {
 
 /** Quick F of a cut by a method (used inside searches). */
 export function quickF(P, cut, circle, method) {
+  if (hasPassive(cut)) { const F = passiveSolve(cut, () => quickOnce(P, cut, circle, method)); cut.rScale = 1; return F; }
+  return quickOnce(P, cut, circle, method);
+}
+function quickOnce(P, cut, circle, method) {
   const ref = momentCentre(cut, circle);
   if (method === "bishop") return bishopFast(constants(P, cut, ref, SHAPES.zero));
   if (method === "ordinary") return ordinaryF(constants(P, cut, ref, SHAPES.zero));

@@ -123,6 +123,27 @@ const NAIL_ITEMS = [
     { k: "nails.qb", l: "Pull-out resistance", sub: "per metre of nail beyond the slip, per metre run", u: "kN/m²", min: 0, max: 500, step: 5, show: (p) => p.nails.on && p.nails.type !== "anchor" },
     { k: "nails.bond", l: "Bonded (fixed) length", sub: "at the far end; the anchor carries its full capacity while the slip passes in front of it, less once it cuts the bond", u: "m", min: 0.5, max: 20, step: 0.5, show: (p) => p.nails.on && p.nails.type === "anchor" },
 ];
+const wOn = (p) => !!p.wedge?.on;
+const jointItems = (n) => [
+    { kind: "html", show: wOn, html: () => `<div class="f wide"><span class="lab">Joint set ${n}</span></div>` },
+    { k: `wedge.j${n}.dip`, l: "Dip", u: "°", min: 1, max: 89, step: 1, show: wOn },
+    { k: `wedge.j${n}.dir`, l: "Dip direction", sub: "bearing it dips towards, clockwise from north", u: "°", min: 0, max: 360, step: 1, show: wOn },
+    { k: `wedge.j${n}.c`, l: "Cohesion c'", u: "kPa", min: 0, max: 500, step: 1, show: wOn },
+    { k: `wedge.j${n}.phi`, l: "Friction angle φ'", u: "°", min: 0, max: 60, step: 0.5, show: wOn },
+];
+const WEDGE_ITEMS = [
+    { kind: "toggle", k: "wedge.on", l: "Check a rock wedge on two joint sets", sub: "3D sliding along their line of intersection (Hoek and Bray); see the Rock wedge tab" },
+    { k: "wedge.faceDir", l: "Face dip direction", sub: "bearing the face looks towards", u: "°", min: 0, max: 360, step: 1, show: wOn },
+    { k: "wedge.faceDip", l: "Face dip", u: "°", min: 1, max: 90, step: 1, blank: true, ph: (p) => (p.type === "cut" ? f1(Math.atan(1 / Math.max(0.01, +p.geom.cot || 1)) * 180 / Math.PI) + " (the slope)" : "60"), show: wOn },
+    { k: "wedge.topDip", l: "Upper surface dip", sub: "towards the face direction unless set below", u: "°", min: 0, max: 60, step: 1, show: wOn },
+    { k: "wedge.H", l: "Wedge height", sub: "vertical, from where the joints meet the face to the upper surface", u: "m", min: 0.5, max: 200, step: 0.5, blank: true, ph: (p) => (p.type === "cut" ? `${p.geom.H} (the slope)` : "10"), show: wOn },
+    ...jointItems(1), ...jointItems(2),
+    { k: "wedge.gamma", l: "Rock unit weight", u: "kN/m³", min: 15, max: 30, step: 0.5, show: wOn },
+    { k: "wedge.water", l: "Water in the joints", sub: "share of the wedge height; full is Hoek and Bray's worst case", u: "%", min: 0, max: 100, step: 5, show: wOn, picks: [0, 50, 100] },
+    { k: "wedge.T", l: "Rock bolt force", sub: "total on the wedge; 0 for none", u: "kN", min: 0, max: 20000, step: 10, show: wOn },
+    { k: "wedge.plunge", l: "Bolt plunge", sub: "below horizontal, into the rock", u: "°", min: -30, max: 90, step: 1, show: (p) => wOn(p) && +p.wedge.T > 0 },
+    { k: "wedge.trend", l: "Bolt trend", sub: "bearing it points into the rock", u: "°", min: 0, max: 360, step: 1, blank: true, ph: (p) => String(((+p.wedge.faceDir || 0) + 180) % 360), show: (p) => wOn(p) && +p.wedge.T > 0 },
+];
 const GRID_ITEMS = [
     { kind: "toggle", k: "grids.on", l: "Geogrid layers in the fill", sub: "face to face; basal reinforcement on soft ground" },
     { k: "grids.n", l: "Layers", u: "", min: 1, max: 40, step: 1, show: (p) => p.grids.on },
@@ -185,6 +206,7 @@ function advancedItems(crack = true) {
     { kind: "points", k: "advanced.given.points", l: "Surface points", sub: "x, y per line, left to right; the ends are taken to the ground", show: (p) => giv(p) && p.advanced.given.mode === "points" },
     { kind: "html", show: giv, html: () => `<button type="button" class="linkish" data-given-from-result>Fill in the critical surface found now</button>` },
   );
+  it.push({ kind: "seg", k: "advanced.reinf", l: "Reinforcement counted as", sub: "active: a force on the mass; passive: a resistance divided by F (as the soil's strength)", options: [["active", "Active"], ["passive", "Passive"]], value: (p) => p.advanced.reinf || "active" });
   it.push({ k: "advanced.minDepth", l: "Minimum slip depth", sub: "ignore shallower surfaces, such as a footing punching in under a line load or surface ravelling", u: "m", min: 0, max: 20, step: 0.1, blank: true, ph: "auto" });
   return it;
 }
@@ -239,6 +261,7 @@ const SPEC = {
     ] },
     { g: "Loads", icon: "load", sum: loadSum, items: loadItems() },
     { g: "Reinforcement", icon: "reinf", sum: reinfSum, items: [...NAIL_ITEMS, ...pileItems({ l: "Pile row, from the toe", sub: "horizontal distance into the slope" })] },
+    { g: "Rock wedge", icon: "ground", sum: (p) => (p.wedge?.on ? `${p.wedge.j1?.dip}/${p.wedge.j1?.dir} and ${p.wedge.j2?.dip}/${p.wedge.j2?.dir}` : "off"), items: WEDGE_ITEMS },
     { g: "Earthquake", icon: "quake", sum: (p) => (p.seismic.on ? `ag ${p.seismic.ag} g` : "off"), items: earthquakeItems() },
     { g: "Design", icon: "design", sum: (p) => basisShort(p) + " · " + (METHOD_NAMES[p.design.method] || "").split(" ")[0], items: designItems() },
     { g: "Advanced", icon: "gear", items: advancedItems() },
@@ -296,6 +319,7 @@ const SPEC = {
       { kind: "loads" },
     ] },
     { g: "Reinforcement", icon: "reinf", sum: reinfSum, items: pileItems({ l: "Pile row at x", sub: "in the section's own coordinates" }) },
+    { g: "Rock wedge", icon: "ground", sum: (p) => (p.wedge?.on ? `${p.wedge.j1?.dip}/${p.wedge.j1?.dir} and ${p.wedge.j2?.dip}/${p.wedge.j2?.dir}` : "off"), items: WEDGE_ITEMS },
     { g: "Earthquake", icon: "quake", sum: (p) => (p.seismic.on ? `ag ${p.seismic.ag} g` : "off"), items: earthquakeItems() },
     { g: "Design", icon: "design", sum: (p) => basisShort(p) + " · " + (METHOD_NAMES[p.design.method] || "").split(" ")[0], items: designItems() },
     { g: "Advanced", icon: "gear", items: advancedItems() },
@@ -374,7 +398,7 @@ function item(it, p) {
   if (kind === "num") {
     const v = get(p, it.k);
     const val = v === null || v === undefined ? "" : v;
-    return `<div class="f">${lab}<span class="num"><input type="number" inputmode="decimal" data-k="${it.k}" value="${val}" step="${it.step ?? "any"}" ${it.min !== undefined ? `min="${it.min}"` : ""} ${it.max !== undefined ? `max="${it.max}"` : ""} ${it.blank ? `placeholder="${it.ph || "auto"}"` : ""}><span class="unit">${esc(it.u || "")}</span></span>${it.slider ? `<input type="range" data-k="${it.k}" min="${it.min}" max="${it.max}" step="${it.step}" value="${val}" aria-label="${esc(L)}">` : ""}${it.picks ? `<div class="picks" style="grid-column:1/-1">${it.picks.map((v2) => `<button type="button" data-pick="${it.k}" data-v="${v2}">${v2}</button>`).join("")}</div>` : ""}</div>`;
+    return `<div class="f">${lab}<span class="num"><input type="number" inputmode="decimal" data-k="${it.k}" value="${val}" step="${it.step ?? "any"}" ${it.min !== undefined ? `min="${it.min}"` : ""} ${it.max !== undefined ? `max="${it.max}"` : ""} ${it.blank ? `placeholder="${esc((typeof it.ph === "function" ? it.ph(p) : it.ph) || "auto")}"` : ""}><span class="unit">${esc(it.u || "")}</span></span>${it.slider ? `<input type="range" data-k="${it.k}" min="${it.min}" max="${it.max}" step="${it.step}" value="${val}" aria-label="${esc(L)}">` : ""}${it.picks ? `<div class="picks" style="grid-column:1/-1">${it.picks.map((v2) => `<button type="button" data-pick="${it.k}" data-v="${v2}">${v2}</button>`).join("")}</div>` : ""}</div>`;
   }
   if (kind === "toggle") return `<label class="toggle"><span>${esc(L)}${sub ? `<small class="tsub">${esc(sub)}</small>` : ""}</span><input type="checkbox" data-k="${it.k}" ${get(p, it.k) ? "checked" : ""}></label>`;
   if (kind === "select") {
@@ -469,19 +493,20 @@ function soilWidget(it, p) {
   const s = soilFrom(spec);
   const editing = spec._edit;
   const val = (k) => (spec[k] !== undefined && spec[k] !== null && spec[k] !== "" ? spec[k] : "");
-  const ph = (k) => PRESETS[s.preset]?.[k] ?? { cR: s.c, phiR: Math.min(14, s.phi), kRatio: 1 }[k] ?? "";
+  const ph = (k) => PRESETS[s.preset]?.[k] ?? { cR: s.c, phiR: Math.min(14, s.phi), kRatio: 1, aniso: 1, suctionMax: 50, curveB: 0.8, jointRange: 5 }[k] ?? "";
   const flowOn = !!(p.water?.flow || p.water?.mode === "flow");
   const stagedOn = !!(p.water?.on && p.water?.staged && p.type === "embankment");
   const kFields = () => (flowOn || stagedOn ? fld("k", "Permeability k", "m/s") : "") + (flowOn ? fld("kRatio", "Anisotropy kh / kv", "") : "")
     + (stagedOn && !s.hb ? `${fld("cR", "R envelope cR (CU, total)", "kPa")}${fld("phiR", "R envelope φR", "°")}<div class="f"><span class="lab">Drains freely in drawdown</span><select data-k="${it.k}.drains"><option value="" ${spec.drains !== "yes" && spec.drains !== "no" ? "selected" : ""}>auto (k ≥ 1e-5 m/s)</option><option value="yes" ${spec.drains === "yes" ? "selected" : ""}>yes</option><option value="no" ${spec.drains === "no" ? "selected" : ""}>no</option></select></div>` : "");
-  const jointFields = () => `<div class="f wide"><span class="lab">Joints or bedding<small>a weak direction: slice bases within ± the range of its dip take the joint strength, and Talus also checks planes sliding along it</small></span></div>${fld("jointDip", "Dip out of the face", "°")}${fld("jointRange", "± range", "°")}${fld("jointC", "Joint c'", "kPa")}${fld("jointPhi", "Joint φ'", "°")}`;
+  const jointFields = () => `<div class="f wide"><span class="lab">Joints or bedding<small>a weak direction: slice bases within ± the range of its dip take the joint strength, and Talus also checks planes sliding along it</small></span></div>${fld("jointDip", "Dip out of the face", "°")}${fld("jointRange", "± range", "°")}${fld("jointC", "Joint c'", "kPa")}${fld("jointPhi", "Joint φ' (residual φr with JRC)", "°")}${fld("jointJRC", "Joint roughness JRC", "0–20")}${fld("jointJCS", "Joint wall strength JCS", "MPa")}`;
+  const moreFields = () => `<div class="f wide"><span class="lab">More strength options<small>leave blank for none</small></span></div>${fld("aniso", "Strength on vertical ÷ horizontal planes", "")}${fld("phiB", "Suction angle φb (above the water table)", "°")}${fld("suctionMax", "Most suction counted", "kPa")}${fld("curveA", "Curved envelope a (τ = c' + a(σ'+d)^b)", "")}${fld("curveB", "Curved envelope b", "")}${fld("curveD", "Curved envelope d", "kPa")}`;
   const fld = (k, l, u, show = true) => (show ? `<div class="f"><span class="lab">${l}</span><span class="num"><input type="number" inputmode="decimal" data-k="${it.k}.${k}" value="${val(k)}" placeholder="${ph(k)}" step="any"><span class="unit">${u}</span></span></div>` : "");
   return `<div class="f wide"><span class="lab">${esc(it.l)}</span><select data-soil="${it.k}">${soilOptions(s.preset)}</select>
     <div class="soil-sum"><span><b>γ</b> ${s.gamma}/${s.gsat} kN/m³</span>${s.hb ? `<span><b>GSI</b> ${s.GSI}</span><span><b>mi</b> ${s.mi}</span><span><b>σci</b> ${s.sci} MPa</span>${s.D ? `<span><b>D</b> ${s.D}</span>` : ""}` : `<span><b>c'</b> ${s.c} kPa</span><span><b>φ'</b> ${s.phi}°</span>`}${flowOn ? `<span><b>k</b> ${s.k.toExponential(0)} m/s</span>` : ""}${!s.hb && s.clay && s.suRatio > 0 ? `<span><b>su</b> ${s.suRatio}·σv'${s.su ? ` ≥ ${s.su}` : ""} kPa</span>` : !s.hb && s.clay && s.su > 0 ? `<span><b>su</b> ${s.su}${s.suGrad ? ` + ${s.suGrad}/m` : ""} kPa</span>` : ""}
 ${Number.isFinite(s.jointDip) && (s.jointPhi > 0 || s.jointC > 0) ? `<span><b>joints</b> ${s.jointDip}° · ${s.jointC || 0} kPa · ${s.jointPhi || 0}°</span>` : ""}
     <button type="button" class="linkish" data-soiledit="${it.k}">${editing ? "Done" : "Use site values"}</button></div>
     ${editing && s.hb ? `<div class="subgrid">${fld("gamma", "Unit weight above water γ", "kN/m³")}${fld("gsat", "Saturated unit weight γsat", "kN/m³")}${fld("GSI", "Geological Strength Index GSI", "")}${fld("mi", "Intact rock constant mi", "")}${fld("sci", "Intact compressive strength σci", "MPa")}${fld("D", "Disturbance D", "0–1")}${kFields()}${jointFields()}<div class="note">Generalised Hoek-Brown (2002). Each slice takes the tangent strength at the normal stress on its base, iterated to convergence. Use D 0.7 to 1 for blasted faces.</div></div>` : ""}
-    ${editing && !s.hb ? `<div class="subgrid">${fld("gamma", "Unit weight above water γ", "kN/m³")}${fld("gsat", "Saturated unit weight γsat", "kN/m³")}${fld("c", "Effective cohesion c'", "kPa")}${fld("phi", "Effective friction angle φ'", "°")}${fld("su", "Undrained strength su (clays)", "kPa", s.clay || it.alwaysSu)}${fld("suGrad", "su increase with depth", "kPa/m", s.clay || it.alwaysSu)}${fld("suRatio", "or su/σv' ratio (SHANSEP)", "", s.clay || it.alwaysSu)}${fld("suMax", "su cap", "kPa", s.clay || it.alwaysSu)}${kFields()}${jointFields()}<div class="note">Blank fields keep the typical value shown. With a ratio su/σv' (typically 0.22 to 0.25 for normally consolidated clay), su on each slice base is the ratio times the effective overburden there, never less than su above. Typical values are a starting point; use site data for design.</div></div>` : ""}</div>`;
+    ${editing && !s.hb ? `<div class="subgrid">${fld("gamma", "Unit weight above water γ", "kN/m³")}${fld("gsat", "Saturated unit weight γsat", "kN/m³")}${fld("c", "Effective cohesion c'", "kPa")}${fld("phi", "Effective friction angle φ'", "°")}${fld("su", "Undrained strength su (clays)", "kPa", s.clay || it.alwaysSu)}${fld("suGrad", "su increase with depth", "kPa/m", s.clay || it.alwaysSu)}${fld("suRatio", "or su/σv' ratio (SHANSEP)", "", s.clay || it.alwaysSu)}${fld("suMax", "su cap", "kPa", s.clay || it.alwaysSu)}${kFields()}${jointFields()}${moreFields()}<div class="note">Blank fields keep the typical value shown. With a ratio su/σv' (typically 0.22 to 0.25 for normally consolidated clay), su on each slice base is the ratio times the effective overburden there, never less than su above. With JRC and JCS the joints follow Barton and Choubey (1977). Strength on vertical ÷ horizontal planes below 1 makes steep bases weaker (Casagrande and Carillo). φb adds suction × tan φb above the water line, up to the cap (default 50 kPa). A curved envelope with a > 0 replaces σ' tan φ'. Typical values are a starting point; use site data for design.</div></div>` : ""}</div>`;
 }
 
 function layersWidget(p) {
@@ -919,11 +944,11 @@ function renderCases(partial) {
 }
 
 const TABS = [
-  ["methods", "Methods"], ["slices", "Slices"], ["armour", "Armour"], ["seismic", "Earthquake"],
+  ["methods", "Methods"], ["slices", "Slices"], ["armour", "Armour"], ["wedge", "Rock wedge"], ["seismic", "Earthquake"],
   ["optimise", "Optimise"], ["prob", "Probability"], ["fem", "Finite elements"], ["verify", "Verification"], ["about", "How it works"],
 ];
 function renderTabs() {
-  const tabs = TABS.filter(([k]) => (k !== "armour" || state.project.type === "revetment") && true);
+  const tabs = TABS.filter(([k]) => (k !== "armour" || state.project.type === "revetment") && (k !== "wedge" || !!state.result?.extras?.wedge));
   if (!tabs.find(([k]) => k === state.tab)) state.tab = "methods";
   $("#dtabs").innerHTML = tabs.map(([k, n]) => `<button role="tab" data-tab="${k}" aria-selected="${k === state.tab}">${n}</button>`).join("");
 }
@@ -935,6 +960,7 @@ function renderPanel() {
   if (t === "methods") P.innerHTML = c ? methodsPanel(c) : "";
   else if (t === "slices") P.innerHTML = c ? slicesPanel(c) : "";
   else if (t === "armour") P.innerHTML = armourPanel();
+  else if (t === "wedge") P.innerHTML = wedgePanel();
   else if (t === "seismic") P.innerHTML = seismicPanel();
   else if (t === "optimise") P.innerHTML = optimisePanel();
   else if (t === "prob") P.innerHTML = probPanel();
@@ -964,6 +990,58 @@ function slicesPanel(c) {
   const rows = c.slices.map((s, i) => `<tr><td>${i + 1}</td><td class="num">${f2(s.x0)}</td><td class="num">${f2(s.x1)}</td><td class="num">${f2(s.b)}</td><td class="num">${f1(s.alpha)}</td><td class="num">${f2(s.l)}</td><td class="num">${f1(s.W)}</td><td class="num">${f1(s.c)}</td><td class="num">${f1(s.phi)}</td><td class="num">${f1(s.u)}</td><td class="num">${f1(s.N)}</td><td class="num">${f1(s.Neff)}</td><td class="num">${f1(s.S)}</td><td class="num">${f1(s.Er)}</td><td class="num">${f1(s.Xr)}</td></tr>`).join("");
   return `<div class="row between"><span class="note">${c.slices.length} slices on the governing surface, ${esc(METHOD_NAMES[c.method])}, F = ${f3(c.F)}. Slices break at every layer, water and load boundary.</span><button class="btn btn-ghost btn-sm" data-csv>Download CSV</button></div>
     <div class="table-scroll mt-sm"><table class="tight"><thead><tr>${head.map((h) => `<th class="num">${h}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+/** Lower-hemisphere equal-angle stereonet: great circles of the joints and the face, the friction cone, the line of intersection. */
+function stereonet(w) {
+  const R = 110, cx = 130, cy = 130, D = Math.PI / 180;
+  const pt = (plunge, trend) => { const r = R * Math.tan((90 - plunge) * D / 2); return [cx + r * Math.sin(trend * D), cy - r * Math.cos(trend * D)]; };
+  const great = (dip, dir) => {
+    const pts = [];
+    for (let k = 0; k <= 60; k++) {
+      const t = k / 60 * Math.PI;
+      // a line in the plane: along strike (dir − 90) and down dip
+      const sx = Math.sin((dir - 90) * D), sy = Math.cos((dir - 90) * D);
+      const dx = Math.cos(dip * D) * Math.sin(dir * D), dy = Math.cos(dip * D) * Math.cos(dir * D), dz = -Math.sin(dip * D);
+      let v = [sx * Math.cos(t) + dx * Math.sin(t), sy * Math.cos(t) + dy * Math.sin(t), dz * Math.sin(t)];
+      if (v[2] > 0) v = v.map((q) => -q);
+      const h = Math.hypot(v[0], v[1]);
+      pts.push(pt(Math.atan2(-v[2], h) / D, Math.atan2(v[0], v[1]) / D));
+    }
+    return pts.map((q, i) => `${i ? "L" : "M"}${q[0].toFixed(1)},${q[1].toFixed(1)}`).join("");
+  };
+  const i = w.input, s = w.static;
+  // friction circle of the weaker joint: a line of intersection inside it plunges more steeply than φ (Markland's test)
+  const phi = Math.min(i.j1.phi, i.j2.phi), rc = R * Math.tan((90 - phi) * D / 2);
+  const ix = Number.isFinite(s.plunge) ? pt(s.plunge, s.trend) : null;
+  return `<svg viewBox="0 0 260 270" width="260" height="270" role="img" aria-label="Stereonet of the joints and the face">
+    <circle cx="${cx}" cy="${cy}" r="${R}" fill="var(--surface)" stroke="var(--ink-2)"/>
+    <circle cx="${cx}" cy="${cy}" r="${rc.toFixed(1)}" fill="none" stroke="var(--muted)" stroke-dasharray="3 3"/>
+    <text x="${cx}" y="${cy - R - 6}" text-anchor="middle" font-size="11" fill="var(--ink-2)">N</text>
+    <path d="${great(i.face.dip, i.face.dir)}" fill="none" stroke="var(--ink)" stroke-width="2"/>
+    <path d="${great(i.j1.dip, i.j1.dir)}" fill="none" stroke="var(--series-1)" stroke-width="1.6"/>
+    <path d="${great(i.j2.dip, i.j2.dir)}" fill="none" stroke="var(--critical)" stroke-width="1.6"/>
+    ${ix ? `<circle cx="${ix[0].toFixed(1)}" cy="${ix[1].toFixed(1)}" r="4" fill="var(--ink)"/>` : ""}
+    <text x="10" y="262" font-size="10" fill="var(--ink-2)"><tspan fill="var(--ink)">━ face</tspan>  <tspan fill="var(--series-1)">━ joint 1</tspan>  <tspan fill="var(--critical)">━ joint 2</tspan>  ● intersection  ┅ φ ${f1(phi)}°</text>
+  </svg>`;
+}
+
+function wedgePanel() {
+  const w = state.result?.extras?.wedge;
+  if (!w) return "";
+  const s = w.static, q = w.seismic;
+  const row = (name, r) => r ? `<tr><td>${name}</td><td class="num"><b style="color:${r.F === null ? "inherit" : fosColour(r.F, r.target)}">${r.F === null ? "stable" : f3(r.F)}</b></td><td class="num">${f2(r.target)}</td><td>${esc(r.mode === "wedge" ? "slides on both joints" : r.mode === "plane 1" ? "slides on joint 1 alone" : r.mode === "plane 2" ? "slides on joint 2 alone" : r.mode === "lifts off" ? "lifts off both joints" : "no sliding")}</td></tr>` : "";
+  if (s.F === null && !s.W) return `<div class="row" style="gap:16px;align-items:flex-start;flex-wrap:wrap">${stereonet(w)}<div class="ok" style="flex:1;min-width:220px"><b>No wedge can slide.</b> ${esc(s.reason || "")}</div></div>`;
+  return `<div class="kpis">
+      <div class="kpi"><div class="k">Factor of safety</div><div class="v" style="color:${s.F === null ? "inherit" : fosColour(s.F, s.target)}">${s.F === null ? "stable" : f3(s.F)}</div><div class="s">needs ${f2(s.target)}${q ? ` · earthquake ${q.F === null ? "stable" : f3(q.F)}` : ""}</div></div>
+      <div class="kpi"><div class="k">Wedge</div><div class="v">${fmt(s.W, 0)} kN</div><div class="s">${fmt(s.V, 1)} m³ · ${fmt(s.W / 9.81, 0)} t</div></div>
+      <div class="kpi"><div class="k">Line of intersection</div><div class="v">${f1(s.plunge)}° → ${fmt(s.trend, 0)}°</div><div class="s">plunge and trend</div></div>
+      <div class="kpi"><div class="k">Joint areas</div><div class="v">${fmt(s.A1, 1)} / ${fmt(s.A2, 1)} m²</div><div class="s">joint 1 / joint 2</div></div>
+    </div>
+    <div class="row mt-sm" style="gap:16px;align-items:flex-start;flex-wrap:wrap">${stereonet(w)}
+      <div style="flex:1;min-width:240px"><div class="table-scroll"><table class="tight"><thead><tr><th>Case</th><th class="num">F</th><th class="num">needs</th><th>Mode</th></tr></thead><tbody>${row("Static", s)}${row(`Earthquake, kh ${q ? f3(q.kh) : ""}`, q)}</tbody></table></div>
+      <table class="tight mt-sm"><tbody><tr><td>Normal force on joint 1, joint 2 (effective)</td><td class="num">${fmt(s.N1, 0)} / ${fmt(s.N2, 0)} kN</td></tr><tr><td>Water force on joint 1, joint 2</td><td class="num">${fmt(s.U1, 0)} / ${fmt(s.U2, 0)} kN</td></tr><tr><td>Driving / resisting force</td><td class="num">${fmt(s.drive, 0)} / ${fmt(s.resist, 0)} kN</td></tr></tbody></table>
+      <p class="note mt-sm">Hoek and Bray (1981): the wedge cut by the two joints, the face and the upper surface slides along the line of intersection, or on one joint alone when the other lifts off. Water pressure is greatest along the line of intersection and nil at the face and the top. The earthquake acts horizontally along the trend of the line. ${s.reason ? esc(s.reason) : ""}</p></div></div>`;
 }
 
 function armourPanel() {
@@ -1223,6 +1301,9 @@ function aboutPanel() {
   <p><b>Construction pore pressures.</b> On embankments, an extra end-of-construction case on effective strengths adds the pore pressure set up by placing the fill: u = B̄ × the fill weight above each point (Skempton's pore pressure ratio; B̄ about 0.1 to 0.3 in compacted fill, 0.3 to 0.7 in a soft foundation), the same as SLOPE/W's B-bar.</p>
   <p><b>Staged construction.</b> On a clay foundation the embankment can be raised in lifts with a rest between them. Each lift is checked undrained; under the earlier lifts su grows by ratio × U × the fill pressure (Ladd 1991), U being the consolidation reached before the next lift. With U = 0 the result is the same as building at once.</p>
   <p><b>Rock joints.</b> A soil or rock can carry a joint set (dip out of the face, a tolerance, and c' and φ' on the joints). A slice base within the tolerance of the joint dip uses the joint strength, and planes along the joints that daylight in the face are searched as well, so plane failure is found as in Hoek and Bray (1981); the verification set checks it against their closed form.</p>
+  <p><b>More strength models.</b> Joints can follow Barton and Choubey (1977), τ = σ' tan(φr + JRC log10(JCS/σ')), and soils a curved envelope τ = c' + a(σ' + d)^b; both are taken as the tangent at each slice's normal stress and iterated like Hoek-Brown. Strength can depend on the direction of the base (Casagrande and Carillo 1944): s = s_h cos²α + s_v sin²α. Above the water line, suction (hydrostatic, capped) adds suction × tan φb (Fredlund et al. 1978).</p>
+  <p><b>Reinforcement, active or passive.</b> Active (the default) applies nail, anchor, grid and pile forces as loads on the sliding mass. Passive divides them by F, like the soil's strength (SLOPE/W's F-of-S-dependent option); it gives a lower F when F &gt; 1. The verification set checks both against a closed-form plane.</p>
+  <p><b>Rock wedges.</b> A tetrahedral wedge cut by two joint sets, the face and the upper surface (Hoek and Bray 1981) is solved in 3D by vectors: sliding along the line of intersection, or on one joint when the other lifts off, with water (greatest along the line of intersection), a rock bolt and the earthquake along the line's trend. The stereonet shows Markland's test. The verification set checks the line of intersection and F against Hoek and Bray's worked geometry and wedge factor.</p>
   <p><b>Armour.</b> Rock by Hudson and by Van der Meer (1988), or its shallow-water form (Van Gent et al. 2003) when h &lt; 3Hs, with the larger governing; EN 13383 gradings; toe by Van der Meer (1998); run-up and overtopping by EurOtop (2018). Accropode™ and Accropode™ II by Hudson with CLI's design KD (15 / 11.5 and 16 / 12.3), Core-Loc™ (16 / 13) and Xbloc® (16, heads 1.25 times the volume), valid on 4:3 to 3:2 slopes; units must be designed and placed to the supplier's guidance (Accropode and Core-Loc: CLI; Xbloc: DMC). Concrete cubes and Tetrapods in two layers by Van der Meer (1988) with the damage Nod, and Hudson, the larger governing. The wave height can be given at the toe or in deep water; then it is shoaled and limited by breaking over the seabed slope by Goda (2000).</p>
   <p><b>Rock.</b> Rock masses follow the generalised Hoek-Brown criterion (Hoek, Carranza-Torres and Corkum 2002) from GSI, mi, σci and D. Each slice takes the tangent to the envelope at the effective normal stress on its base (Balmer 1952); the solution is repeated with the new normal stresses until every slice carries the envelope strength. The equivalent c', φ' of Hoek et al. (2002) is in the verification set for comparison.</p>
   <p><b>Reinforcement.</b> Nails and anchors pull along their axis, limited by their strength and their bond beyond the slip. Geogrids pull horizontally where the slip cuts them, limited by their design strength and by pull-out of the shorter end, 2 Ci (c + σv tan φ) per metre. A row of piles or a sheet-pile wall adds its shear capacity per metre run (pile capacity / spacing) where the slip cuts it, against the movement. Every force enters the slices at its own point, in all methods.</p>
@@ -1475,6 +1556,14 @@ function reportBlocks(snapshot) {
       ? `Rock ${a.unit.grading?.name || "(above EN 13383 gradings)"}: M50 ≥ ${fmt(a.unit.M50 / 1000, 2)} t, Dn50 ${f2(a.unit.Dn50)} m (Hudson ${f2(a.unit.hudson.Dn50)} m, ${a.unit.vdm.formula} ${f2(a.unit.vdm.Dn50)} m). Two layers, ${f2(a.unit.thickness)} m. Underlayer ${a.unit.underlayer.grading?.name || "–"}, ${f2(a.unit.underlayer.thickness)} m.`
       : `${armourName(a.unit.kind)} ${f2(a.unit.size)} m³ (${f1(a.unit.mass)} t), height ${f2(a.unit.height)} m, ${a.unit.layers === 2 ? "two layers" : "single layer"} ${f2(a.unit.thickness)} m, ${f1(a.unit.units100)} units per 100 m², Ns ${f2(a.unit.Ns)}${a.unit.KD ? ` (Hudson KD ${a.unit.KD})` : ""}.${a.transform ? ` Design Hs at the toe ${f2(a.Hs)} m from deep-water H0 ${f2(a.transform.H0)} m by Goda (2000).` : ""}` });
     B.push({ t: "p", text: `Toe rock ${a.toe.grading?.name || "–"} (M50 ≥ ${fmt(a.toe.M50 / 1000, 2)} t). Run-up Ru2% ${f2(a.runup.Ru2)} m; overtopping ${f2(a.overtopping.q)} l/s/m.` });
+  }
+  const wg = r.extras?.wedge;
+  if (wg) {
+    const ws = wg.static, wi = wg.input, q = wg.seismic;
+    B.push({ t: "h1", text: "Rock wedge" });
+    B.push({ t: "p", text: `Joint 1 ${f1(wi.j1.dip)}°/${fmt(wi.j1.dir, 0)}° (c' ${f1(wi.j1.c)} kPa, φ' ${f1(wi.j1.phi)}°), joint 2 ${f1(wi.j2.dip)}°/${fmt(wi.j2.dir, 0)}° (c' ${f1(wi.j2.c)} kPa, φ' ${f1(wi.j2.phi)}°), face ${f1(wi.face.dip)}°/${fmt(wi.face.dir, 0)}°, upper surface ${f1(wi.top.dip)}°/${fmt(wi.top.dir, 0)}°, wedge height ${f2(wi.H)} m, γ ${wi.gamma} kN/m³, water ${fmt(wi.water * 100, 0)}% of the height${wi.bolt ? `, bolt ${fmt(wi.bolt.T, 0)} kN at ${wi.bolt.plunge}°/${fmt(wi.bolt.trend, 0)}° (${wi.passive ? "passive" : "active"})` : ""}. Strengths after partial factors.` });
+    B.push({ t: "p", text: ws.F === null && !ws.W ? `No wedge can slide: ${ws.reason}` : `Line of intersection ${f1(ws.plunge)}° towards ${fmt(ws.trend, 0)}°. Wedge ${fmt(ws.V, 1)} m³, ${fmt(ws.W, 0)} kN. Static F = ${ws.F === null ? "stable" : f3(ws.F)} (needs ${f2(ws.target)}, ${ws.mode})${q ? `; earthquake kh ${f3(q.kh)}: F = ${q.F === null ? "stable" : f3(q.F)} (needs ${f2(q.target)})` : ""}. Hoek and Bray (1981).` });
+    B.push({ t: "img", svg: stereonet(wg).replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" '), w: 260, h: 270, widthCm: 7 }, { t: "caption", text: "Stereonet, lower hemisphere, equal angle: face, joints, line of intersection and friction circle." });
   }
   const sz = state.seismic;
   if (sz) {

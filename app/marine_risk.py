@@ -448,7 +448,54 @@ def assess(asset: Any, elements: Iterable[Any], key: str, rates: dict[str, float
         "damaged": damaged, "by_kind": by_kind, "closed_refs": closed_refs, "centre": centre,
         "back_in": e["days"] + e["ramp_days"], "back_in_known": e["days_known"] + e["ramp_days"],
         "sensor_words": [SENSOR_WORDS.get(s, s) for s in e["sensors"]],
+        "responses": responses(e, blind, known, chance, life, rates),
     }
+
+
+# What hardening means for each group of events, and how much of the damage it takes away.
+HARDEN = {
+    "Nature": ("Harden the berth", "storm pins, tie-downs, stronger fenders and a higher apron edge", 0.5),
+    "Ground": ("Strengthen the ground", "ground improvement behind the wall, flexible joints in the services", 0.5),
+    "Ships and navigation": ("Protect the front", "berthing aid, stronger fenders and dolphins, pilot and tug rules", 0.5),
+    "Operations": ("Build in redundancy", "backup generators, spare parts on site, a second supplier", 0.6),
+    "Fire and explosion": ("Fire protection", "hydrants, foam, detection and segregated stacks for dangerous goods", 0.5),
+    "Security": ("Tighten security", "fences, access control, cameras, cyber segregation of the systems", 0.6),
+    "Force majeure": ("Business continuity plan", "staff cover, cost cuts ready to use, agreed priorities and a second site for the systems", 0.3),
+    "Trade": ("Spread the trade", "contracts with more lines, other cargo and feeder services", 0.4),
+}
+INSURE_LOADING = 1.3  # premiums run about a third above the expected loss
+
+
+def responses(e: dict[str, Any], blind: dict[str, Any], known: dict[str, Any], chance: float, life: int,
+              rates: dict[str, float]) -> list[dict[str, Any]]:
+    """The ways to meet one event, each with what it costs over the design life and what is left:
+    accept it, know early, insure it, or harden against it. The cheapest overall is marked best."""
+    n = chance * life
+    loading = float(rates.get("insure_loading", INSURE_LOADING))
+    name, how, cut = HARDEN.get(e["group"], ("Harden", "physical protection", 0.5))
+    out = [
+        {"key": "accept", "title": "Accept and recover", "upfront": 0, "left": round(n * blind["total"]),
+         "what": "Nothing ahead of it; deal with it when it comes."},
+        {"key": "early", "title": "Know early and be ready", "upfront": 0, "left": round(n * known["total"]),
+         "what": (e["early"] or "Less damage and a quicker reopening.") + " Sensors are priced in the Sensors plan."},
+    ]
+    if blind["repair"]:
+        premium = round(n * blind["repair"] * loading)
+        out.append({"key": "insure", "title": "Insure the damage", "upfront": premium,
+                    "left": round(n * blind["lost_value"]),
+                    "what": f"Premiums of about {round(loading * 100) - 100}% above the expected repairs; the cover pays the repairs, "
+                            "the lost work stays with you unless business interruption is added."})
+    budget = round(n * blind["total"] * cut)
+    out.append({"key": "harden", "title": name, "upfront": None, "left": round(n * blind["total"] * (1 - cut)),
+                "budget": budget,
+                "what": f"{how[0].upper() + how[1:]}: takes away about {round(cut * 100)}% of the damage. "
+                        f"Worth it if it costs less than the break-even budget."})
+    for o in out:
+        o["total"] = (o["upfront"] or 0) + o["left"]
+    best = min((o for o in out if o["upfront"] is not None), key=lambda o: o["total"])
+    for o in out:
+        o["best"] = o is best
+    return out
 
 
 def catalogue(asset: Any, elements: Iterable[Any], rates: dict[str, float], given: dict[str, Any] | None = None,

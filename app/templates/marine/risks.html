@@ -65,6 +65,15 @@
             <tr><td class="label small">Expected over {{ life }} years</td><td class="right tabular small">{{ money(e['expected']) }}</td><td class="right tabular small">{{ money(e['expected'] - e['expected_saving']) }}</td><td class="right tabular small">{{ money(e['expected_saving']) }}</td></tr>
           </tbody>
         </table>
+        <h3 class="small" style="margin-top:12px">Ways to meet it</h3>
+        <table class="table mt-responses">
+          <thead><tr><th></th><th class="right">Costs ahead</th><th class="right">Left over {{ life }} years</th></tr></thead>
+          <tbody>{% for o in e['responses'] %}
+            <tr{% if o['best'] %} class="mt-options-best"{% endif %}><td class="label"><strong>{{ o['title'] }}</strong>{% if o['best'] %} <span class="badge good">Best</span>{% endif %}<br><small class="muted">{{ o['what'] }}</small></td>
+              <td class="right tabular">{% if o['upfront'] is none %}up to {{ money(o['budget']) }}{% elif o['upfront'] %}{{ money(o['upfront']) }}{% else %}—{% endif %}</td>
+              <td class="right tabular">{{ money(o['left']) }}</td></tr>{% endfor %}
+          </tbody>
+        </table>
         <p class="small muted">{{ units | capitalize }} lost = {{ '{:,.0f}'.format(rates['moves_per_day']) }} a day × the share of the berth closed × the days closed (and half the days back to full){% if e['fall'] %}, plus trade falling {{ '%.0f' | format(100 * e['fall']) }}% for {{ '%.0f' | format(e['fall_months']) }} months{% endif %}; at ${{ '{:,.0f}'.format(rates['value_per_move']) }} each.</p>
       </div>
       <div>

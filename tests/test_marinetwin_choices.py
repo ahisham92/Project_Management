@@ -172,3 +172,18 @@ def test_operations_actions_carry_ways_to_handle_them(signed_in, berth):
     demo, _, _ = berth
     page = signed_in.get(demo + "/operations").get_data(as_text=True)
     assert "Ways to handle it" in page and "Shift each ship" in page
+
+
+def test_each_risk_offers_ways_to_meet_it(signed_in, berth):
+    from app import marine_risk
+    demo, _, _ = berth
+    page = signed_in.get(demo + "/risks").get_data(as_text=True)
+    assert "Ways to meet it" in page and "Accept and recover" in page and "Insure the damage" in page
+    blind = {"total": 1_000_000, "repair": 400_000, "lost_value": 600_000}
+    known = {"total": 300_000}
+    e = marine_risk.event_for("great_storm")
+    out = marine_risk.responses(e, blind, known, 1 / 25, 50, {})
+    by = {o["key"]: o for o in out}
+    assert by["accept"]["left"] == 2_000_000 and by["early"]["left"] == 600_000
+    assert by["insure"]["upfront"] == round(2 * 400_000 * 1.3)
+    assert by["early"]["best"] and sum(o["best"] for o in out) == 1

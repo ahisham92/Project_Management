@@ -19,7 +19,7 @@ const SECTION_DEFAULTS = {
   concrete: { D: 1.00, wall: 0.05, deck: 0.09, base: 0.05, fc: 40, density: 24.5, sdl: 0.25, mesh: 252, meshCover: 30 },
   attenuator: { D: 1.80, wall: 0.08, deck: 0.12, base: 0.12, ballast: 0.10, fc: 50, density: 24.5, sdl: 0.25, mesh: 393, meshCover: 40 },
   framed: { frame: "aluminium", deck: "timber", floats: 2, floatW: null, floatH: 0.5, cover: 0.95, frameH: 0.25, sdl: 0.30, frameI: 4.0e-5, frameMr: 60 },
-  modular: { cube: 0.4, cubeMass: 7.0, sdl: 0.05, matEI: null },
+  modular: { cube: 0.4, cubeMass: 7.0, sdl: 0.05, matEI: null, layers: null, ballast: null },
 };
 
 export const DEFAULTS = {
@@ -38,13 +38,13 @@ export const DEFAULTS = {
   section: {},
   piles: {
     type: "steel", auto: true, spacing: 12, d: 457, t: 12.7, grade: "G350", coating: 0,
-    concrete: { shape: "square", b: 450, fc: 50, bars: 8, db: 24, cover: 65 },
+    concrete: { shape: "square", b: 450, fc: 50, bars: 8, db: 24, cover: 65, lig: 12, ligS: 150 },
     timber: { D: 400, grade: "F17", phi: 0.75 },
     soil: { type: "sand", phi: 32, gamma: 9, su: 25 },
-    arr: 2.5, redundancy: "low", embed: null, guideAbove: 0.0,
+    arr: 2.5, redundancy: "low", embed: null, guideAbove: 0.0, top: null, autoSpacing: true,
   },
   fender: { k: 400 }, // kN/m, pontoon-mounted rubbing strip / fender stiffness
-  design: { freeboardSet: "as3962", tiltLimit: null, chine: true, category: "small", pileDeflection: 0.15 },
+  design: { use: "marina", freeboardSet: "as3962", tiltLimit: null, chine: true, category: "small", pileDeflection: 0.15 },
   mooring: { type: "piles", spacing: 12, chainD: null, angle: 45 },
   seismic: { on: true, Z: 0.08, site: "De", Sp: 1.0, mu: 1.0 },
   connections: { grade: "A4-70", rodsPerSide: 2, rodD: null, guideGap: 0.05 },

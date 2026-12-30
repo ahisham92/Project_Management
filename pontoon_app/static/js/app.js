@@ -74,8 +74,10 @@ const KINDS = [
 const auto = (key) => (p) => {
   const r = state.result;
   if (!r) return "";
-  const m = { walkW: r.layout.walkW, fingerW: r.layout.fingerW, fingerL: r.layout.fingerL, glen: r.gangway.length, disp: r.vessel.dispEst, armSpacing: r.layout.armSpacing, landing: r.gangwayDesign?.landing.B, gdepth: r.gangwayDesign?.h, gchord: r.gangwayDesign?.chord?.b, gchordT: r.gangwayDesign?.chord?.t };
-  return Number.isFinite(m[key]) ? `auto: ${fx(m[key], key === "disp" ? 1 : key === "gchord" || key === "gchordT" ? 0 : 2)}` : "";
+  const m = { walkW: r.layout.walkW, fingerW: r.layout.fingerW, fingerL: r.layout.fingerL, glen: r.gangway.length, disp: r.vessel.dispEst, armSpacing: r.layout.armSpacing, landing: r.gangwayDesign?.landing.B, gdepth: r.gangwayDesign?.h, gchord: r.gangwayDesign?.chord?.b, gchordT: r.gangwayDesign?.chord?.t, ballast: r.layout.auto?.ballast, top: r.piles?.pileTop };
+  if (key === "layers") return r.layout.auto?.layers ? `auto: ${r.layout.auto.layers === 2 ? "two layers" : "one layer"}` : "";
+  if (key === "spacing") return r.piles?.spacingClosed ? `closed to ${fx(r.piles.spacing, 1)} m to make it work` : "";
+  return Number.isFinite(m[key]) ? `auto: ${fx(m[key], key === "disp" || key === "ballast" ? 1 : key === "gchord" || key === "gchordT" ? 0 : 2)}${key === "ballast" ? " kPa" : ""}` : "";
 };
 
 function sectionItems(p) {
@@ -101,6 +103,8 @@ function sectionItems(p) {
   return [
     { k: "section.cube", l: "Cube height", u: "m", min: 0.3, max: 0.6, step: 0.05, picks: [0.4, 0.5] },
     { k: "section.cubeMass", l: "Mass of one 500 × 500 cube", u: "kg", min: 3, max: 15, step: 0.1 },
+    { kind: "select", k: "section.layers", l: "Layers of cubes", sub: auto("layers"), options: [["", "Auto (fewest that pass)"], ["1", "One layer"], ["2", "Two layers"]] },
+    { k: "section.ballast", l: "Ballast low in the cubes", sub: auto("ballast"), u: "kPa", min: 0, max: 3, step: 0.1, blank: true },
   ];
 }
 
@@ -115,6 +119,7 @@ function spec(p) {
       { kind: "select", k: "layout.shape", l: "Layout", options: Object.entries(SHAPES) },
       { k: "layout.arms", l: "Number of arms", u: "", min: 2, max: 12, step: 1, picks: [2, 3, 4, 6], show: (p) => p.layout.shape === "comb" },
       { k: "layout.armSpacing", l: "Arm spacing", sub: auto("armSpacing"), u: "m", min: 10, max: 200, step: 0.5, blank: true, show: (p) => p.layout.shape === "comb" },
+      { kind: "seg", k: "design.use", l: "Use", options: [["marina", "Marina berths"], ["launching", "Rowing / launching (Cl 4.13.2.2)"]] },
       { kind: "seg", k: "access", l: "Access (AS 3962 Cl 4.3)", options: [["unrestricted", "Public / marina"], ["restricted", "Private (1–2 boats)"]] },
     ] },
     { g: "Site", icon: "water", open: true, sum: (p) => `HAT ${p.site.HAT} · Hs ${p.site.Hs} m · ${p.site.region}`, items: [
@@ -160,8 +165,9 @@ function spec(p) {
       { k: "mooring.chainD", l: "Chain size", sub: "blank: the smallest that works", u: "mm", min: 16, max: 52, step: 1, blank: true, show: (p) => p.mooring.type === "chains" },
       { k: "mooring.angle", l: "Chain angle to the arm in plan", u: "°", min: 20, max: 70, step: 5, show: (p) => p.mooring.type === "chains" },
       { kind: "seg", k: "piles.type", l: "Pile", options: [["steel", "Steel tube"], ["concrete", "Precast concrete"], ["timber", "Timber"]], show: (p) => p.mooring.type !== "chains" },
-      { k: "piles.spacing", l: "Spacing along the walkway", u: "m", min: 3, max: 30, step: 0.5, slider: true, picks: [6, 8, 10, 12, 15], show: (p) => p.mooring.type !== "chains" },
+      { k: "piles.spacing", l: "Spacing along the walkway", sub: auto("spacing"), u: "m", min: 3, max: 30, step: 0.5, slider: true, picks: [6, 8, 10, 12, 15], show: (p) => p.mooring.type !== "chains" },
       { kind: "toggle", k: "piles.auto", l: "Choose the lightest pile that works", show: (p) => p.mooring.type !== "chains" },
+      { kind: "toggle", k: "piles.autoSpacing", l: "Close the spacing if no standard pile works", show: (p) => p.mooring.type !== "chains" && p.piles.auto },
       { k: "piles.d", l: "Outside diameter", u: "mm", min: 168, max: 2000, step: 0.1, show: (p) => p.mooring.type !== "chains" && p.piles.type === "steel" && !p.piles.auto },
       { k: "piles.t", l: "Wall thickness", u: "mm", min: 4, max: 40, step: 0.1, show: (p) => p.mooring.type !== "chains" && p.piles.type === "steel" && !p.piles.auto },
       { kind: "select", k: "piles.grade", l: "Steel grade", options: Object.entries(STEEL.grades).map(([k, g]) => [k, g.name]), show: (p) => p.mooring.type !== "chains" && p.piles.type === "steel" },
@@ -170,6 +176,8 @@ function spec(p) {
       { k: "piles.concrete.b", l: "Size", u: "mm", min: 250, max: 1200, step: 25, show: (p) => p.mooring.type !== "chains" && p.piles.type === "concrete" && !p.piles.auto },
       { k: "piles.concrete.bars", l: "Bars", u: "", min: 4, max: 32, step: 4, show: (p) => p.mooring.type !== "chains" && p.piles.type === "concrete" && !p.piles.auto },
       { k: "piles.concrete.db", l: "Bar size", u: "mm", min: 12, max: 40, step: 4, show: (p) => p.mooring.type !== "chains" && p.piles.type === "concrete" && !p.piles.auto },
+      { k: "piles.concrete.lig", l: "Ties / spiral bar", sub: "0: none", u: "mm", min: 0, max: 16, step: 2, picks: [0, 10, 12], show: (p) => p.mooring.type !== "chains" && p.piles.type === "concrete" },
+      { k: "piles.concrete.ligS", l: "Tie / spiral pitch", u: "mm", min: 50, max: 300, step: 25, show: (p) => p.mooring.type !== "chains" && p.piles.type === "concrete" && +p.piles.concrete.lig > 0 },
       { k: "piles.concrete.fc", l: "f'c", u: "MPa", min: 40, max: 80, step: 5, show: (p) => p.mooring.type !== "chains" && p.piles.type === "concrete" },
       { k: "piles.concrete.cover", l: "Cover", u: "mm", min: 30, max: 100, step: 5, show: (p) => p.mooring.type !== "chains" && p.piles.type === "concrete" },
       { k: "piles.timber.D", l: "Diameter", u: "mm", min: 200, max: 700, step: 10, show: (p) => p.mooring.type !== "chains" && p.piles.type === "timber" && !p.piles.auto },
@@ -180,6 +188,7 @@ function spec(p) {
       { k: "piles.soil.gamma", l: "Submerged unit weight γ'", u: "kN/m³", min: 5, max: 12, step: 0.5, show: (p) => p.piles.soil.type === "sand" },
       { k: "piles.soil.su", l: "Undrained shear strength su", u: "kPa", min: 5, max: 200, step: 1, show: (p) => p.piles.soil.type === "clay", picks: [10, 25, 50, 100] },
       { k: "piles.arr", l: "Average risk rating (AS 2159 Cl 4.3.2)", u: "ARR", min: 1, max: 5, step: 0.1, show: (p) => p.mooring.type !== "chains" },
+      { k: "piles.top", l: "Pile top level", sub: auto("top"), u: "m CD", min: -5, max: 20, step: 0.05, blank: true, show: (p) => p.mooring.type !== "chains" },
       { k: "piles.embed", l: "Embedment", sub: "blank: the shortest that works", u: "m", min: 1, max: 40, step: 0.5, blank: true, show: (p) => p.mooring.type !== "chains" },
     ] },
     { g: "Design basis", icon: "design", sum: (p) => `${p.site.life} y · IL ${p.site.importance}`, items: [
@@ -217,7 +226,7 @@ function renderInputs() {
 function item(it, p) {
   if (it.show && !it.show(p)) return "";
   const sub = typeof it.sub === "function" ? it.sub(p) : it.sub;
-  const lab = `<span class="lab">${esc(it.l || "")}${sub ? `<small data-sub="${it.k}">${esc(sub)}</small>` : ""}</span>`;
+  const lab = `<span class="lab">${esc(it.l || "")}${sub || typeof it.sub === "function" ? `<small data-sub="${it.k}">${esc(sub || "")}</small>` : ""}</span>`;
   const kind = it.kind || "num";
   if (kind === "num") {
     const v = get(p, it.k), val = v === null || v === undefined ? "" : v;
@@ -394,14 +403,14 @@ function renderSummary() {
   ].join("");
 }
 
-const TABS = [["checks", "Checks"], ["loads", "Loads"], ["piles", "Piles & moorings"], ["details", "Details"], ["motion", "Motion"], ["layout", "Layout & quantities"], ["verify", "Verification"], ["basis", "Design basis"]];
+const TABS = [["checks", "Checks"], ["options", "Compare options"], ["loads", "Loads"], ["piles", "Piles & moorings"], ["details", "Details"], ["motion", "Motion"], ["layout", "Layout & quantities"], ["verify", "Verification"], ["basis", "Design basis"]];
 function renderTabs() {
   $("#dtabs").innerHTML = TABS.map(([k, n]) => `<button role="tab" data-tab="${k}" aria-selected="${k === state.tab}">${n}</button>`).join("");
 }
 function renderPanel() {
   const P = $("#dpanel"), t = state.tab;
   if (!state.result && t !== "verify") { P.innerHTML = ""; return; }
-  P.innerHTML = { checks: checksPanel, loads: loadsPanel, piles: pilesPanel, details: detailsPanel, motion: motionPanel, layout: layoutPanel, verify: verifyPanel, basis: basisPanel }[t]();
+  P.innerHTML = { options: optionsPanel, checks: checksPanel, loads: loadsPanel, piles: pilesPanel, details: detailsPanel, motion: motionPanel, layout: layoutPanel, verify: verifyPanel, basis: basisPanel }[t]();
 }
 function renderAll() { renderView(); renderSummary(); renderTabs(); renderPanel(); }
 
@@ -418,6 +427,68 @@ function checksPanel() {
       <span class="pill ${c.pass ? "good" : "bad"}">${c.pass ? "✓" : "✕"}</span></button>
       ${open && c.working.length ? `<ol class="working">${c.working.map((w) => `<li>${esc(w)}</li>`).join("")}</ol>` : ""}${open && c.note ? `<div class="note">${esc(c.note)}</div>` : ""}</div>`;
   }).join("")).join("");
+}
+
+// ------------------------------------------------------------------ options side by side
+
+let cworker = null, cId = 0;
+const projectKey = () => JSON.stringify({ ...state.project, name: "" });
+function runCompare() {
+  if (cworker) cworker.terminate();
+  cworker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+  const id = ++cId;
+  state.compare = { rows: [], done: false, key: projectKey(), n: 16 };
+  cworker.onmessage = (ev) => {
+    const m = ev.data;
+    if (m.id !== id) return;
+    if (m.kind === "opt") state.compare.rows.push(m.row);
+    else if (m.kind === "compared") { state.compare.done = true; cworker.terminate(); cworker = null; }
+    else if (m.kind === "error") { state.compare.done = true; toast("Comparison failed: " + m.message, true); }
+    if (state.tab === "options") renderPanel();
+  };
+  cworker.postMessage({ id, kind: "compare", project: JSON.parse(JSON.stringify(state.project)) });
+  renderPanel();
+}
+function useOption(key) {
+  const [type, m] = key.split(":"), p = state.project;
+  const next = type === p.type ? { ...p } : { ...p, type, section: sectionDefaults(type), finger: fingerDefaults(type), layout: { ...p.layout, walkwayWidth: null, fingerWidth: null } };
+  next.mooring = { ...p.mooring, type: m === "chains" ? "chains" : "piles" };
+  if (m !== "chains") next.piles = { ...p.piles, type: m, auto: m === p.piles.type ? p.piles.auto : true };
+  state.project = complete(next);
+  state.tab = "checks";
+  changed(true);
+  toast("Switched to " + (KIND_NAMES[type] || type) + (m === "chains" ? " on chains" : ` on ${m} piles`) + ".");
+}
+
+function optionsPanel() {
+  const C = state.compare;
+  const intro = `<p class="note">The same boats, site and layout designed as every kind of pontoon on every kind of mooring. Each option gets its own widths, cube build-up and lightest pile, so the comparison is like for like. It takes a few seconds.</p>`;
+  if (!C) return intro + `<button type="button" class="btn btn-primary btn-sm mt-sm" data-compare>Compare all options</button>`;
+  const stale = C.key !== projectKey();
+  const rows = C.rows.slice();
+  const ok = rows.filter((x) => x.s && x.s.pass);
+  // lightest passing option overall (pontoon in air + mooring steel / concrete), as a pointer, not a cost
+  const best = ok.length ? ok.reduce((a, b) => (b.s.pontoonT + b.s.moor.massT < a.s.pontoonT + a.s.moor.massT ? b : a)) : null;
+  const tr = (x) => {
+    if (x.error) return `<tr><td>${esc(x.label)}</td><td colspan="8" class="state-critical">${esc(x.error)}</td></tr>`;
+    const s = x.s, w = s.worst;
+    const cube = x.type === "modular" && s.auto.layers ? ` · ${s.auto.layers === 2 ? "2 layers" : "1 layer"}${s.auto.ballast ? ` + ${fx(s.auto.ballast, 1)} kPa` : ""}` : "";
+    return `<tr class="${x.current ? "best" : ""}">
+      <td><b>${esc(x.label)}</b>${x.current ? ` <span class="pill">current</span>` : ""}${best && x.key === best.key ? ` <span class="pill good">lightest that passes</span>` : ""}</td>
+      <td>${s.pass ? `<span class="pill good">✓ passes</span>` : `<span class="pill bad">✕ ${s.fails}</span><br><small class="muted">${esc(s.failNames.join("; "))}</small>`}</td>
+      <td class="num">${w ? (Number.isFinite(w.ratio) ? fx(w.ratio, 2) : "✕") : "–"}<br><small class="muted">${esc(w ? w.name : "")}</small></td>
+      <td class="num">${fx(s.walkW, 1)} / ${fx(s.fingerW, 1)} m<br><small class="muted">freeboard ${mm(s.freeboard)}${esc(cube)}</small></td>
+      <td class="num">${fx(s.pontoonT, 0)} t${s.concrete ? `<br><small class="muted">${fx(s.concrete, 0)} m³ concrete</small>` : ""}</td>
+      <td>${esc(s.moor.desc)}<br><small class="muted">${fx(s.moor.length, 0)} m in all${s.moor.spacingClosed ? ` · at ${fx(s.moor.spacing, 0)} m` : ""}</small></td>
+      <td class="num">${s.moor.steelT ? `${fx(s.moor.steelT, 1)} t steel` : ""}${s.moor.concreteM3 ? `${s.moor.steelT ? "<br>" : ""}${fx(s.moor.concreteM3, 1)} m³ concrete` : ""}${s.moor.timberT ? `${fx(s.moor.timberT, 1)} t timber` : ""}</td>
+      <td class="num">${fx(s.sway, 1)} s</td>
+      <td>${x.current ? "" : `<button type="button" class="btn btn-ghost btn-sm" data-use="${esc(x.key)}">Use</button>`}</td></tr>`;
+  };
+  return intro + `<div class="row mt-sm" style="gap:10px;align-items:center"><button type="button" class="btn ${stale ? "btn-primary" : "btn-ghost"} btn-sm" data-compare>${stale ? "Inputs changed: compare again" : "Compare again"}</button>
+      <span class="note">${C.done ? `${ok.length} of ${rows.length} options pass every check` : `Designing option ${rows.length + 1} of ${C.n}…`}</span></div>
+    <div class="table-scroll mt-sm"><table class="tight"><thead><tr><th>Option</th><th>Result</th><th class="num">Highest ratio</th><th class="num">Walkway / finger</th><th class="num">Pontoons</th><th>Moorings</th><th class="num">Mooring material</th><th class="num">Arm sway</th><th></th></tr></thead>
+    <tbody>${rows.map(tr).join("")}</tbody></table></div>
+    <p class="note mt-sm">"Lightest that passes" weighs the pontoons and the mooring material (steel, concrete, timber); it is a pointer, not a cost estimate. Attenuators are for exposed sites: compare them on the wave they let through (Checks tab) as well as on weight.</p>`;
 }
 
 function loadsPanel() {
@@ -482,7 +553,7 @@ function pilesPanel() {
       <div class="kpi"><div class="k">Pile</div><div class="v">${esc(P.ps.desc)}</div><div class="s">${P.auto ? `chosen from ${P.tried} standard sizes` : "as given"}${P.ps.loss ? ` · ${fx(P.ps.loss, 2)} mm corrosion allowed` : ""}</div></div>
       <div class="kpi"><div class="k">Levels</div><div class="v">${fx(P.pileTop, 2)} / ${fx(P.toe, 2)} m CD</div><div class="s">top / toe · embedded ${fx(P.Lreq, 1)} m below the scoured bed</div></div>
       <div class="kpi"><div class="k">Capacities</div><div class="v">φM ${fx(P.ps.phiM, 0)} kN·m</div><div class="s">φV ${fx(P.ps.phiV, 0)} kN · φg ${fx(P.phiG, 2)}</div></div>
-      <div class="kpi"><div class="k">Number</div><div class="v">${P.total}</div><div class="s">${P.n} per arm at ${fx(+r.project.piles.spacing, 1)} m along the walkway</div></div>
+      <div class="kpi"><div class="k">Number</div><div class="v">${P.total}</div><div class="s">${P.n} per arm at ${fx(+r.project.piles.spacing, 1)} m along the walkway${P.spacingClosed ? ` (closed from ${fx(P.spacingGiven, 1)} m)` : ""}</div></div>
       ${P.sls ? `<div class="kpi"><div class="k">SLS deflection</div><div class="v">${fx(Math.max(...P.sls.map((x) => x.delta)) * 1000, 0)} mm</div><div class="s">at the guide, limit ${fx((+r.project.design.pileDeflection || SLS.pileDeflection) * 1000, 0)} mm</div></div>` : ""}
     </div>
     <div class="table-scroll mt-sm"><table class="tight"><thead><tr><th>Case</th><th class="num">Level</th><th class="num">e m</th><th class="num">H* kN</th><th class="num">M* kN·m</th><th class="num">at depth m</th><th class="num">head δ mm</th><th class="num">Rd kN</th><th>Broms mode</th></tr></thead><tbody>${rows}</tbody></table></div>
@@ -527,7 +598,7 @@ function layoutPanel() {
 
 function verifyPanel() {
   const V = state.verify;
-  if (!V) return `<p class="note">Runs every part of the engine against an independent closed-form answer: beam theory, beams on elastic foundations, free–free vibration, hydrostatics and the wall-sided formula, wave theory, AS 4100, AS 3600, Broms, AS/NZS 1170.2 and AS 2159 tables. The same checks run in CI on every change.</p><button type="button" class="btn btn-primary btn-sm mt-sm" data-verify>Run the checks</button>`;
+  if (!V) return `<p class="note">Runs every part of the engine against an independent closed-form answer: beam theory, beams on elastic foundations, free–free vibration, hydrostatics and the wall-sided formula, wave theory, AS 4100, AS 3600 bending and shear, Broms, AS/NZS 1170.2 and AS 2159 tables. The same checks run in CI on every change.</p><button type="button" class="btn btn-primary btn-sm mt-sm" data-verify>Run the checks</button>`;
   const done = V.rows.filter(Boolean), ok = done.filter((x) => x.ok).length;
   return `<p><b>${ok} of ${done.length} pass</b>${V.done ? "" : " · running…"}</p>` + done.map((c) => `<div class="chk ${c.ok ? "" : "bad"}"><div class="chk-head"><span class="chk-n">${esc(c.name)}<small>${esc(c.ref)}</small></span><span class="pill ${c.ok ? "good" : "bad"}">${c.ok ? "✓" : "✕"}</span></div>
     <table class="tight"><tbody>${c.rows.map((x) => `<tr><td>${esc(x.what)}</td><td class="num">Pontoon ${fx(x.got, 6)}</td><td class="num">reference ${fx(x.want, 6)}</td><td class="num">${x.err < 1e-12 ? "exact" : `rel. ${x.err.toExponential(1)}`}</td></tr>`).join("")}</tbody></table></div>`).join("");
@@ -544,7 +615,8 @@ function basisPanel() {
     <li>Floating checks use the exact immersed shape of the section at any heel (polygon clipping), so they hold beyond small angles. Verification shows they reproduce the wall-sided formula.</li>
     <li>Longitudinal bending uses a finite element beam on the hydrostatic spring (γw × waterplane width). Live load cases are 3 kPa on half the length and 4.5 kN at L/2 and L/4. The wave is H1 = 1.67 Hs passing along the pontoon at 16 phases.</li>
     <li>Lateral loads use AS 3962 Cl 4.2 combinations at HAT + sea level rise, at LAT and, with surge, at the storm level. Berthing is AS 3962:2020 Cl 4.9: perpendicular at 0.3 m/s (0.2 m/s from 25 m to 34 m, 0.15 m/s over 34 m), taken at the mid-point (Ce = 1, above the quarter-point minimum), with the Table 4.6 minimum displacement and added mass Cm = 1 + 2D/B (PIANC 2002). The energy is shared by the fender and the piles of one module in series.</li>
-    <li>Pile actions come from an elastic pile on a Winkler subgrade. Ground resistance is Broms (1964) for free-head piles with the soil factored by φg (AS 2159 Cl 4.3) and the pile at its design moment.</li>
+    <li>Widths left blank are the narrowest that pass every floating check. A light, shallow pontoon keeps its opposite chine under water by its draft, not its width (the heel edge drop under a half-width load is about 0.75q/γw whatever the width), so Modular adds a second layer of cubes and then ballast before it widens. When nothing passes, the usual width is kept.</li>
+    <li>Pile actions come from an elastic pile on a Winkler subgrade. Pile shear is the largest shear anywhere along the pile from that solution. Precast piles count their ties or spiral (AS 3600 Cl 8.2, θv = 36°). When no standard pile works, the spacing is closed 1 m at a time down to 4 m. Ground resistance is Broms (1964) for free-head piles with the soil factored by φg (AS 2159 Cl 4.3) and the pile at its design moment.</li>
     <li>Natural modes come from the same beam with the consistent mass matrix and heave added mass.</li>
     <li>Serviceability (AS 4997 Cl 4.3): wind at 1/25 with unfactored current and waves; the pile head deflection at the guide is limited to the project criterion, and the pile is sized for it.</li>
     <li>Earthquake (AS 1170.4): the arm, its boats and its sway added mass (ρπT²/2 per metre) move with the piles. The sway period comes from the pile head stiffness, and Cd(T) = Ch(T)·kpZ·Sp/μ from Table 6.4. Pile self-inertia uses the spectrum plateau. Combination G + Eu (AS/NZS 1170.0 Cl 4.2.2).</li>
@@ -562,6 +634,9 @@ $("#dpanel").addEventListener("click", (ev) => {
   if (c) { const k = c.dataset.chk; state.open.has(k) ? state.open.delete(k) : state.open.add(k); renderPanel(); return; }
   const m = ev.target.closest("[data-mode]");
   if (m) { state.mode = m.dataset.mode === "roll" ? "roll" : +m.dataset.mode; state.view = "modes"; renderView(); renderPanel(); $("#view").scrollIntoView({ behavior: "smooth", block: "nearest" }); return; }
+  if (ev.target.closest("[data-compare]")) { runCompare(); return; }
+  const u = ev.target.closest("[data-use]");
+  if (u) { useOption(u.dataset.use); return; }
   if (ev.target.closest("[data-verify]")) { state.verify = { rows: [], done: false }; run("verify"); setBusy(true, "Running checks…"); renderPanel(); }
 });
 $(".ov-tr").addEventListener("click", (ev) => {

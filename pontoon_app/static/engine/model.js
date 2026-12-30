@@ -61,16 +61,22 @@ export function section(kind, s, B) {
     };
   }
   if (kind === "modular") {
-    const h = +s.cube || 0.4, kg = +s.cubeMass || 7, side = 0.5;
-    const wcube = (kg * 9.80665) / 1000 / (side * side); // kPa
-    const w = (wcube + sdl) * B;
-    const zg = (wcube * B * h / 2 + sdl * B * (h + 0.05)) / w;
-    // interlocked cubes act as a flexible mat; the connecting lugs carry little bending
-    const EI = +s.matEI || 200 * B; // kN·m² per pontoon (cube-mat estimate; supplier figure preferred)
+    // one or two layers of interlocked cubes; ballast (kPa) sits low in the bottom layer
+    const layers = +s.layers === 2 ? 2 : 1;
+    const h1 = +s.cube || 0.4, h = h1 * layers, kg = +s.cubeMass || 7, side = 0.5;
+    const ballast = Math.max(0, +s.ballast || 0);
+    const wcube = (layers * kg * 9.80665) / 1000 / (side * side); // kPa
+    const w = (wcube + sdl + ballast) * B;
+    const zg = (wcube * B * h / 2 + ballast * B * Math.min(0.1, h1 / 4) + sdl * B * (h + 0.05)) / w;
+    // interlocked cubes act as a flexible mat; the connecting lugs carry little bending. Two layers
+    // pinned at two levels act as a couple: stiffness taken as layers² × the single mat (estimate).
+    const EI = +s.matEI || 200 * B * layers * layers; // kN·m² per pontoon (supplier figure preferred)
+    const breakdown = [[layers === 2 ? "HDPE cubes, two layers" : "HDPE cubes", wcube * B], ["Fittings and services", sdl * B]];
+    if (ballast > 0) breakdown.push(["Ballast", ballast * B]);
     return {
       rects: [{ y0: -B / 2, y1: B / 2, z0: 0, z1: h }], cover: 1, top: h, deck: h, w, zg, EI, mass: w / 9.80665, D: h, B,
-      parts: { kind, B, D: h, side },
-      breakdown: [["HDPE cubes", wcube * B], ["Fittings and services", sdl * B]],
+      parts: { kind, B, D: h, side, layers, cube: h1, ballast },
+      breakdown,
     };
   }
   // framed: floats under a frame and deck

@@ -109,6 +109,16 @@ export const CHECKS = [
     }, tol: 1e-6,
   },
   {
+    name: "AS 3600 shear with ties", ref: "Cl 8.2.4.2 kv = 0.15 (Asv ≥ Asv.min), Vus = Asv fsy dv cot36° / s, Vu.max = 0.55 f'c bv dv cot θ / (1 + cot² θ)",
+    run() {
+      // 450 square, f'c 50, N12 ties (2 legs) at 150, d = 382.5: dv = max(0.72 × 450, 0.9 × 382.5) = 344.25 mm
+      const cs = concreteSection({ shape: { kind: "rect", b: 450, h: 450 }, bars: [{ y: -150, As: 900 }, { y: 150, As: 900 }], fc: 50 });
+      const r = cs.phiVu(450, 382.5, { Asv: 226.19467, s: 150, fsy: 500 });
+      const dv = 344.25, cot = 1.3763819, Vuc = 0.15 * 450 * dv * Math.sqrt(50) / 1e3, Vus = 226.19467 * 500 * dv / 150 * cot / 1e3;
+      return [[r.kv, 0.15, "kv"], [r.Vuc, Vuc, "Vuc (kN)"], [r.Vus, Vus, "Vus (kN)"], [r.phiVu, 0.7 * Math.min(Vuc + Vus, 0.55 * 50 * 450 * dv * cot / (1 + cot * cot) / 1e3), "φVu (kN)"]];
+    }, tol: 1e-6,
+  },
+  {
     name: "Broms, short pile in sand", ref: "Hu = 0.5 γ' D L³ Kp / (e + L)",
     run() {
       const Kp = Math.tan(Math.PI / 4 + (30 * Math.PI) / 360) ** 2;

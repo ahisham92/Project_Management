@@ -30,6 +30,11 @@ export const FLOTATION = {
   restricted: { flotation: 2.0, stability: 1.5 },
   src: "AS 3962 Table 4.1, Cl 4.7.3",
 };
+/** Cl 4.13.2.2 rowing and sailing-launch pontoons: lighter stability load, higher freeboard, near-full waterplane. */
+export const LAUNCHING = {
+  stability: 1.0, freeboard: 0.125, waterplane: 0.85, personKN: 0.8,
+  src: "AS 3962 Cl 4.13.2.2",
+};
 /** Cl 4.7.2 structural live load on floating walkways and fingers. */
 export const DECK_LIVE = { udl: 3.0, point: 4.5, src: "AS 3962 Cl 4.7.2 (a)–(c)" };
 /** Cl 4.5 gangway live loads. */

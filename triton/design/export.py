@@ -280,7 +280,12 @@ def _tube(w: dict[str, Any], results: dict[str, Any]) -> dict[str, Any]:
         "thickness_mm": sec.get("thickness_mm"),
         "grade": sec.get("grade"),
         "corroded_through": bool(w.get("tube_gone")),
-        "top_level_set": bool(w.get("top_level_set")),
+        # Set on the element (results made before this was kept: the infill's design top was set from it).
+        "top_level_set": bool(
+            w["top_level_set"]
+            if "top_level_set" in w
+            else (((w.get("infill") or {}).get("section") or {}).get("head_level_set"))
+        ),
         "infill_bottom_m": w.get("infill_bottom_level"),
         "toe_m": toe,
         "toe_from": toe_from,
@@ -291,18 +296,20 @@ def _tube(w: dict[str, Any], results: dict[str, Any]) -> dict[str, Any]:
 
 
 def _casing(p: dict[str, Any]) -> dict[str, Any] | None:
-    """A pile's permanent steel casing for the drawings: its bottom and top levels (m) and, when it is
-    designed with the pile (``structural``), its wall thickness and grade; None where the results do not
-    give them (a casing that only takes away the crack width check keeps no thickness in the results)."""
-    levels = (p.get("section") or {}).get("casing_m")
+    """A pile's permanent steel casing for the drawings: its bottom and top levels (m), its wall thickness
+    (mm) and steel grade, and whether it is designed with the pile (``structural``) or only takes away the
+    crack width check between its levels. The wall and grade of a casing designed with the pile come from
+    its check, of the other from the pile's input kept with the design (None in results made before)."""
+    sec = p.get("section") or {}
+    levels = sec.get("casing_m")
     if not levels or len(levels) != 2:
         return None
-    sec = ((p.get("casing") or {}).get("tube") or {}).get("section") or {}
+    tube = ((p.get("casing") or {}).get("tube") or {}).get("section") or {}
     return {
         "bottom_m": min(levels),
         "top_m": max(levels),
-        "thickness_mm": sec.get("thickness_mm"),
-        "grade": sec.get("grade"),
+        "thickness_mm": tube.get("thickness_mm") or sec.get("casing_thickness_mm"),
+        "grade": tube.get("grade") or sec.get("casing_grade"),
         "structural": bool(p.get("casing")),
     }
 
@@ -364,21 +371,29 @@ def _connections(out: dict[str, Any], results: dict[str, Any], stored: dict[tupl
     real bar top, L leg and bar length ("L="). Kept with the design; worked out here (with the section's
     Clashes settings, ``rule``) for a design made before it was, or where the kept ones name another
     element or other levels over a head than the settings and the model give now (kept before a change)."""
-    from ..clashes import connection_groups, pile_connections  # imports this module
+    from ..clashes import _hosts, connection_groups, pile_connections  # imports this module
 
     found = pile_connections(rule, out, results)
+    here = {h.element for h in _hosts(rule, out, results)}  # the decks and beams in these results
 
     def over(c: dict | None) -> tuple | None:
-        return c and (c.get("host"), c.get("host_top_m"), c.get("host_soffit_m"))
+        """The element over the head, its levels and where each row ends (a connection kept before the
+        inner rows' L legs were set lower is worked out again)."""
+        ends = tuple((r.get("bar_top_m"), r.get("leg_m")) for r in (c or {}).get("rows") or [])
+        return c and (c.get("host"), c.get("host_top_m"), c.get("host_soffit_m"), ends)
 
     def pick(old: list | None, new: list | None) -> list | None:
         """Per position the kept connection where it agrees with the one worked out now, or where none is
-        worked out (its deck or beam is not in these results: a pick of elements), else the new one."""
+        worked out because its deck or beam is not in these results (a pick of elements), else the new one
+        (none: the model has nothing over that head now)."""
         if not old:
             return new
         new = list(new or [])
         new += [None] * (len(old) - len(new))
-        return [o if n is None or over(o) == over(n) else n for o, n in zip(old, new, strict=False)]
+        return [
+            o if (n is None and (o or {}).get("host") not in here) or over(o) == over(n) else n
+            for o, n in zip(old, new, strict=False)
+        ]
 
     stored = {k: pick(stored.get(k), found.get(k)) for k in set(stored) | set(found)}
     for p in out["piles"]:
@@ -748,7 +763,7 @@ def _strip_zones(d: dict[str, Any]) -> dict[str, list[dict]]:
     along, sign, origin = sd["along"], sd["sign"], sd["origin"]
     across = "Y" if along == "X" else "X"
     lines = sorted(sd.get("lines") or [])
-    cw, fw = sd.get("column_width_m") or 0.0, sd.get("field_width_m") or 0.0
+    cw = sd.get("column_width_m") or 0.0
     lo, hi = (box.get(across) or [min(lines, default=0.0), max(lines, default=0.0)])[:2]
     if len(lines) > 1:
         # The field strips fill the gaps between the column strips (their design width is per metre),
@@ -757,10 +772,18 @@ def _strip_zones(d: dict[str, Any]) -> dict[str, list[dict]]:
         column = [(c - cw / 2, c + cw / 2) for c in lines]
         column[0] = (min(lo, column[0][0]), column[0][1])
         column[-1] = (column[-1][0], max(hi, column[-1][1]))
-        field = [
-            (a[1], b[0]) if b[0] > a[1] else ((a[1] + b[0]) / 2 - fw / 2, (a[1] + b[0]) / 2 + fw / 2)
-            for a, b in zip(column, column[1:], strict=False)
-        ]
+        # Lines of piles closer than a column strip's width: their column strips overlap, and as the design
+        # takes them (slabs.locate: a point within half a column strip of any line is column strip) they
+        # are one column strip, with no field strip between (else each overlapping strip's bars would be
+        # issued on top of the others').
+        merged: list[tuple[float, float]] = []
+        for a, b in column:
+            if merged and a < merged[-1][1] + 0.1:  # (a gap under 100 mm holds no bar)
+                merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+            else:
+                merged.append((a, b))
+        column = merged
+        field = [(a[1], b[0]) for a, b in zip(column, column[1:], strict=False)]
     else:  # one line of piles: a field strip each side of it
         column = [(c - cw / 2, c + cw / 2) for c in lines]
         field = [(lo, lines[0] - cw / 2), (lines[0] + cw / 2, hi)] if lines else []

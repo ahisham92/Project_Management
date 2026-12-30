@@ -16,7 +16,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/GLTFLoader.js';
 import { Sky } from 'three/addons/Sky.js';
-import { Water } from 'three/addons/Water.js';
+import { makeSea } from './marinetwin-sea.js';
 import { mergeGeometries } from 'three/addons/BufferGeometryUtils.js';
 import { yardStacks, yardCrane, boxesIn, BAY } from './marinetwin-yard.js';
 import { addFlag, flagCode, FLAG_NAMES } from './marinetwin-flags.js';
@@ -96,11 +96,27 @@ const GEAR = [];
 const ROPE = new THREE.MeshBasicMaterial({ color: 0x222222 });
 // The pool of light under each high mast at night: drawn, not lit, so a quay kilometres long can
 // have hundreds of them. Off by day and when the power is cut.
-const GLOW = new THREE.MeshBasicMaterial({ color: 0xffc98a, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false });
+// Soft at the edge, as a pool of light is: strongest under the lamp, fading out to nothing.
+const POOL = (() => {
+  const n = 64;
+  const data = new Uint8Array(n * n * 4);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const r = Math.min(1, Math.hypot(x - n / 2 + 0.5, y - n / 2 + 0.5) / (n / 2));
+    const a = Math.pow(1 - r, 1.8) * 255;
+    data.set([a, a, a, 255], (y * n + x) * 4);
+  }
+  const t = new THREE.DataTexture(data, n, n);
+  t.needsUpdate = true;
+  return t;
+})();
+const GLOW = new THREE.MeshBasicMaterial({ color: 0xffc98a, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false, alphaMap: POOL });
 GLOW.visible = false;
 // A ship's own lights: lit at night whatever the shore's power is doing.
 const SHIP_LAMP = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff0d0, emissiveIntensity: 0 });
-const SHIP_GLOW = new THREE.MeshBasicMaterial({ color: 0xfff1d6, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false });
+const SHIP_GLOW = new THREE.MeshBasicMaterial({ color: 0xfff1d6, transparent: true, opacity: 0.32, blending: THREE.AdditiveBlending, depthWrite: false, alphaMap: POOL });
+// Vehicles' head and tail lamps: lit at night, a glint by day.
+// (one material for both, white and red in the vertex colours, brighter than white at night)
+const VEH_LAMP = new THREE.MeshBasicMaterial({ vertexColors: true, color: 0x9a9a9a });
 SHIP_GLOW.visible = false;
 const SHIP_HOUSE = new THREE.MeshStandardMaterial({ color: 0xeeeeea, roughness: 0.6, emissive: 0x4a3c26, emissiveIntensity: 0 });
 const NAV = {
@@ -488,29 +504,48 @@ function typicalTemperature(lat, date, solarHour) {
 }
 
 function waterNormals() {
-  // A tileable ripple texture: sums of sines whose wavelengths divide the tile.
+  // A tileable ripple texture: many small waves of random ways and phases (whole numbers of them
+  // across the tile, so it repeats without a seam), the shorter ones lower, as on a real sea.
   const size = 256;
   const data = new Uint8Array(size * size * 4);
-  const waves = [[3, 1, 0.9], [1, 4, 0.7], [7, 3, 0.35], [5, -6, 0.3], [11, 9, 0.18], [-13, 7, 0.15], [17, -19, 0.08]];
+  const rnd = makeRng(4242);
+  const waves = [];
+  while (waves.length < 90) {
+    const kx = Math.round((rnd() * 2 - 1) * 26);
+    const ky = Math.round((rnd() * 2 - 1) * 26);
+    const k = Math.hypot(kx, ky);
+    if (k < 2.5 || k > 26) continue;
+    waves.push([kx, ky, Math.pow(k, -1.6), rnd() * 2 * Math.PI]);
+  }
+  const dxs = new Float32Array(size * size);
+  const dys = new Float32Array(size * size);
+  let peak = 0;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       let dx = 0;
       let dy = 0;
-      for (const [kx, ky, a] of waves) {
-        const p = 2 * Math.PI * (kx * x + ky * y) / size;
-        dx += a * kx * Math.cos(p);
-        dy += a * ky * Math.cos(p);
+      for (const [kx, ky, a, ph] of waves) {
+        const c = a * Math.cos(2 * Math.PI * (kx * x + ky * y) / size + ph);
+        dx += c * kx;
+        dy += c * ky;
       }
-      const n = new THREE.Vector3(-dx * 0.04, -dy * 0.04, 1).normalize();
-      const i = (y * size + x) * 4;
-      data[i] = (n.x * 0.5 + 0.5) * 255;
-      data[i + 1] = (n.y * 0.5 + 0.5) * 255;
-      data[i + 2] = (n.z * 0.5 + 0.5) * 255;
-      data[i + 3] = 255;
+      dxs[y * size + x] = dx;
+      dys[y * size + x] = dy;
+      peak = Math.max(peak, Math.abs(dx), Math.abs(dy));
     }
+  }
+  for (let i = 0; i < size * size; i++) {
+    const n = new THREE.Vector3(-dxs[i] / peak * 0.9, -dys[i] / peak * 0.9, 1).normalize();
+    data[i * 4] = (n.x * 0.5 + 0.5) * 255;
+    data[i * 4 + 1] = (n.y * 0.5 + 0.5) * 255;
+    data[i * 4 + 2] = (n.z * 0.5 + 0.5) * 255;
+    data[i * 4 + 3] = 255;
   }
   const texture = new THREE.DataTexture(data, size, size);
   texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
   texture.needsUpdate = true;
   return texture;
 }
@@ -1219,7 +1254,26 @@ function stsFrameGeometry(gauge) {
     add(1.2, 1.2, gauge, x, 30, gauge / 2);
     add(1.0, 1.0, gauge, x, 12, gauge / 2);
     add(1.0, 16, 1.0, x, 54, gauge - 2);                                  // the A-frame over the land legs
+    // Diagonal bracing in each side frame, between the portal beams and the sill beam, crossed.
+    const brace = (y0, y1) => {
+      const len = Math.hypot(gauge, y1 - y0);
+      const ang = Math.atan2(y1 - y0, gauge);
+      for (const k of [1, -1]) {
+        const geo = new THREE.BoxGeometry(0.6, 0.6, len);
+        geo.rotateX(k * ang);
+        geo.translate(x, (y0 + y1) / 2, gauge / 2);
+        parts.push(geo);
+      }
+    };
+    brace(12, 30);
+    // The A-frame's raking back leg down to the land-side portal.
+    const back = new THREE.BoxGeometry(0.9, 21, 0.9);
+    back.rotateX(-0.45);
+    back.translate(x, 53, gauge + 2.5);
+    parts.push(back);
   }
+  // The machinery and electrical rooms' gantry walkway, and the ladders up the land legs.
+  add(20, 0.3, 3, 0, 46.4, gauge - 1);
   add(20, 1.6, 1.6, 0, 44, 0);
   add(20, 1.6, 1.6, 0, 44, gauge);
   add(20, 1.2, 1.2, 0, 62, gauge - 2);
@@ -1234,17 +1288,47 @@ function stsCrane(state) {
   portal.castShadow = portal.receiveShadow = true;
   g.add(portal);
   const boom = new THREE.Group();
-  boom.add(box(3, 3, 95, REAL.crane, 0, 0, -95 / 2 + gauge));
+  // The boom: two box girders the trolley runs between, tied across, out over the ship.
+  for (const x of [-2.2, 2.2]) boom.add(box(1.2, 3.2, 95, REAL.crane, x, 0, -95 / 2 + gauge));
+  for (let z = gauge - 4; z > gauge - 95; z -= 12) boom.add(box(5.6, 0.5, 0.5, REAL.crane, 0, 1.4, z));
+  boom.add(box(5.6, 1.2, 2, REAL.crane, 0, 0, gauge - 94));                 // the tip
   boom.position.set(0, 45.5, 0);
   if (state === 'stowed') { boom.rotation.x = -1.25; boom.position.z = gauge - 4; }
   g.add(boom);
   g.add(box(6, 4, 8, REAL.white, 0, 40, gauge + 4));                   // machinery house
+  // The stays from the A-frame's top to the boom, out to its tip and back over the land, while it is down.
+  if (state !== 'stowed') {
+    const stay = (z0, y0, z1, y1) => {
+      const len = Math.hypot(z1 - z0, y1 - y0);
+      for (const x of [-2, 2]) {
+        const m = box(0.25, 0.25, len, REAL.steel, x, (y0 + y1) / 2, (z0 + z1) / 2);
+        m.rotation.x = -Math.atan2(y1 - y0, z1 - z0);
+        g.add(m);
+      }
+    };
+    stay(gauge - 2, 62, gauge - 60, 47);
+    stay(gauge - 2, 62, gauge - 25, 47);
+    stay(gauge - 2, 62, gauge + 4, 47);
+  }
   const trolley = new THREE.Group();
-  trolley.add(box(5, 3, 6, REAL.white, 0, 0, 0));
+  trolley.add(box(5, 2.2, 6, REAL.white, 0, 0.4, 0));
+  trolley.add(box(2.6, 2.4, 2.6, REAL.glass, 2.8, -1.8, -1.6));             // the driver's cab, under it
+  trolley.add(box(2.8, 0.3, 2.8, REAL.white, 2.8, -0.5, -1.6));
   const spreader = box(12, 0.6, 2.4, REAL.yellow, 0, -12, 0);
   trolley.add(spreader);
+  // The hoist ropes down to the spreader, as long as it hangs (set before each frame is drawn).
+  const ropes = new THREE.Mesh(mergeGeometries([[-4.5, -0.9], [-4.5, 0.9], [4.5, -0.9], [4.5, 0.9]].map(([x, z]) =>
+    new THREE.BoxGeometry(0.08, 1, 0.08).translate(x, -0.5, z))), ROPE);
+  ropes.position.y = -0.7;
+  ropes.onBeforeRender = () => {
+    const len = Math.max(0.2, -spreader.position.y - 1);
+    if (Math.abs(ropes.scale.y - len) > 0.01) { ropes.scale.y = len; ropes.updateMatrixWorld(); }
+  };
+  trolley.add(ropes);
   trolley.position.set(0, 43, -20);
   if (state !== 'stowed') g.add(trolley);
+  mergeStatic(boom);
+  mergeStatic(g);
   g.userData = { trolley, spreader, boom, working: state === 'working', gauge };
   return g;
 }
@@ -1277,44 +1361,109 @@ function unloader(state) {
   return g;
 }
 
+// A vehicle on the terminal, its front towards +x: shaped from many parts (wheels, cab, glass,
+// lamps), but merged into one mesh per material and kept per kind, so hundreds of them cost no
+// more to draw than the plain boxes they replace.
+const VEH_GEOS = {};
+const VEH_PAINT = {};
+function vehicleParts(kind) {
+  if (VEH_GEOS[kind]) return VEH_GEOS[kind];
+  const parts = {};
+  const put = (key, geo) => (parts[key] = parts[key] || []).push(geo);
+  const bx = (key, w, h, d, x, y, z, rz = 0) => {
+    const geo = new THREE.BoxGeometry(w, h, d);
+    if (rz) geo.rotateZ(rz);
+    put(key, geo.translate(x, y, z));
+  };
+  const wheel = (x, z, r, w) => {
+    put('dark', new THREE.CylinderGeometry(r, r, w, 14).rotateX(Math.PI / 2).translate(x, r, z));
+    put('steel', new THREE.CylinderGeometry(r * 0.55, r * 0.55, w + 0.02, 8).rotateX(Math.PI / 2).translate(x, r, z));
+  };
+  const lamps = (front, back, y, half, size = 0.3, backY = y) => {
+    for (const z of [-half, half]) {
+      bx('head', 0.06, size * 0.6, size, front, y, z);
+      bx('tail', 0.06, size * 0.6, size, back, backY, z);
+      const tint = (geo, c) => geo.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: geo.attributes.position.count }, () => c).flat(), 3));
+      tint(parts.head.at(-1), [1, 0.96, 0.85]);
+      tint(parts.tail.at(-1), [1, 0.05, 0.02]);
+      put('lamp', parts.head.pop());
+      put('lamp', parts.tail.pop());
+    }
+  };
+  // A truck's cab, its front at x: painted, glazed in front and at the sides, with a bumper.
+  const cab = (x, len, h, w, floor) => {
+    bx('paint', len, h, w, x - len / 2, floor + h / 2, 0);
+    bx('glass', 0.06, h * 0.38, w * 0.9, x + 0.01, floor + h * 0.72, 0);
+    bx('glass', len * 0.55, h * 0.32, w + 0.02, x - len * 0.35, floor + h * 0.72, 0);
+    bx('dark', 0.3, 0.45, w, x + 0.1, floor + 0.25, 0);
+    bx('paint', 0.5, 0.5, w * 0.9, x - len - 0.2, floor + h * 0.8, 0);       // the air deflector behind
+  };
+  if (kind === 'car') {
+    bx('paint', 4.4, 0.62, 1.78, 0, 0.62, 0);
+    bx('paint', 1.25, 0.12, 1.7, 1.45, 0.98, 0, -0.08);                       // the bonnet, sloping down
+    bx('paint', 2.2, 0.6, 1.6, -0.35, 1.22, 0);
+    bx('glass', 0.06, 0.62, 1.5, 0.86, 1.2, 0, -0.75);                       // windscreen
+    bx('glass', 1.9, 0.42, 1.62, -0.35, 1.25, 0);                            // side windows
+    bx('glass', 0.06, 0.5, 1.45, -1.5, 1.22, 0, 0.5);                        // rear window
+    for (const x of [1.35, -1.35]) for (const z of [-0.8, 0.8]) wheel(x, z, 0.33, 0.24);
+    bx('dark', 0.2, 0.28, 1.8, 2.2, 0.45, 0);
+    bx('dark', 0.2, 0.28, 1.8, -2.2, 0.45, 0);
+    lamps(2.21, -2.21, 0.75, 0.62);
+  } else if (kind === 'tractor') {
+    // A terminal tractor and its trailer: the short cab over the front axle, the fifth wheel, the skeletal trailer.
+    cab(7.5, 2.4, 2.2, 2.4, 1.0);
+    bx('steel', 12.4, 0.35, 1.2, 0.2, 1.05, 0);
+    for (const z of [-0.95, 0.95]) bx('steel', 12, 0.25, 0.2, -0.2, 1.2, z);
+    bx('dark', 1.6, 0.25, 1.8, 4.2, 1.35, 0);
+    for (const x of [6.8, 4.6]) for (const z of [-0.95, 0.95]) wheel(x, z, 0.55, 0.45);
+    for (const x of [-3.6, -4.9]) for (const z of [-0.95, 0.95]) wheel(x, z, 0.5, 0.5);
+    bx('dark', 0.3, 0.3, 2.3, -6.3, 1.0, 0);                                // the rear bar, with its lamps
+    lamps(7.52, -6.46, 1.6, 0.9, 0.3, 1.0);
+  } else if (kind === 'tipper' || kind === 'cement') {
+    cab(5.9, 2.6, 2.4, 2.5, 0.8);
+    bx('steel', 9.4, 0.5, 1.6, -0.6, 0.95, 0);
+    if (kind === 'tipper') {
+      bx('yellow', 7.6, 1.9, 2.5, -1.0, 2.15, 0);
+      const heap = new THREE.CylinderGeometry(0.4, 1.1, 0.9, 4).rotateY(Math.PI / 4).scale(3.2, 1, 1).translate(-1.0, 3.4, 0);
+      put('cement', heap);
+    } else {
+      put('silver', new THREE.CylinderGeometry(1.15, 1.15, 8.6, 18).rotateZ(Math.PI / 2).translate(-1.3, 2.45, 0));
+      for (const x of [-3.4, 0.8]) bx('steel', 0.5, 0.5, 0.5, x, 3.75, 0);   // manholes
+    }
+    for (const x of [4.4, -2.6, -4.0]) for (const z of [-1.05, 1.05]) wheel(x, z, 0.55, 0.45);
+    lamps(5.92, -5.32, 1.4, 1.0);
+  } else {
+    // A road truck: cab, and a box body on the trailer.
+    cab(8.0, 2.6, 2.6, 2.5, 0.9);
+    bx('steel', 13, 0.4, 1.4, 0.8, 1.0, 0);
+    bx('shed', 12, 3.0, 2.5, -0.5, 2.7, 0);
+    for (const x of [7.0, 4.9, -3.8, -5.1]) for (const z of [-1.05, 1.05]) wheel(x, z, 0.52, 0.45);
+    lamps(8.02, -6.52, 1.3, 1.0);
+  }
+  const merged = {};
+  delete parts.head;
+  delete parts.tail;
+  for (const [key, list] of Object.entries(parts)) merged[key] = mergeGeometries(list.map((g) => (g.index ? g.toNonIndexed() : g)));
+  VEH_GEOS[kind] = merged;
+  return merged;
+}
+
+const VEH_SILVER = new THREE.MeshStandardMaterial({ color: 0xd9dadb, roughness: 0.35, metalness: 0.6 });
 function vehicle(kind, colour) {
   const g = new THREE.Group();
-  const paint = new THREE.MeshStandardMaterial({ color: colour, roughness: 0.45, metalness: 0.4 });
-  if (kind === 'car') {
-    g.add(box(4.4, 1.0, 1.8, paint, 0, 0.7, 0));
-    g.add(box(2.4, 0.7, 1.6, REAL.glass, -0.2, 1.5, 0));
-  } else if (kind === 'tractor') {
-    g.add(box(3, 2.4, 2.4, paint, 6, 1.6, 0));
-    g.add(box(12, 0.6, 2.4, REAL.steel, 0, 1.1, 0));
-    g.userData.load = box(11.6, 2.55, 2.35, new THREE.MeshStandardMaterial({ color: BOX_COLOURS[(colour >> 3) % BOX_COLOURS.length], roughness: 0.7 }), 0, 2.7, 0);
-    g.add(g.userData.load);
-  } else if (kind === 'tipper') {
-    // A bulk tipper: cab, an open steel body, and the load heaped in it.
-    g.add(box(2.6, 2.9, 2.5, paint, 4.6, 1.9, 0));
-    g.add(box(8.4, 0.5, 2.5, REAL.steel, -0.6, 0.9, 0));
-    const body = box(7.6, 1.9, 2.5, REAL.yellow, -1.0, 2.15, 0);
-    g.add(body);
-    for (const x of [3.4, -2.6, -4.0]) for (const z of [-1.1, 1.1]) g.add(box(1.1, 1.1, 0.4, REAL.rubber, x, 0.55, z));
-    const heap = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 1.1, 0.9, 4), REAL.cement);
-    heap.scale.set(3.2, 1, 1);
-    heap.rotation.y = Math.PI / 4;
-    heap.position.set(-1.0, 3.4, 0);
-    g.add(heap);
-  } else if (kind === 'cement') {
-    // A bulk cement tanker: cab, and the grey pressure barrel tipped up for discharge at the plant.
-    g.add(box(2.6, 2.9, 2.5, paint, 4.6, 1.9, 0));
-    g.add(box(9.4, 0.5, 2.4, REAL.steel, -1.1, 0.9, 0));
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 8.6, 14), new THREE.MeshStandardMaterial({ color: 0xd9dadb, roughness: 0.35, metalness: 0.6 }));
-    barrel.rotation.z = Math.PI / 2;
-    barrel.position.set(-1.3, 2.45, 0);
-    g.add(barrel);
-    for (const x of [-3.4, 0.8]) g.add(box(0.5, 0.5, 0.5, REAL.steel, x, 3.75, 0));      // manholes
-    for (const x of [3.4, -3.0, -4.4]) for (const z of [-1.1, 1.1]) g.add(box(1.1, 1.1, 0.4, REAL.rubber, x, 0.55, z));
-  } else {
-    g.add(box(3, 2.8, 2.4, paint, 6.5, 1.8, 0));
-    g.add(box(12, 3.0, 2.5, REAL.shed, -0.5, 2.1, 0));
+  if (!VEH_PAINT[colour]) VEH_PAINT[colour] = new THREE.MeshStandardMaterial({ color: colour, roughness: 0.4, metalness: 0.45 });
+  const mats = { paint: VEH_PAINT[colour], dark: REAL.rubber, steel: REAL.steel, glass: REAL.glass, lamp: VEH_LAMP,
+    yellow: REAL.yellow, cement: REAL.cement, shed: REAL.shed, silver: VEH_SILVER };
+  for (const [key, geo] of Object.entries(vehicleParts(kind))) {
+    const m = new THREE.Mesh(geo, mats[key]);
+    m.castShadow = key === 'paint' || key === 'shed' || key === 'yellow' || key === 'silver';
+    g.add(m);
   }
-  g.traverse((m) => { if (m.isMesh) m.castShadow = true; });
+  if (kind === 'tractor') {
+    // Its box, shown while it carries one.
+    g.userData.load = box(11.6, 2.55, 2.35, new THREE.MeshStandardMaterial({ color: BOX_COLOURS[(colour >> 3) % BOX_COLOURS.length], roughness: 0.7 }), -0.2, 2.62, 0);
+    g.add(g.userData.load);
+  }
   return g;
 }
 
@@ -1364,39 +1513,271 @@ function mobileHopper() {
   return g;
 }
 
+// --- ships' hulls ---------------------------------------------------------------------
+// A real hull, lofted: a flat bottom turning up round the bilge into straight sides through her
+// middle body; a fine bow, raked at the stem and flared out above the water, rising to the
+// forecastle; a wide transom stern over a run that lifts to the propeller. Painted in the vertex
+// colours: antifouling red below the waterline, the line's colour above it, the deck on top.
+// y = 0 is her waterline, x her length (bow +x), z her breadth.
+const HULL_PAINT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.15, side: THREE.DoubleSide });
+
+function hullGeometry(loa, beam, draught, freeboard, kind, topside, deckColour) {
+  const L = loa;
+  const H = beam / 2;
+  const D = draught;
+  const bowLen = kind === 'roro' ? Math.min(L * 0.14, beam * 1.1) : Math.min(L * 0.24, beam * (kind === 'container' ? 2.1 : 1.6));
+  const sternLen = Math.min(L * 0.14, beam * 1.1);
+  const bowStart = L / 2 - bowLen;
+  const sternStart = -L / 2 + sternLen;
+  const rake = bowLen * 0.3;
+  const sheer = kind === 'roro' ? 0 : Math.min(3, freeboard * 0.3);
+  const deckZ = (x) => freeboard + sheer * THREE.MathUtils.smoothstep(x, bowStart - 10, L / 2);
+  const smooth = THREE.MathUtils.smoothstep;
+  // How much of her half-breadth she has at (x, z).
+  const width = (x, z, top) => {
+    const zn = THREE.MathUtils.clamp((z + D) / (D + top), 0, 1);
+    let w = 1;
+    if (x > bowStart) {
+      const stem = L / 2 - rake * (1 - zn) * (1 - zn);
+      const f = THREE.MathUtils.clamp((x - bowStart) / Math.max(stem - bowStart, 1), 0, 1);
+      w *= 1 - Math.pow(f, 1.25 + 1.8 * zn);
+    }
+    if (x < sternStart) {
+      const g = THREE.MathUtils.clamp((sternStart - x) / sternLen, 0, 1);
+      w *= 1 - 0.92 * Math.pow(g, 1.3) * (1 - smooth(zn, 0.3, 0.75));
+      w *= 1 - 0.1 * g * g;
+    }
+    return Math.max(w, 0);
+  };
+  // The section: from the keel on her centreline out round the bilge and up to the deck edge.
+  const r = Math.min(H * 0.3, D * 0.6);
+  const section = (top) => {
+    const pts = [[0, -D], [H * 0.5, -D], [H - r, -D]];
+    for (let k = 1; k <= 4; k++) {
+      const a = (k / 4) * Math.PI / 2;
+      pts.push([H - r + r * Math.sin(a), -D + r * (1 - Math.cos(a))]);
+    }
+    pts.push([H, -D * 0.5], [H, 0.4], [H, 0.46], [H, top * 0.5], [H, top]);
+    return pts;
+  };
+  const stations = [];
+  const add = (a, b, n) => { for (let i = 0; i < n; i++) stations.push(a + (b - a) * (i / n)); };
+  add(-L / 2, sternStart, 7);
+  add(sternStart, bowStart, Math.max(4, Math.round((bowStart - sternStart) / 30)));
+  add(bowStart, L / 2, 16);
+  stations.push(L / 2);
+  const pos = [];
+  const col = [];
+  const idx = [];
+  const red = new THREE.Color(0x7d2219);
+  const tops = new THREE.Color(topside);
+  const deckC = new THREE.Color(deckColour);
+  const paint = (z) => (z < 0.42 ? red : tops);
+  const M = section(1).length;
+  const R = 2 * M - 1;
+  for (const x of stations) {
+    const top = deckZ(x);
+    const sec = section(top);
+    const ring = [];
+    for (let j = M - 1; j >= 1; j--) ring.push([-sec[j][0], sec[j][1]]);
+    for (let j = 0; j < M; j++) ring.push([sec[j][0], sec[j][1]]);
+    for (const [y, z] of ring.map(([b, h]) => [h, b])) {
+      const w = width(x, y, top);
+      pos.push(x, y, z * w);
+      const c = paint(y);
+      col.push(c.r, c.g, c.b);
+    }
+  }
+  for (let i = 0; i + 1 < stations.length; i++) {
+    for (let j = 0; j + 1 < R; j++) {
+      const a = i * R + j, b = (i + 1) * R + j;
+      idx.push(a, b, b + 1, a, b + 1, a + 1);
+    }
+  }
+  // The deck, from edge to edge at every station.
+  const deckAt = pos.length / 3;
+  for (const x of stations) {
+    const top = deckZ(x);
+    const w = width(x, top, top) * H;
+    pos.push(x, top, -w, x, top, w);
+    col.push(deckC.r, deckC.g, deckC.b, deckC.r, deckC.g, deckC.b);
+  }
+  for (let i = 0; i + 1 < stations.length; i++) {
+    const a = deckAt + 2 * i;
+    idx.push(a, a + 1, a + 3, a, a + 3, a + 2);
+  }
+  // The transom: her stern closed off, a fan from its middle.
+  const sternAt = pos.length / 3;
+  pos.push(-L / 2, freeboard * 0.5, 0);
+  col.push(tops.r, tops.g, tops.b);
+  for (let j = 0; j < R; j++) {
+    pos.push(pos[j * 3], pos[j * 3 + 1], pos[j * 3 + 2]);
+    const c = paint(pos[j * 3 + 1]);
+    col.push(c.r, c.g, c.b);
+  }
+  for (let j = 0; j + 1 < R; j++) idx.push(sternAt, sternAt + 1 + j, sternAt + 2 + j);
+  idx.push(sternAt, sternAt + R, sternAt + 1);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return { geo, bowStart, bowLen, deckZ, width: (x, z) => width(x, z, deckZ(x)) * H };
+}
+
+// The windows of a ship's accommodation: a bay of wall with a window in it, 3 m wide and a deck
+// (2.8 m) high, repeated over each face; and the same lit from inside, for the night.
+let HOUSE_TEXTURES = null;
+function houseTextures() {
+  if (HOUSE_TEXTURES || typeof document === 'undefined') return HOUSE_TEXTURES;
+  const make = (wall, glass) => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const x = c.getContext('2d');
+    x.fillStyle = wall;
+    x.fillRect(0, 0, 64, 64);
+    x.fillStyle = glass;
+    x.fillRect(12, 10, 40, 22);
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = 4;
+    return t;
+  };
+  const map = make('#ecebe6', '#27313b');
+  map.colorSpace = THREE.SRGBColorSpace;
+  HOUSE_TEXTURES = { map, glow: make('#000000', '#ffd59a') };
+  Object.assign(SHIP_HOUSE, { map, emissiveMap: HOUSE_TEXTURES.glow });
+  SHIP_HOUSE.color.setHex(0xffffff);
+  SHIP_HOUSE.emissive.setHex(0xffffff);
+  SHIP_HOUSE.needsUpdate = true;
+  return HOUSE_TEXTURES;
+}
+
+// A box for her accommodation, its faces mapped so the windows come out the right size on any box.
+function houseBox(w, h, d, mat, x, y, z) {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const uv = geo.attributes.uv;
+  for (let f = 0; f < 6; f++) {
+    for (let k = 0; k < 4; k++) {
+      const i = f * 4 + k;
+      if (f === 2 || f === 3) { uv.setXY(i, 0.02, 0.02); continue; }
+      const across = f < 2 ? d : w;
+      uv.setXY(i, uv.getX(i) * Math.max(1, Math.round(across / 3)), uv.getY(i) * Math.max(1, Math.round(h / 2.8)));
+    }
+  }
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = true;
+  return m;
+}
+
+// The fixed parts of a ship, a tug or a crane, merged into one mesh per material: a detailed ship
+// costs a handful of draw calls rather than dozens. Parts something else keeps hold of (named in
+// userData: her stacks, her flag) and anything moved on its own (groups, instanced meshes) stay.
+function mergeStatic(group) {
+  const kept = new Set(Object.values(group.userData).filter((v) => v && v.isObject3D));
+  const byMat = new Map();
+  for (const m of group.children) {
+    if (!m.isMesh || m.isInstancedMesh || kept.has(m) || Array.isArray(m.material) || m.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender) continue;
+    if (!byMat.has(m.material)) byMat.set(m.material, []);
+    byMat.get(m.material).push(m);
+  }
+  for (const [mat, list] of byMat) {
+    if (list.length < 2) continue;
+    try {
+      const geos = list.map((m) => {
+        m.updateMatrix();
+        const geo = (m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone()).applyMatrix4(m.matrix);
+        for (const key of Object.keys(geo.attributes)) if (!['position', 'normal', 'uv', 'color'].includes(key)) geo.deleteAttribute(key);
+        return geo;
+      });
+      const merged = mergeGeometries(geos);
+      if (!merged) continue;
+      const mesh = new THREE.Mesh(merged, mat);
+      mesh.castShadow = list.some((m) => m.castShadow);
+      mesh.receiveShadow = list.some((m) => m.receiveShadow);
+      for (const m of list) group.remove(m);
+      group.add(mesh);
+    } catch (e) {
+      // parts that cannot be merged are left as they are
+    }
+  }
+  return group;
+}
+
+// The same pick every time for the same ship (her size and flag), without drawing from the scene's rng.
+function pickFor(list, loa, beam, salt) {
+  const v = Math.sin(loa * 12.9898 + beam * 78.233 + salt * 37.719) * 43758.5453;
+  return list[Math.floor((v - Math.floor(v)) * list.length)];
+}
+
+// Ships and tugs ride the sea: their parts sit in an inner group that heaves, rolls and pitches
+// with the waves (marinetwin.js moves it each frame), while the outer group is placed and turned
+// by whoever sails her. The sea follows `afloat` for her wake.
+function floatBody(g, loa, beam) {
+  const body = new THREE.Group();
+  body.name = 'afloat';
+  while (g.children.length) body.add(g.children[0]);
+  g.add(body);
+  g.userData.body = body;
+  g.userData.afloat = { loa, beam, phase: (loa * 0.37 + beam * 1.3) % (2 * Math.PI) };
+  return g;
+}
+
 // A ship of a type, her length, beam and draught; `flag` is the code of the flag she flies.
 function ship(type, loa, beam, draught, rng, flag = 'PA') {
   const g = new THREE.Group();
   const kind = /bulk/i.test(type) ? 'bulk' : /ro-?ro|car carrier|vehicle/i.test(type) ? 'roro' : /container/i.test(type) ? 'container' : 'general';
   const depth = kind === 'roro' ? 30 : draught + 10;
   const freeboard = depth - draught;
-  // The hull: a box with a pointed bow, red below the waterline.
-  const shape = new THREE.Shape();
-  shape.moveTo(-loa / 2, -beam / 2);
-  shape.lineTo(loa / 2 - beam * 1.2, -beam / 2);
-  shape.quadraticCurveTo(loa / 2, -beam / 4, loa / 2, 0);
-  shape.quadraticCurveTo(loa / 2, beam / 4, loa / 2 - beam * 1.2, beam / 2);
-  shape.lineTo(-loa / 2, beam / 2);
-  shape.closePath();
-  const hullGeo = new THREE.ExtrudeGeometry(shape, { depth: freeboard, bevelEnabled: false });
-  hullGeo.rotateX(-Math.PI / 2);
-  const hull = new THREE.Mesh(hullGeo, kind === 'roro' ? REAL.white : REAL.hull);
+  // The hull (hullGeometry), in her line's colours.
+  const topsides = {
+    container: [0x1f2c44, 0x14181d, 0x2f3d4c, 0x0e3a5c, 0x6b1d1d, 0x23402e, 0x3c4a55],
+    bulk: [0x14181d, 0x5a1a17, 0x1f2c44, 0x2f3a32, 0x3a3f44],
+    general: [0x1e4d2b, 0x1f2c44, 0x3c4a55, 0x8a1c1c, 0x14181d, 0x274c77],
+    roro: [0xe8e8e4, 0xdedfe0, 0x2b3a55, 0x1f2c44],
+  }[kind];
+  const deckPaint = pickFor([0x5b2b24, 0x4a5a48, 0x6a6e70, 0x7a3a2a], loa, beam, 2);
+  const shaped = hullGeometry(loa, beam, draught, freeboard, kind, pickFor(topsides, loa, beam, 1), deckPaint);
+  const hull = new THREE.Mesh(shaped.geo, HULL_PAINT);
   hull.castShadow = hull.receiveShadow = true;
   g.add(hull);
-  const belowGeo = new THREE.ExtrudeGeometry(shape, { depth: draught, bevelEnabled: false });
-  belowGeo.rotateX(-Math.PI / 2);
-  const below = new THREE.Mesh(belowGeo, REAL.antifouling);
-  below.position.y = -draught;
-  g.add(below);
+  // Her bulbous bow, under the water at the foot of the stem.
+  if (loa > 90) {
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 10), REAL.antifouling);
+    bulb.scale.set(beam * 0.32, draught * 0.3, beam * 0.11);
+    bulb.position.set(loa / 2 - shaped.bowLen * 0.3 * 0.35, -draught * 0.55, 0);
+    g.add(bulb);
+  }
   const deck = freeboard;
+  const cargoEnd = shaped.bowStart + shaped.bowLen * 0.3;     // forward of here the bow is too fine for cargo
   // The accommodation and bridge, aft (forward on a car carrier); on a container ship tall
   // enough for the bridge to see over the boxes on deck, with bridge wings out to her sides.
   const houseX = kind === 'roro' ? loa / 2 - beam * 1.4 : -loa / 2 + 18;
   const houseH = kind === 'container' ? 24 : 16;
-  g.add(box(14, houseH, beam * 0.9, SHIP_HOUSE, houseX, deck + houseH / 2, 0));
-  g.add(box(4, 1.4, beam * 0.92, REAL.glass, houseX + 7.2, deck + houseH - 2, 0));
-  g.add(box(5, 0.6, beam, SHIP_HOUSE, houseX + 4.5, deck + houseH - 2.9, 0));
-  g.add(cylinder(2.2, 8, REAL.crane, houseX - 4, deck + houseH + 4, 0));
+  houseTextures();
+  const houseB = Math.min(beam * 0.9, shaped.width(houseX, deck) * 2 - 1);
+  g.add(houseBox(14, houseH, houseB, SHIP_HOUSE, houseX, deck + houseH / 2, 0));
+  // The wheelhouse on top, a little narrower, glazed all round, with the bridge wings out to her sides.
+  g.add(houseBox(9, 3, houseB * 0.8, REAL.white, houseX + 1.5, deck + houseH + 1.5, 0));
+  g.add(box(4, 1.4, houseB * 1.02, REAL.glass, houseX + 7.2, deck + houseH - 2, 0));
+  g.add(box(9.2, 1.3, houseB * 0.82, REAL.glass, houseX + 1.5, deck + houseH + 1.8, 0));
+  g.add(box(5, 0.6, beam, REAL.white, houseX + 4.5, deck + houseH - 2.9, 0));
+  // Her funnel behind it, in the line's colour with a black top; the mast and radar on the wheelhouse.
+  const funnelPaint = new THREE.MeshStandardMaterial({ color: pickFor([0xd32f2f, 0x1565c0, 0xf9a825, 0x2e7d32, 0xeeeeee, 0x0d47a1, 0xef6c00], loa, beam, 3), roughness: 0.5 });
+  const funnel = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.1, 9, 18), funnelPaint);
+  funnel.scale.z = Math.min(1.6, beam / 14);
+  funnel.position.set(houseX - 4, deck + houseH + 4.5, 0);
+  funnel.castShadow = true;
+  g.add(funnel);
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(2.62, 2.62, 1.4, 18), REAL.rubber);
+  cap.scale.z = funnel.scale.z;
+  cap.position.set(houseX - 4, deck + houseH + 8.4, 0);
+  g.add(cap);
+  g.add(cylinder(0.25, 7, REAL.white, houseX + 2, deck + houseH + 6.5, 0, 6));
+  g.add(box(0.4, 0.3, 5, REAL.rubber, houseX + 2, deck + houseH + 8.5, 0));
+  // Her forecastle: the windlasses, and a mast with her forward light.
+  for (const z of [-beam * 0.18, beam * 0.18]) g.add(box(2.4, 1.4, 1.8, REAL.steel, shaped.bowStart + shaped.bowLen * 0.45, shaped.deckZ(loa / 2) + 0.7, z));
   // Where the officer of the watch stands, looking forward through the windows (the Bridge camera).
   g.userData.bridge = new THREE.Vector3(houseX + 7.8, deck + houseH - 1.6, 0);
   // Her flag on the ensign staff at the stern.
@@ -1404,8 +1785,18 @@ function ship(type, loa, beam, draught, rng, flag = 'PA') {
   const lights = [];
   if (kind === 'container') {
     const blocks = [];
-    for (let x = houseX + 14; x < loa / 2 - beam; x += 13.2 * 3 + 2) {
-      blocks.push({ x, y: deck, z: -beam / 2 + 1.5, bays: 3, rows: Math.floor((beam - 2) / 2.6), tiers: 6 });
+    const rows = Math.floor((beam - 2) / 2.6);
+    const hatch = new THREE.MeshStandardMaterial({ color: 0x4a5258, roughness: 0.7, metalness: 0.3 });
+    // Blocks of three bays from the house forward, into the bow as far as it is wide enough, fewer
+    // rows across where it narrows and fewer tiers in the last block, as a real ship is stowed.
+    for (let x = houseX + 14; x + 13.2 * 3 < shaped.bowStart + shaped.bowLen * 0.7; x += 13.2 * 3 + 2) {
+      const n = Math.min(rows, Math.floor((2 * shaped.width(x + 32, deck) - 2) / 2.6));
+      if (n < 4) break;
+      const fine = x + 13.2 * 3 > cargoEnd;
+      blocks.push({ x, y: deck + 1.1, z: -(n - 1) * 1.3, bays: 3, rows: n, tiers: fine ? 4 : 6 });
+      // The hatch covers under each block, and a lashing bridge at its after end.
+      g.add(box(38.4, 1.1, n * 2.6 + 0.6, hatch, x + 12.6, deck + 0.55, 0));
+      g.add(box(1, 7, beam * 0.9, REAL.yellow, x - 7, deck + 3.5, 0));
     }
     g.userData.stacks = containerStacks(blocks, rng, true);
     g.add(g.userData.stacks);
@@ -1413,7 +1804,7 @@ function ship(type, loa, beam, draught, rng, flag = 'PA') {
     if (/geared/i.test(type)) {
       // Her own cranes on the centreline between the hatches, each with a grab on its hoist.
       const gear = [];
-      for (let x = houseX + 33; x < loa / 2 - beam - 10; x += 52) {
+      for (let x = houseX + 33; x < cargoEnd - 10; x += 52) {
         const ped = cylinder(1.3, 7, REAL.crane, x, deck + 3.5, 0);
         g.add(ped);
         const pivot = new THREE.Group();
@@ -1443,7 +1834,7 @@ function ship(type, loa, beam, draught, rng, flag = 'PA') {
       }
       g.userData.gear = gear;
     }
-    for (let x = houseX + 20; x < loa / 2 - beam; x += 26) {
+    for (let x = houseX + 20; x + 8 < cargoEnd; x += 26) {
       g.add(box(16, 1.6, beam * 0.6, kind === 'bulk' ? REAL.hull : REAL.shed, x, deck + 0.8, 0));
       if (kind === 'general') {
         const post = cylinder(0.8, 18, REAL.yellow, x + 11, deck + 9, beam * 0.3);
@@ -1455,7 +1846,10 @@ function ship(type, loa, beam, draught, rng, flag = 'PA') {
     }
   } else {
     // A car carrier: tall slab sides, and the stern ramp let down to the quay.
-    g.add(box(loa * 0.86, 4, beam, REAL.white, -loa * 0.04, deck + 2, 0));
+    const slabEnd = shaped.bowStart;
+    g.add(box(slabEnd + loa / 2 - 2, 4, beam, REAL.white, (slabEnd - loa / 2 + 2) / 2, deck + 2, 0));
+    // Rows of small vents along her slab sides.
+    for (const z of [-beam / 2 - 0.05, beam / 2 + 0.05]) g.add(box(slabEnd + loa / 2 - 30, 0.6, 0.1, REAL.steel, (slabEnd - loa / 2 + 28) / 2, deck - 3, z));
     const ramp = box(8, 0.6, 32, REAL.steel, -loa / 2 + 18, 2.5, beam / 2 + 14);
     ramp.rotation.x = -0.14;
     g.add(ramp);
@@ -1465,7 +1859,7 @@ function ship(type, loa, beam, draught, rng, flag = 'PA') {
   // throw on deck and on the water, and the navigation lights. All on at night, power cut or not.
   const lampHeight = kind === 'container' ? deck + 19 : kind === 'roro' ? deck + 6 : deck + 12;
   const spots = [];
-  for (let x = -loa / 2 + 24; x < loa / 2 - beam; x += 36) for (const z of [-beam / 2 + 0.6, beam / 2 - 0.6]) spots.push([x, z]);
+  for (let x = -loa / 2 + 24; x < cargoEnd; x += 36) { const e = shaped.width(x, deck) - 0.6; spots.push([x, -e], [x, e]); }
   const many = (geo, mat, n, place) => {
     const im = new THREE.InstancedMesh(geo, mat, n);
     const m4 = new THREE.Matrix4();
@@ -1494,7 +1888,31 @@ function ship(type, loa, beam, draught, rng, flag = 'PA') {
   g.userData.kind = kind;
   g.userData.draught = draught;
   Object.assign(g.userData, { loa, beam, deck });
-  return g;
+  return floatBody(mergeStatic(g), loa, beam);
+}
+
+// A harbour tug: a short, beamy red hull with a black rubber fender round her bow, a white
+// two-tier house well forward with glass all round, her mast, and the towing winch aft.
+const TUG_RED = new THREE.MeshStandardMaterial({ color: 0xc62828, roughness: 0.5 });
+function tug() {
+  const g = new THREE.Group();
+  const shaped = hullGeometry(28, 10, 3.6, 2.6, 'general', 0xb3201f, 0x4b4f52);
+  const hull = new THREE.Mesh(shaped.geo, HULL_PAINT);
+  hull.castShadow = true;
+  g.add(hull);
+  g.add(box(3, 1.6, 7, REAL.rubber, 12.4, 2.2, 0));                 // bow fender
+  for (const z of [-5.05, 5.05]) g.add(box(20, 0.9, 0.4, REAL.rubber, -1.5, 2.2, z));
+  g.add(box(10, 3, 7.4, REAL.white, 2.5, 4.1, 0));
+  g.add(box(6, 2.4, 6.2, REAL.white, 3.5, 6.8, 0));
+  g.add(box(6.2, 1.1, 6.4, REAL.glass, 3.5, 7.1, 0));
+  g.add(box(10.2, 0.9, 7.6, REAL.glass, 2.5, 4.6, 0));
+  g.add(cylinder(0.2, 5, REAL.steel, 3.5, 10.4, 0, 6));
+  for (const z of [-1.6, 1.6]) g.add(cylinder(0.55, 3.2, TUG_RED, -2.5, 5.2, z, 10));   // exhaust stacks
+  const winch = cylinder(1.1, 3.6, REAL.steel, -8, 3.6, 0, 12);
+  winch.rotation.x = Math.PI / 2;
+  g.add(winch);
+  g.traverse((m) => { if (m.isMesh) m.castShadow = true; });
+  return floatBody(mergeStatic(g), 28, 10);
 }
 
 function mastLight(height) {
@@ -2292,12 +2710,9 @@ async function main() {
   scene.add(sunLight, sunLight.target);
   const hemi = new THREE.HemisphereLight(0xcfe3ff, 0x5a5040, 0.6);
   scene.add(hemi);
-  const water = new Water(new THREE.PlaneGeometry(12000, 12000), {
-    textureWidth: 512, textureHeight: 512, waterNormals: waterNormals(), sunDirection: new THREE.Vector3(),
-    sunColor: 0xffffff, waterColor: 0x0f3b4f, distortionScale: 2.2, fog: false,
-  });
-  water.rotation.x = -Math.PI / 2;
-  water.material.uniforms.size.value = 6;
+  // The sea (marinetwin-sea.js): shaded from the sky and the sun, with swell, foam and wakes, in
+  // one pass (no mirror of the scene, which doubled the cost of a big model's view).
+  const water = makeSea(THREE, { size: 58000, normals: waterNormals() });
   scene.add(water);
   const stars = new THREE.Points(
     new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(
@@ -2350,6 +2765,9 @@ async function main() {
   const rng = makeRng(twin.asset.id * 7919);
   const site = terminal(scene, frame, twin, rng, quay);
   tagSite(site, twin);
+  // The quay's face, where the sea slaps against it (the foam along it).
+  water.setQuay(site.quay ? site.quay.legs.map((l) => [l.a, l.b])
+    : [[[frame.minX, frame.fenderFace], [frame.maxX, frame.fenderFace]]]);
   const dressOnly = site.dress;
   site.dress = (b, use) => { dressOnly(b, use); tagSite(site, twin); };
   let vessel = null;
@@ -2534,8 +2952,19 @@ async function main() {
   sky.material.uniforms.rayleigh.value = 1.6;
   sky.material.uniforms.mieCoefficient.value = 0.004;
   sky.material.uniforms.mieDirectionalG.value = 0.8;
+  // The waves run the way the wind blows (it is named for where it comes from), in the scene's frame.
+  {
+    const az = THREE.MathUtils.degToRad((wind.dir || 0) + 180);
+    const [east, north] = [Math.sin(az), Math.cos(az)];
+    const mx = east * Math.cos(theta) + north * Math.sin(theta);
+    const my = -east * Math.sin(theta) + north * Math.cos(theta);
+    const [wx, wz] = turned([mx, -my], turn);
+    water.material.uniforms.wind.value.set(wx, wz);
+    water.material.uniforms.hs.value = hs;
+  }
 
   let lastEnv = -99;
+  let lastHaze = -99;
   let power = true;
   let clock = null;                      // the live player's clock, when it runs one
   function setTime() {
@@ -2550,7 +2979,6 @@ async function main() {
     const [sx, sz] = turned([mx, -my], turn);
     const dir = new THREE.Vector3(sx, Math.sin(alt), sz).normalize();
     sky.material.uniforms.sunPosition.value.copy(dir);
-    water.material.uniforms.sunDirection.value.copy(dir).normalize();
     const day = THREE.MathUtils.clamp((Math.sin(alt) + 0.1) / 0.35, 0, 1);
     const centre = new THREE.Vector3((frame.minX + frame.maxX) / 2, frame.top, frame.front + 60);
     sunLight.position.copy(centre).addScaledVector(dir.y > 0 ? dir : new THREE.Vector3(0.3, 1, 0.2).normalize(), 1200);
@@ -2569,14 +2997,18 @@ async function main() {
     SHIP_LAMP.emissiveIntensity = night ? 4 : 0;
     SHIP_HOUSE.emissiveIntensity = night ? 1 : 0;      // her accommodation lit from inside
     SHIP_GLOW.visible = night;
+    VEH_LAMP.color.setScalar(night ? 4 : 0.6);
     for (const m of Object.values(NAV)) m.visible = night;
     REAL.glass.emissive.setHex(night ? 0x665533 : 0x000000);
-    water.material.uniforms.waterColor.value.setHex(day > 0.3 ? 0x0f3b4f : 0x041018);
+    water.setDay(day, dir);
+    // Harbour water: green-blue and a little turbid by day, near black at night.
+    water.material.uniforms.waterColor.value.setHex(0x0d3a44).lerp(new THREE.Color(0x020a10), 1 - day);
     const tide = tideAt(when);
     water.position.y = tide;
     if (vessel) vessel.position.y = tide;
     for (const b of site.berths) if (b.ship && !LIVE) b.ship.position.y = tide;
-    if (Math.abs(day - lastEnv) > 0.08) {
+    const haze = sky.material.uniforms.turbidity.value;
+    if (Math.abs(day - lastEnv) > 0.08 || Math.abs(haze - lastHaze) > 0.5) {
       // Reflections from the sky as it is now.
       if (envTarget) envTarget.dispose();
       const envScene = new THREE.Scene();
@@ -2585,6 +3017,8 @@ async function main() {
       scene.environment = envTarget.texture;
       scene.environmentIntensity = 0.04 + 0.12 * day;   // the sky is HDR: a little goes a long way
       lastEnv = day;
+      lastHaze = haze;
+      water.setSky(renderer, sky, dir);
     }
     // The reading.
     const local = new Date(when.getTime() + utcOffset * 1000);
@@ -3161,7 +3595,7 @@ async function main() {
     player = await startLive({
       bollards,
       THREE, view, scene, camera, controls, renderer, twin, frame, site, rng, focus, radius, water, sky, sunLight, hemi,
-      ship, vehicle, box, REAL, BOX_COLOURS, berthShipType, shipPose, quayPoint, setFill, yardFill, berthSpot, atSea: seaChecker(site.quay, frame),
+      ship, tug, vehicle, box, REAL, BOX_COLOURS, berthShipType, shipPose, quayPoint, setFill, yardFill, berthSpot, atSea: seaChecker(site.quay, frame),
       flagCode, FLAG_NAMES, follow: startFollow, stopFollow, following: () => follow && follow.object,
       eventArea, eventRain: () => effects.rain(),
       setClock(ms) { clock = ms; setTime(); },
@@ -3192,9 +3626,28 @@ async function main() {
   const ahead = new THREE.Vector3();
   const gearAt = new THREE.Vector3();
   let around = null;                     // the real surroundings, once the map has given them
+  let seaT = 0;
   function animate() {
     const dt = Math.min(timer.getDelta(), 0.1);
-    water.material.uniforms.time.value += dt * 0.6 * (1 + (player ? player.hs : hs));
+    const seaHs = player ? player.hs : hs;
+    water.material.uniforms.time.value += dt;
+    water.material.uniforms.hs.value += (seaHs - water.material.uniforms.hs.value) * Math.min(1, dt);
+    water.track(scene, camera, dt, player ? (player.speed ?? player.pace) : 1);
+    // Every ship and tug rides the waves: heaving, rolling and pitching in her own time (in real
+    // seconds, whatever the playback speed), more for a small boat, less when she is stopped.
+    seaT += dt;
+    const sea = water.material.uniforms.hs.value;
+    for (const o of scene.children) {
+      const f = o.userData.afloat;
+      const body = o.userData.body;
+      if (!f || !body || !o.visible) continue;
+      const small = THREE.MathUtils.clamp(140 / f.loa, 0.5, 4);
+      const k = (0.25 + Math.min(sea, 4)) * (f.speed > 0.3 ? 1 : 0.55);
+      const p = f.phase;
+      body.position.y = k * 0.22 * small * Math.sin(seaT * 0.9 + p);
+      body.rotation.x = k * 0.01 * small * Math.sin(seaT * (0.55 + 0.4 / small) + p * 1.7);
+      body.rotation.z = k * 0.0035 * small * Math.sin(seaT * 0.42 + p * 2.3);
+    }
     if (player) player.tick(dt);
     if (moving) {
       const pace = player ? player.pace : 1;
@@ -3358,7 +3811,6 @@ async function main() {
         if (u.top && u.working) u.top.rotation.y = 0.9 * Math.sin(t * 0.18 + c.position.x);
         if (u.load) u.load.visible = !!u.working && Math.cos(t * 0.18 + c.position.x) > 0;
       }
-      if (vessel) vessel.rotation.x = 0.004 * Math.sin(t * 0.6) * (1 + hs);
       if (around) around.tick(dt * Math.min(pace, 30));
     }
     followShip(dt);

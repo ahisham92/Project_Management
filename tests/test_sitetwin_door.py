@@ -77,3 +77,14 @@ def test_an_account_not_given_sitetwin_is_turned_away(site, mounted):
     answer = theirs.get("/sitetwin/")
     assert answer.status_code == 302 and "not=sitetwin" in answer.headers["Location"]
     assert "SiteTwin" not in text(theirs.get("/"))
+
+
+def test_a_revit_pc_pairs_through_the_door_without_signing_in(site):
+    """Sketch ProMax in Revit pairs with the code the Film tab copies; it has no sign-in here."""
+    sign_in(site)
+    con = site.post("/sitetwin/pc/connect", headers={"X-Requested-With": "fetch"}).get_json()
+    assert con["connect"].startswith("SITETWIN-CONNECT http") and "/sitetwin" in con["connect"]
+    pc = Client(site.application)
+    paired = pc.post("/sitetwin/api/pair", json={"code": con["code"], "name": "PC"})
+    assert paired.status_code == 200 and paired.get_json()["token"].startswith("pc_")
+    assert pc.post("/sitetwin/api/pair", json={"code": "nope-nope", "name": "PC"}).status_code in (400, 404)

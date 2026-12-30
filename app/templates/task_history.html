@@ -31,6 +31,7 @@
       </div>
     </div>
     <div class="card-body flush">
+      <div class="table-scroll">
       <table data-cdt-filter>
         <thead>
           <tr><th>Step</th><th class="right">Worth</th><th class="right">Planned</th><th>State</th></tr>
@@ -50,6 +51,7 @@
           {% endfor %}
         </tbody>
       </table>
+      </div>
     </div>
   </div>
 {% endif %}
@@ -66,6 +68,7 @@
       {{ empty('No submissions recorded yet',
                'A cycle is recorded when the deliverable reaches Code A, or when comments come back.') }}
     {% else %}
+      <div class="table-scroll">
       <table>
         <thead>
           <tr><th>Revision</th><th class="right">Submission planned</th><th>Outcome</th>
@@ -88,6 +91,7 @@
           {% endfor %}
         </tbody>
       </table>
+      </div>
     {% endif %}
   </div>
 </div>
@@ -103,6 +107,7 @@
     {% if not updates %}
       {{ empty('No progress reported yet') }}
     {% else %}
+      <div class="table-scroll">
       <table>
         <thead>
           <tr><th>Data date</th><th class="right">From</th><th class="right">To</th>
@@ -122,6 +127,7 @@
           {% endfor %}
         </tbody>
       </table>
+      </div>
     {% endif %}
   </div>
 </div>

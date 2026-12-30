@@ -132,7 +132,8 @@ def clean_more(given: Any) -> list[dict]:
     """Answers the library adds to a question beyond the master's brackets:
     each {"choice": the words written into the text, "kinds": the kinds of
     specification it is offered in (none: all), "when": a condition as a
-    paragraph's ('' always), "why": where it comes from}."""
+    paragraph's ('' always), "why": where it comes from, "checked": the code
+    clause it was checked against in a code we hold ('' not checked)}."""
     if isinstance(given, str):
         try:
             given = json.loads(given or "[]")
@@ -147,14 +148,17 @@ def clean_more(given: Any) -> list[dict]:
         kinds = [k for k in ([kinds] if isinstance(kinds, str) else kinds) if k in KINDS]
         if choice:
             out.append({"choice": choice, "kinds": kinds, "when": str(c.get("when") or "").strip(),
-                        "why": " ".join(str(c.get("why") or "").split())})
+                        "why": " ".join(str(c.get("why") or "").split()),
+                        "checked": " ".join(str(c.get("checked") or "").split())})
     return out
 
 
-def more_for(q: Mapping[str, Any], extra: list[dict], chosen: Mapping[str, str]) -> dict[str, str]:
-    """The added answers this project is offered, each with where it comes from."""
+def more_for(q: Mapping[str, Any], extra: list[dict], chosen: Mapping[str, str]) -> dict[str, dict]:
+    """The added answers this project is offered, each with where it comes
+    from ("why") and the code clause it was checked against ("checked", '' if
+    it was not checked against a code we hold)."""
     kinds = set(q.get("kinds") or ())
-    return {c["choice"]: c["why"] for c in extra
+    return {c["choice"]: {"why": c["why"], "checked": c.get("checked", "")} for c in extra
             if (not c["kinds"] or not kinds or kinds & set(c["kinds"]))
             and (not c["when"] or specs.applies(c["when"], chosen))}
 
@@ -690,10 +694,10 @@ def asked(sections: Iterable[Mapping[str, Any]], chosen: Mapping[str, str],
         if not q["yes_no"]:
             more = more_for(q, clean_more(defs.get(q["key"], {}).get("more_choices")), chosen)
             said = {same_words(c) for c in q["choices"]}
-            for c, why in more.items():
+            for c, source in more.items():
                 if same_words(c) not in said:
                     q["choices"].append(c)
-                    q["added"][c] = why
+                    q["added"][c] = source
                     said.add(same_words(c))
         # A row for each element the project has; a kind of concrete the master
         # sets apart (self-compacting, mass) that is not an element always has one.

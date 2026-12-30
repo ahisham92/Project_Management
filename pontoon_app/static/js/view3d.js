@@ -9,6 +9,7 @@ import { layoutGeometry } from "../engine/geometry.js";
 const COL = {
   concrete: 0xc9c6bd, deck: 0xb08a5a, float: 0x3b3f45, cube: 0x2a78d6, water: 0x2a78d6, bed: 0xcdb98f,
   steel: 0x5b6470, band: 0xf2c200, boat: 0xf7f7f5, cabin: 0x9fb4c8, gangway: 0xa8adb3, timber: 0x8a6a42, pconcrete: 0xa9a59b,
+  hull: 0x4a5563, frp: 0x2f6f5e, line: 0xe07b24, quay: 0xb9b4a8, jetski: 0xd8392b,
 };
 
 function box(x0, x1, y0, y1, z0, z1, mat) {
@@ -100,6 +101,7 @@ export class View3D {
       bed: std(COL.bed, { roughness: 1 }), steel: std(COL.steel, { metalness: 0.4, roughness: 0.5 }), band: std(COL.band),
       buried: std(COL.steel, { transparent: true, opacity: 0.25 }), boat: std(COL.boat, { roughness: 0.4 }), cabin: std(COL.cabin, { roughness: 0.3 }),
       gangway: std(COL.gangway, { metalness: 0.5, roughness: 0.4 }), timber: std(COL.timber), pconcrete: std(COL.pconcrete),
+      hull: std(COL.hull, { metalness: 0.45, roughness: 0.45 }), frp: std(COL.frp, { roughness: 0.5 }), line: std(COL.line, { roughness: 0.6 }), quay: std(COL.quay, { roughness: 0.95 }), jetski: std(COL.jetski, { roughness: 0.35 }),
     };
   }
 
@@ -132,25 +134,53 @@ export class View3D {
     for (const it of geo.items) {
       if (it.kind === "walkway" || it.kind === "finger") this.pontoon(it, r, M, it.kind === "finger" ? r.floats.finger.sec : r.floats.walkway.sec);
       else if (it.kind === "pile") {
-        const above = new THREE.Mesh(new THREE.CylinderGeometry(it.D / 2, it.D / 2, it.top - it.bed, 24), it.section.kind === "steel" ? M.steel : it.section.kind === "timber" ? M.timber : M.pconcrete);
-        above.rotation.x = Math.PI / 2; above.position.set(it.x, it.y, (it.top + it.bed) / 2); above.castShadow = true;
-        const below = new THREE.Mesh(new THREE.CylinderGeometry(it.D / 2, it.D / 2, it.bed - it.toe, 16), M.buried);
-        below.rotation.x = Math.PI / 2; below.position.set(it.x, it.y, (it.bed + it.toe) / 2);
-        const band = new THREE.Mesh(new THREE.CylinderGeometry(it.D / 2 + 0.01, it.D / 2 + 0.01, 0.3, 24), M.band);
-        band.rotation.x = Math.PI / 2; band.position.set(it.x, it.y, it.top - 0.45);
-        this.world.add(above, below, band);
+        this.pile(it, M);
       } else if (it.kind === "guide") {
         this.world.add(box(it.x0, it.x1, it.y0, it.y1, it.z0, it.z1, M.steel));
       } else if (it.kind === "chain") {
         const curve = new THREE.CatmullRomCurve3(it.pts.map(([x, y, z]) => new THREE.Vector3(x, y, z)));
-        const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 48, Math.max(0.03, it.d / 1000), 6, false), M.steel);
-        this.world.add(tube);
+        this.world.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 48, Math.max(0.03, it.d / 1000), 6, false), M.steel));
+      } else if (it.kind === "line") {
+        const [a, b] = it.pts;
+        this.world.add(strut(a, b, Math.max(0.05, it.d / 1000), M.line));
+        this.world.add(strut(it.riser[0], it.riser[1], Math.max(0.03, it.chainD / 1000), M.steel));
+      } else if (it.kind === "arm") {
+        const v = new THREE.Vector3(it.p1[0] - it.p0[0], it.p1[1] - it.p0[1], it.p1[2] - it.p0[2]), len = v.length(), rad = Math.max(0.05, (it.d || 168) / 2000);
+        const m = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad, len, 16), M.steel);
+        m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), v.normalize());
+        m.position.set((it.p0[0] + it.p1[0]) / 2, (it.p0[1] + it.p1[1]) / 2, (it.p0[2] + it.p1[2]) / 2);
+        m.castShadow = true;
+        this.world.add(m);
+        for (const q of [it.p0, it.p1]) this.world.add(box(q[0] - 0.12, q[0] + 0.12, q[1] - 0.12, q[1] + 0.12, q[2] - 0.12, q[2] + 0.12, M.band));
+      } else if (it.kind === "quay") {
+        this.world.add(box(it.x0, it.x1, it.y0, it.y1, it.z0, it.z1, M.quay));
       } else if (it.kind === "anchor") {
-        const a = it.side / 2;
-        this.world.add(box(it.x - a, it.x + a, it.y - a, it.y + a, it.z, it.z + it.side, M.pconcrete));
+        if (it.anchorKind === "screw") {
+          const Dh = it.screw?.Dh || it.side || 0.4, depth = it.screw?.z1 || 3;
+          const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, depth, 8), M.buried);
+          shaft.rotation.x = Math.PI / 2; shaft.position.set(it.x, it.y, it.z - depth / 2);
+          const helix = new THREE.Mesh(new THREE.CylinderGeometry(Dh / 2, Dh / 2, 0.03, 24), M.buried);
+          helix.rotation.x = Math.PI / 2; helix.position.set(it.x, it.y, it.z - depth + 0.3);
+          this.world.add(shaft, helix, box(it.x - 0.1, it.x + 0.1, it.y - 0.1, it.y + 0.1, it.z, it.z + 0.25, M.steel));
+        } else if (it.anchorKind === "drag") {
+          const a = Math.max(0.4, it.side / 2);
+          this.world.add(box(it.x - a, it.x + a, it.y - a * 0.7, it.y + a * 0.7, it.z, it.z + 0.08, M.steel));
+        } else {
+          const a = it.side / 2;
+          this.world.add(box(it.x - a, it.x + a, it.y - a, it.y + a, it.z, it.z + it.side, M.pconcrete));
+        }
       } else if (it.kind === "boat") {
+        if (it.jetski) {
+          const h = hull(it.L, it.B, 0.55, M.jetski);
+          h.rotation.z = it.rot; h.position.set(it.xc, it.yc, it.z);
+          h.castShadow = true;
+          const seat = box(-it.L * 0.3, it.L * 0.05, -it.B * 0.18, it.B * 0.18, 0, 0.25, M.float);
+          seat.position.z = 0.6; h.add(seat);
+          this.world.add(h);
+          continue;
+        }
         const h = hull(it.L, it.B, it.motor ? 1.4 : 1.1, M.boat);
-        h.rotation.z = it.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+        h.rotation.z = it.rot ?? (it.dir > 0 ? Math.PI / 2 : -Math.PI / 2);
         h.position.set(it.xc, it.yc, it.z - it.draught);
         h.castShadow = true;
         const cab = box(-it.L * 0.25, it.L * 0.12, -it.B * 0.32, it.B * 0.32, 0, it.motor ? 1.3 : 0.7, M.cabin);
@@ -164,21 +194,37 @@ export class View3D {
         }
         this.world.add(h);
       } else if (it.kind === "gangway") {
-        const len = Math.hypot(it.x1 - it.x0, it.z1 - it.z0), ang = Math.atan2(it.z1 - it.z0, it.x1 - it.x0);
-        const g = new THREE.Group();
+        const run = it.run ?? it.x1 - it.x0, len = Math.hypot(run, it.z1 - it.z0), ang = Math.atan2(it.z1 - it.z0, run);
+        const g = new THREE.Group(), tilt = new THREE.Group();
         const W = r.gangwayDesign, tr = W?.truss, yc = (W ? W.w : it.w + 0.1) / 2;
-        g.add(box(0, len, -yc, yc, -0.02 - (W ? W.plank.d / 1000 : 0.04), -0.02, M.deck));
+        tilt.add(box(0, len, -yc, yc, -0.02 - (W ? W.plank.d / 1000 : 0.04), -0.02, M.deck));
+        const beams = () => { for (let i = 0; i <= W.n; i++) tilt.add(strut([i * W.a * (len / W.L), -yc, -0.04 - W.sel.beam[0] / 2000], [i * W.a * (len / W.L), yc, -0.04 - W.sel.beam[0] / 2000], W.sel.beam[1] / 1000, M.gangway)); };
         if (tr) {
           const sc = len / W.L, size = (grp) => (W.sel[grp === "top" || grp === "bottom" ? "chord" : grp === "post" ? "post" : "diag"][1]) / 1000;
           for (const s of [-1, 1]) for (const m of tr.mem) {
             const [xi, zi] = tr.nodes[m.i], [xj, zj] = tr.nodes[m.j];
-            g.add(strut([xi * sc, s * yc, zi], [xj * sc, s * yc, zj], size(m.g), M.gangway));
+            tilt.add(strut([xi * sc, s * yc, zi], [xj * sc, s * yc, zj], size(m.g), M.gangway));
           }
-          for (let i = 0; i <= W.n; i++) g.add(strut([i * W.a * sc, -yc, -0.04 - W.sel.beam[0] / 2000], [i * W.a * sc, yc, -0.04 - W.sel.beam[0] / 2000], W.sel.beam[1] / 1000, M.gangway));
-        } else for (const s of [-1, 1]) g.add(box(0, len, s * yc - 0.025, s * yc + 0.025, 0, 1.0, M.gangway));
-        g.position.set(it.x0, it.y || 0, it.z0); g.rotation.y = -ang;
+          beams();
+        } else if (W?.type === "beam") {
+          // beam gangway: two RHS stringers under the deck edges, posts and a handrail each side
+          const [sh, sb] = W.sel.stringer, rail = W.beam.rail, sc = len / W.L, pz = W.sel.post[0] / 1000;
+          for (const s of [-1, 1]) {
+            tilt.add(box(0, len, s * yc - sb / 2000, s * yc + sb / 2000, -0.04 - sh / 1000, -0.04, M.gangway));
+            tilt.add(strut([0, s * yc, rail], [len, s * yc, rail], 0.05, M.gangway));
+            for (let i = 0; i <= W.n; i++) tilt.add(strut([i * W.a * sc, s * yc, -0.04], [i * W.a * sc, s * yc, rail], pz, M.gangway));
+          }
+          beams();
+        } else for (const s of [-1, 1]) tilt.add(box(0, len, s * yc - 0.025, s * yc + 0.025, 0, 1.0, M.gangway));
+        tilt.rotation.y = -ang;
+        g.add(tilt);
+        const ux = it.ux ?? 1, uy = it.uy || 0;
+        g.rotation.z = Math.atan2(uy, ux);
+        g.position.set(it.x0, it.y || 0, it.z0);
         this.world.add(g);
-        this.world.add(box(it.x0 - 4, it.x0, (it.y || 0) - 3, (it.y || 0) + 3, it.z0 - 2, it.z0, M.pconcrete));
+        // shore abutment behind the hinge
+        const bx = it.x0 - ux * 2, by = (it.y || 0) - uy * 2, hx = Math.abs(ux) * 2 + Math.abs(uy) * 3, hy = Math.abs(uy) * 2 + Math.abs(ux) * 3;
+        this.world.add(box(bx - hx, bx + hx, by - hy, by + hy, it.z0 - 2, it.z0, M.pconcrete));
       }
     }
     this.fit(geo.extent, `layout:${r.layout.shape}:${r.layout.arms}:${r.layout.walkLen}:${r.layout.fingerL}`, geo.level);
@@ -187,8 +233,37 @@ export class View3D {
 
   pontoon(it, r, M, sec) {
     const type = it.landingKind === "concrete" || (it.kind === "finger" && r.project.type === "attenuator") ? "concrete" : r.project.type;
-    const alongY = it.kind === "finger" || it.along === "y";
+    const alongY = it.along ? it.along === "y" : it.kind === "finger";
     const P = sec.parts;
+    if (type === "steel" && P.form === "tubes") {
+      // steel tube floats along the module, a steel frame on them, and the deck
+      const len = alongY ? it.y1 - it.y0 : it.x1 - it.x0, cx = (it.x0 + it.x1) / 2, cy = (it.y0 + it.y1) / 2;
+      const R = P.Dt / 2;
+      for (const yc of P.ys) {
+        const tube = new THREE.Mesh(new THREE.CylinderGeometry(R, R, len - 0.1, 24), M.hull);
+        if (alongY) tube.position.set(cx + (yc * (it.x1 - it.x0)) / P.B, cy, it.z0 + R);
+        else { tube.rotation.z = Math.PI / 2; tube.position.set(cx, cy + (yc * (it.y1 - it.y0)) / P.B, it.z0 + R); }
+        tube.castShadow = true;
+        this.world.add(tube);
+      }
+      this.world.add(box(it.x0, it.x1, it.y0, it.y1, it.z0 + P.Dt, it.z1 - P.deckT, M.steel));
+      this.world.add(box(it.x0, it.x1, it.y0, it.y1, it.z1 - P.deckT, it.z1, P.deckType === "concrete" ? M.concrete : M.deck));
+      return;
+    }
+    if (type === "steel") {
+      // welded steel box, painted, with a non-slip deck coat and timber rubbing strips
+      this.world.add(box(it.x0, it.x1, it.y0, it.y1, it.z0, it.z1 - 0.01, M.hull));
+      this.world.add(box(it.x0, it.x1, it.y0, it.y1, it.z1 - 0.01, it.z1, M.steel));
+      const t = 0.1;
+      if (alongY) {
+        this.world.add(box(it.x0 - t, it.x0, it.y0, it.y1, it.z1 - 0.3, it.z1 - 0.05, M.timber));
+        this.world.add(box(it.x1, it.x1 + t, it.y0, it.y1, it.z1 - 0.3, it.z1 - 0.05, M.timber));
+      } else {
+        this.world.add(box(it.x0, it.x1, it.y0 - t, it.y0, it.z1 - 0.3, it.z1 - 0.05, M.timber));
+        this.world.add(box(it.x0, it.x1, it.y1, it.y1 + t, it.z1 - 0.3, it.z1 - 0.05, M.timber));
+      }
+      return;
+    }
     if (type === "framed") {
       const L = it.x1 - it.x0, W = it.y1 - it.y0, across = alongY ? "x" : "y";
       // floats under a frame and deck
@@ -217,7 +292,7 @@ export class View3D {
       this.world.add(box(it.x0, it.x1, it.y0, it.y1, it.z0, it.z1, M.concrete));
       // timber walers along the edges
       const t = 0.15;
-      if (it.along === "y") {
+      if (alongY) {
         this.world.add(box(it.x0 - t, it.x0, it.y0, it.y1, it.z1 - 0.35, it.z1 - 0.05, M.timber));
         this.world.add(box(it.x1, it.x1 + t, it.y0, it.y1, it.z1 - 0.35, it.z1 - 0.05, M.timber));
       } else {
@@ -225,6 +300,32 @@ export class View3D {
         this.world.add(box(it.x0, it.x1, it.y1, it.y1 + t, it.z1 - 0.35, it.z1 - 0.05, M.timber));
       }
     }
+  }
+
+  /** A guide pile: a round tube, a precast pile, or an H-pile with its web across the run. */
+  pile(it, M) {
+    const ps = it.section, len = it.top - it.bed, lenB = it.bed - it.toe;
+    const mat = ps.kind === "steel" || ps.kind === "hpile" || ps.kind === "cfst" ? M.steel : ps.kind === "timber" ? M.timber : ps.kind === "frp" ? M.frp : M.pconcrete;
+    if (ps.kind === "hpile") {
+      const g = ps.h?.s || { d: ps.width * 1000, bf: ps.D * 1000, tf: 20, tw: 12 };
+      const d = g.d / 1000, bf = g.bf / 1000, tf = g.tf / 1000, tw = g.tw / 1000;
+      const acrossY = it.along !== "y";
+      // a: across the run (the section depth), b: along it (the flange width)
+      const R = (a0, a1, b0, b1, z0, z1, m) => (acrossY ? box(it.x + b0, it.x + b1, it.y + a0, it.y + a1, z0, z1, m) : box(it.x + a0, it.x + a1, it.y + b0, it.y + b1, z0, z1, m));
+      const parts = (z0, z1, m) => [R(-d / 2, -d / 2 + tf, -bf / 2, bf / 2, z0, z1, m), R(d / 2 - tf, d / 2, -bf / 2, bf / 2, z0, z1, m), R(-d / 2 + tf, d / 2 - tf, -tw / 2, tw / 2, z0, z1, m)];
+      this.world.add(...parts(it.bed, it.top, mat), ...parts(it.toe, it.bed, M.buried));
+      this.world.add(R(-d / 2 - 0.01, d / 2 + 0.01, -bf / 2 - 0.01, bf / 2 + 0.01, it.top - 0.6, it.top - 0.3, M.band));
+      return;
+    }
+    const square = !!it.square;
+    const cyl = (rad, h, m, seg = 24) => (square ? new THREE.Mesh(new THREE.BoxGeometry(2 * rad, h, 2 * rad), m) : new THREE.Mesh(new THREE.CylinderGeometry(rad, rad, h, seg), m));
+    const above = cyl(it.D / 2, len, mat);
+    above.rotation.x = Math.PI / 2; above.position.set(it.x, it.y, (it.top + it.bed) / 2); above.castShadow = true;
+    const below = cyl(it.D / 2, lenB, M.buried, 16);
+    below.rotation.x = Math.PI / 2; below.position.set(it.x, it.y, (it.bed + it.toe) / 2);
+    const band = cyl(it.D / 2 + 0.01, 0.3, M.band);
+    band.rotation.x = Math.PI / 2; band.position.set(it.x, it.y, it.top - 0.45);
+    this.world.add(above, below, band);
   }
 
   /** One walkway module deforming with a natural mode (exaggerated, animated). */

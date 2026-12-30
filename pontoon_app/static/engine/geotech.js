@@ -88,6 +88,7 @@ export function pileResponse({ e, L, EI, soil, H, D, q = 0, qFrom = 0, qTo = 0 }
   const k = (x) => {
     const z = x - e; // depth below the (scoured) ground
     if (z <= 0) return 0;
+    if (soil.layers) return subgradeAt(soil, z, D);
     if (soil.type === "clay") return SUBGRADE.clay(+soil.su);
     return SUBGRADE.nh[sandDensity(+soil.phi)] * z;
   };
@@ -108,6 +109,130 @@ export function pileResponse({ e, L, EI, soil, H, D, q = 0, qFrom = 0, qTo = 0 }
 
 /** Relative stiffness length T = (EI/nh)^(1/5) for sand, R = (EI/k)^(1/4) for clay. */
 export function relStiffness(EI, soil) {
+  if (soil.layers) soil = soil.layers[0];
+  if (soil.type === "rock") return (EI / (300 * (soil.Em || 100 * soil.ucs) * 1000)) ** 0.25;
   if (soil.type === "clay") return (EI / SUBGRADE.clay(+soil.su)) ** 0.25;
   return (EI / SUBGRADE.nh[sandDensity(+soil.phi)]) ** 0.2;
+}
+
+// ------------------------------------------------------------------ layered ground and rock
+//
+// The ground as layers below the original seabed: sand, clay or rock, each with its own
+// thickness (the last one goes on). Scour takes the top off the first layers. With one soil layer
+// the design uses Broms exactly as above; with layers or rock it uses the same limit-equilibrium
+// mechanism that Broms solved in closed form, with the ultimate soil pressure pu(z) of each layer:
+//   sand  pu = 3 Kp σ'v D                       (Broms 1964b)
+//   clay  pu = 9 su D, none in the top 1.5 D    (Broms 1964a)
+//   rock  pu = αr qur D (1 + 1.4 zr/D) ≤ 5.2 αr qur D, αr = 1 − ⅔ RQD/100   (Reese 1997, weak rock)
+// σ'v builds up through the layers above. Free-head pile, load H at e above the ground:
+//   long pile   plastic hinge at the depth f where the shear is zero: H = ∫₀ᶠ pu, My = H(e+f) − ∫₀ᶠ pu (f−z)
+//   short pile  rigid rotation about zr: H = ∫₀^zr pu − ∫zr^L pu, with no moment about the load point
+// For one clay layer this is Broms's own mechanism (the Verification tab checks it); for one sand
+// layer the long pile is Broms's and the short pile (back pressure below the rotation point, Brinch
+// Hansen) is lower than Broms's toe reaction, so layered results err on the safe side.
+
+const GROUND_KINDS = ["sand", "clay", "rock"];
+
+/** The layers as given: soil (layer 1) carries type and parameters, l2 and l3 the layers below it. */
+export function layersOf(soil) {
+  const n = Math.max(1, Math.min(3, Math.round(+soil?.n || 1)));
+  const raw = [soil, soil?.l2, soil?.l3].slice(0, n).map((l, i) => ({ ...(i ? DEFAULT_LAYER : {}), ...(l || {}) }));
+  return raw.map((l, i) => ({
+    type: GROUND_KINDS.includes(l.type) ? l.type : "sand",
+    h: i < raw.length - 1 ? Math.max(0.1, +l.h || 3) : Infinity,
+    phi: +l.phi || 32, gamma: +l.gamma || 9, su: +l.su || 25,
+    ucs: +l.ucs || 5, rqd: Number.isFinite(+l.rqd) && l.rqd !== null && l.rqd !== "" ? +l.rqd : 50, Em: +l.Em || null,
+    gammaR: +l.gammaR || 12,
+  }));
+}
+const DEFAULT_LAYER = { type: "clay", h: 3, phi: 32, gamma: 9, su: 50, ucs: 5, rqd: 50 };
+
+/** Layers by depth below the scoured ground (z0, z1), with σ'v at each layer's top. */
+export function profile(soil, scour = 0) {
+  const ls = layersOf(soil);
+  const out = [];
+  let top = -Math.max(0, +scour || 0), sv = 0;
+  for (const l of ls) {
+    const z0 = Math.max(0, top), z1 = top + l.h;
+    top = z1;
+    if (z1 <= 0) continue;
+    const g = l.type === "rock" ? l.gammaR : l.gamma;
+    out.push({ ...l, z0, z1, sv0: sv, g });
+    if (Number.isFinite(z1)) sv += g * (z1 - z0);
+  }
+  const rock = out.find((l) => l.type === "rock");
+  return { layers: out, single: out.length === 1 && out[0].type !== "rock", rockTop: rock ? rock.z0 : null, top: out[0] };
+}
+
+const layerAt = (prof, z) => prof.layers.find((l) => z < l.z1) || prof.layers[prof.layers.length - 1];
+
+/** Ultimate lateral soil pressure (kN/m of pile) at depth z, soil strengths factored by φg. */
+export function puAt(prof, z, D, phiG = 1) {
+  const l = layerAt(prof, z);
+  if (l.type === "sand") return 3 * kp(l.phi) * (l.sv0 + l.g * (z - l.z0)) * phiG * D;
+  if (l.type === "clay") return z < 1.5 * D ? 0 : 9 * l.su * phiG * D;
+  const ar = 1 - (2 / 3) * Math.min(100, Math.max(0, l.rqd)) / 100, q = l.ucs * 1000 * phiG, zr = z - l.z0;
+  return ar * q * D * Math.min(5.2, 1 + (1.4 * zr) / D);
+}
+
+/** Cumulative ∫pu and ∫pu·z on a fine grid, for the mechanisms. */
+function cumulative(prof, D, phiG, Lmax) {
+  const dz = Math.min(0.02, D / 20), n = Math.ceil(Lmax / dz);
+  const P = new Float64Array(n + 1), Q = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    const z = (i + 0.5) * dz, p = puAt(prof, z, D, phiG);
+    P[i + 1] = P[i] + p * dz; Q[i + 1] = Q[i] + p * z * dz;
+  }
+  const at = (A, z) => { const x = Math.min(n, Math.max(0, z / dz)), i = Math.min(n - 1, Math.floor(x)), f = x - i; return A[i] + f * (A[i + 1] - A[i]); };
+  return { P: (z) => at(P, z), Q: (z) => at(Q, z), dz, Lmax: n * dz };
+}
+
+/** Free-head pile in layered ground or rock: the general limit-equilibrium mechanism (see the head of this section). */
+export function generalLateral(prof, { e, L, D, My }, phiG = 1) {
+  const c = cumulative(prof, D, phiG, Math.max(L, 1) + 0.1);
+  // short: rotation depth zr with no moment about the load point
+  const mom = (zr) => (c.Q(zr) + e * c.P(zr)) - ((c.Q(L) - c.Q(zr)) + e * (c.P(L) - c.P(zr)));
+  let lo = 0, hi = L;
+  for (let i = 0; i < 80; i++) { const m = (lo + hi) / 2; if (mom(m) < 0) lo = m; else hi = m; }
+  const zr = (lo + hi) / 2, Hs = Math.max(0, 2 * c.P(zr) - c.P(L));
+  // long: depth f with ∫₀ᶠ pu = H, then M(f) = H(e + f) − (f ∫pu − ∫pu z) = My
+  const fOf = (H) => { let a = 0, b = c.Lmax; for (let i = 0; i < 70; i++) { const m = (a + b) / 2; if (c.P(m) < H) a = m; else b = m; } return (a + b) / 2; };
+  const Mof = (H) => { const f = fOf(H); return H * (e + f) - (f * c.P(f) - c.Q(f)); };
+  let a = 0, b = Math.min(c.P(c.Lmax) * 0.999, My / Math.max(e, 0.05) + 1);
+  for (let i = 0; i < 70; i++) { const m = (a + b) / 2; if (Mof(m) < My) a = m; else b = m; }
+  const Hl = (a + b) / 2, f = fOf(Hl);
+  return Hs <= Hl ? { Hu: Hs, mode: "short (ground fails)", Hs, Hl, zr, general: true } : { Hu: Hl, mode: "long (pile yields)", Hs, Hl, f, zr, general: true };
+}
+
+/** Design lateral resistance for any ground: Broms for one soil layer, the general mechanism otherwise. */
+export function lateral(soil, args, phiG = 1, scour = 0) {
+  const prof = soil && soil.layers && soil.layers[0]?.z0 !== undefined ? soil : profile(soil, scour);
+  if (prof.single) return { ...broms(prof.top, args, phiG), general: false };
+  return generalLateral(prof, args, phiG);
+}
+
+/** Shortest embedment for any ground; at least 3 m, or 2D into rock when rock is reached first. */
+export function embedment(soil, { e, D, My, phiG, Hstar }, scour = 0) {
+  const prof = profile(soil, scour);
+  if (prof.single) return { ...requiredEmbedment(prof.top, { e, D, My, phiG, Hstar }), prof };
+  const ok = (L) => generalLateral(prof, { e, L, D, My }, phiG).Hu >= Hstar;
+  let hi = 2;
+  while (!ok(hi) && hi < 60) hi *= 1.5;
+  if (!ok(hi)) return { L: null, reason: "Even a long pile cannot carry the load: the pile yields first. Use a stronger section.", prof };
+  let lo = 0.1;
+  for (let i = 0; i < 50; i++) { const m = (lo + hi) / 2; if (ok(m)) hi = m; else lo = m; }
+  let L = hi;
+  if (prof.rockTop !== null && L > prof.rockTop) L = Math.max(L, prof.rockTop + 2 * D);
+  return { L: Math.ceil(L * 20) / 20, prof };
+}
+
+/** Coefficient of horizontal subgrade reaction k(z) (kN/m² per m of pile) for the layered ground. */
+export function subgradeAt(prof, z, D) {
+  if (z <= 0) return 0;
+  const l = layerAt(prof, z);
+  if (l.type === "clay") return SUBGRADE.clay(l.su);
+  if (l.type === "sand") return SUBGRADE.nh[sandDensity(l.phi)] * z;
+  // Reese (1997): Kir = kir Emr, kir = 100 + 400 zr / 3D up to 3D, then 500
+  const zr = z - l.z0, Em = (l.Em || 100 * l.ucs) * 1000;
+  return (zr <= 3 * D ? 100 + (400 * zr) / (3 * D) : 500) * Em;
 }

@@ -113,3 +113,54 @@ export function chainSVG(r, { width = 900, height = 420 } = {}) {
   out += `</svg>`;
   return out;
 }
+
+/** Elastic lines or fixed arms in elevation, across the arm: the pontoon, the line or arm at each water level, and what it is fixed to. */
+export function lineSVG(r, { width = 900, height = 420 } = {}) {
+  const M = r.piles, bed = +r.project.site.seabed, lv = r.levels;
+  const T = r.floats.walkway.ini.T, deck = r.floats.walkway.sec.deck, B = r.layout.walkW;
+  const arms = M.type === "arms";
+  const levels = [["LAT", lv.LAT], ["HAT", lv.HAT], ["MAX", lv.MAX]].filter(([, z]) => Number.isFinite(z));
+  const reach = arms ? M.plan : M.radius;
+  const xmin = arms ? -reach - 3 : -B - 2, xmax = arms ? B + 2 : reach + 2;
+  const zmin = bed - (arms ? 0.8 : 1.2), zmax = Math.max(...levels.map(([, z]) => z)) + deck + (arms ? 2.6 : 1.5);
+  const sx = (width - 100) / (xmax - xmin), sz = (height - 150) / (zmax - zmin);
+  const X = (x) => 50 + (x - xmin) * sx, Y = (z) => 60 + (zmax - z) * sz;
+  let out = `<svg class="section" viewBox="0 0 ${width} ${height}" role="img" aria-label="${arms ? "Mooring arm" : "Elastic mooring line"} diagram">`;
+  const top = levels.at(-1)[1];
+  out += `<rect x="${X(xmin)}" y="${Y(top)}" width="${X(xmax) - X(xmin)}" height="${Y(bed) - Y(top)}" fill="rgba(42,120,214,.12)"/>`;
+  out += `<rect x="${X(xmin)}" y="${Y(bed)}" width="${X(xmax) - X(xmin)}" height="${Y(zmin) - Y(bed)}" fill="rgba(205,185,143,.35)"/>`;
+  const lvl = (z, t, col = "var(--ink-2)") => `<line x1="${X(xmin)}" x2="${X(xmax)}" y1="${Y(z)}" y2="${Y(z)}" stroke="${col}" stroke-dasharray="5 4" opacity=".7"/><text x="${X(xmax) - 6}" y="${Y(z) - 4}" text-anchor="end" class="lbl sm">${esc(t)} ${f(z, 2)}</text>`;
+  levels.forEach(([k, z]) => { out += lvl(z, k, "#2a78d6"); });
+  out += lvl(bed, "Seabed");
+  const pontoon = (z, op) => `<rect x="${X(arms ? 0 : -B)}" y="${Y(z - T + deck)}" width="${X(arms ? B : 0) - X(arms ? 0 : -B)}" height="${Y(z - T) - Y(z - T + deck)}" fill="var(--axis)" stroke="var(--ink)" opacity="${op}"/>`;
+  if (arms) {
+    // quay wall at x = −plan, hinge at M.hinge; the arm to the pontoon edge at each level
+    const qx = -reach, qTop = Math.max(M.hinge + 1.0, top + 0.8);
+    out += `<rect x="${X(qx - 2.5)}" y="${Y(qTop)}" width="${X(qx) - X(qx - 2.5)}" height="${Y(bed) - Y(qTop)}" fill="var(--grid)" stroke="var(--ink)"/>`;
+    out += `<text x="${X(qx - 1.25)}" y="${Y(qTop) - 6}" text-anchor="middle" class="lbl sm">Quay wall</text>`;
+    levels.forEach(([k, z], i) => {
+      const za = z - T + deck - 0.25, op = i === 0 ? 1 : 0.45;
+      out += pontoon(z, op);
+      out += `<line x1="${X(qx)}" y1="${Y(M.hinge)}" x2="${X(0)}" y2="${Y(za)}" stroke="#eb6834" stroke-width="${i === 0 ? 3 : 2}" opacity="${op}"/>`;
+      out += `<circle cx="${X(0)}" cy="${Y(za)}" r="4" fill="var(--ink)" opacity="${op}"/>`;
+    });
+    out += `<circle cx="${X(qx)}" cy="${Y(M.hinge)}" r="5" fill="var(--ink)"/>`;
+    out += `<text x="60" y="${Y(bed) + 18}" class="lbl">Arms CHS ${f(M.d, 1)} × ${f(M.t, 1)}, ${f(M.La, 1)} m long, pinned at the quay (${f(M.hinge, 2)} m CD) and the pontoon · ${f((M.th * 180) / Math.PI, 1)}° at the extreme levels · N* ${f(M.gov?.N, 1)} kN</text>`;
+    out += `<text x="60" y="${Y(bed) + 34}" class="lbl sm">Pontoon drawn at ${levels.map(([k]) => k).join(", ")}; plan angle ${f((M.psi * 180) / Math.PI, 0)}° each side · vertical scale exaggerated</text>`;
+  } else {
+    const ax = M.radius;
+    levels.forEach(([k, z], i) => {
+      const zf = z - T, op = i === 0 ? 1 : 0.45;
+      out += pontoon(z, op);
+      out += `<line x1="${X(0)}" y1="${Y(zf)}" x2="${X(ax * 0.85)}" y2="${Y(bed + 0.6)}" stroke="#eb6834" stroke-width="${i === 0 ? 3 : 2}" opacity="${op}"/>`;
+    });
+    out += `<line x1="${X(ax * 0.85)}" y1="${Y(bed + 0.6)}" x2="${X(ax)}" y2="${Y(bed)}" stroke="var(--ink)" stroke-width="2"/>`;
+    const side = M.block.side || 0.5;
+    out += `<rect x="${X(ax)}" y="${Y(bed + Math.min(side, 1.5))}" width="${Math.max(6, X(ax + side) - X(ax))}" height="${Y(bed) - Y(bed + Math.min(side, 1.5))}" fill="var(--grid)" stroke="var(--ink)"/>`;
+    out += `<text x="${X(ax)}" y="${Y(bed + Math.min(side, 1.5)) - 6}" text-anchor="middle" class="lbl sm">${esc(M.block.kind === "screw" ? "Screw anchor" : M.block.kind === "drag" ? "Drag anchor" : `Block ${f(side, 1)} m`)}</text>`;
+    out += `<text x="60" y="${Y(bed) + 18}" class="lbl">Elastic line ${M.count} × ${f(M.F, 0)} kN units (rated ${f(M.Fr, 0)} kN), ${f(M.Le, 1)} m of elastic, slope ${f((M.slope * 180) / Math.PI, 0)}° at LAT · T* ${f(M.gov?.T, 1)} kN · riser chain Ø${f(M.chainD, 0)}</text>`;
+    out += `<text x="60" y="${Y(bed) + 34}" class="lbl sm">The elastic stretches ${f(M.tide, 2)} m from LAT to the maximum level · anchor ${f(ax, 1)} m from the fairlead · vertical scale exaggerated</text>`;
+  }
+  out += `</svg>`;
+  return out;
+}

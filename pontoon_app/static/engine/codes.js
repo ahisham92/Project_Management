@@ -249,6 +249,7 @@ export const ALUMINIUM = {
   ftyw: 105, ftuw: 165, fcyw: 105, fsuw: 100, haz: 25,
   phiY: 0.95, phiU: 0.85, phiC: 0.85, phiB: 0.85, phiV: 0.90, phiW: 0.75, bearingPin: 1.5,
   filler: { "4043": 80, "5356": 117, "5556": 138 },
+  name: "6061-T6", aged: true, alloy: "6061-T6",
   src: "AS/NZS 1664.1 Table 3.3(A) (6061-T6 unwelded and welded), Cl 3.4, Section 7 (welded construction)",
   check: true,
 };
@@ -291,7 +292,7 @@ export const SHACKLE = {
 };
 /** Mooring padeye and attachment: G350 plate (AS/NZS 3678), fu = 450 MPa; through-bolted with a backing plate. */
 export const PADEYE = { fy: 350, fu: 450, plates: [16, 20, 25, 32, 40], src: "AS 4100 Cl 7.2, 9.2.2.4, 9.7.3.10; AS 3600 Cl 9.3.3 (punching), Cl 12.6 (bearing)" };
-export const ANCHOR = { mu: { sand: 0.5, clay: 0.3 }, fos: 1.5, gammaC: 24.0, src: "Dead-weight block on the seabed: sliding with friction μ, FOS 1.5", check: true };
+export const ANCHOR = { mu: { sand: 0.5, clay: 0.3, rock: 0.5 }, fos: 1.5, gammaC: 24.0, src: "Dead-weight block on the seabed: sliding with friction μ, FOS 1.5", check: true };
 /** AS 3962 Cl 3.1.2 fairway between berth ends: at least 1.5 × the design vessel length (1.75 L preferred). */
 export const FAIRWAY = { factor: 1.5, preferred: 1.75, src: "AS 3962 Cl 3.1.2 (fairway ≥ 1.5 L, 1.75 L preferred)" };
 
@@ -306,6 +307,8 @@ export const CONCRETE = {
   Ec: (fc) => interp(CONCRETE.EcTable, fc),
   phiBending: (kuo) => Math.min(0.85, Math.max(0.65, 1.24 - (13 * kuo) / 12)),
   phiShear: 0.7, phiCompression: 0.65,
+  /** Concrete in the plastic block of a concrete-filled steel tube, and the stiffness factor for its core. */
+  cfst: 0.85, cfstKe: 0.6,
   cover: { B1: { 32: 30, 40: 25, 50: 20 }, B2: { 40: 35, 50: 25 }, C1: { 40: 50, 50: 40 }, C2: { 50: 65 } },
   exposure: { submerged: "B2", tidal: "C2", spray: "C1", src: "AS 3600 Table 4.3" },
   src: "AS 3600 Cl 3.1.2, 3.2.2, 8.1.3, 8.2.4, Table 2.2.2, Table 4.10.3.2",
@@ -353,3 +356,128 @@ export const gangwayWidth = (berths, accessible = false) => GANGWAY_WIDTH.find((
 /** Primary walkway clear width (Table 3.3), never less than the gangway's clear width (Cl 3.5.2). */
 export const walkwayWidth = (length, accessible = false, gangway = 0) =>
   Math.max(gangway, accessible ? WALKWAY.accessible.primary : length > 200 ? WALKWAY.general.primaryOver200 : WALKWAY.general.primary);
+
+// ---------------------------------------------------------------- more piles
+
+/**
+ * Hot-rolled universal columns used as H-piles, AS/NZS 3679.1 Grade 300 (mill dimensions, mm).
+ * Properties are computed from the plates (root fillets in the area only), which sits a little under
+ * the catalogue values. Confirm against the mill's current tables.
+ */
+export const H_SECTIONS = [
+  ["150UC23.4", 152, 152, 6.8, 6.1, 8.9], ["150UC30.0", 158, 153, 9.4, 6.6, 8.9], ["150UC37.2", 162, 154, 11.5, 8.1, 8.9],
+  ["200UC46.2", 203, 203, 11.0, 7.3, 11.4], ["200UC52.2", 206, 204, 12.5, 8.0, 11.4], ["200UC59.5", 210, 205, 14.2, 9.3, 11.4],
+  ["250UC72.9", 254, 254, 14.2, 8.6, 12.7], ["250UC89.5", 260, 256, 17.3, 10.5, 12.7],
+  ["310UC96.8", 308, 305, 15.4, 9.9, 16.5], ["310UC118", 315, 307, 18.7, 11.9, 16.5], ["310UC137", 321, 309, 21.7, 13.8, 16.5], ["310UC158", 327, 311, 25.0, 15.7, 16.5],
+].map(([name, d, bf, tf, tw, r1]) => ({ name, d, bf, tf, tw, r1 }));
+/** AS/NZS 3679.1 Grade 300 yield stress by flange thickness. */
+export const H_GRADE = {
+  name: "Grade 300 (AS/NZS 3679.1)", fy: (t) => (t <= 11 ? 320 : t <= 17 ? 300 : 280), fu: 440,
+  src: "AS/NZS 3679.1 Table 2 (Grade 300); AS 4100 Table 5.2, Cl 5.2, 5.6.1, 5.11", check: true,
+};
+/**
+ * Filament-wound glass FRP pile tubes (no Australian Standard). Supplier's characteristic values
+ * replace Ff, Fs and E. φ 0.65 (fibre rupture) and λ 0.8 (time effect) from the ASCE Pre-Standard for
+ * LRFD of Pultruded FRP Structures (2010) Cl 1.3, 2.3; environmental factor CE 0.7 for glass fibre in
+ * water (ACI 440.1R-15 Table 6.2); wall buckling σcr = 0.3 E t / R (0.605 classical × 0.5 knock-down).
+ */
+export const FRP = {
+  Ff: 350, Fs: 60, E: 25000, phi: 0.65, lambda: 0.8, CE: 0.7, buckle: 0.3, density: 1.9,
+  sizes: [[273, 10], [324, 12], [356, 12], [406, 12.7], [457, 16], [508, 16], [610, 19], [762, 22]],
+  src: "ASCE Pre-Standard for LRFD of Pultruded FRP Structures (2010); ACI 440.1R-15 Table 6.2 (CE); supplier's tested values", check: true,
+};
+/** Concrete-filled steel tubes: plastic stress distribution, local buckling limit and effective stiffness. */
+export const CFST = {
+  src: "AS/NZS 2327:2017 Section 6 (composite sections, plastic stress distribution, φ 0.9); EN 1994-1-1 Cl 6.7.3.2, Table 6.3 (d/t ≤ 90·235/fy), Cl 6.7.3.3 (Ke 0.6)", check: true,
+};
+
+// ---------------------------------------------------------------- more moorings
+
+/** Helical (screw) anchors, individual bearing method. Helix sizes (m), galvanised CHS shafts [d, t] mm. */
+export const SCREW = {
+  helix: [0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.6, 0.75], shafts: [[89, 5], [114.3, 6], [139.7, 6.5], [168.3, 7.1], [219.1, 8.2]], minDepth: 1.5, maxDepth: 10,
+  src: "Helical anchors, individual bearing method (Perko 2009, Helical Piles, Ch 5; Nq after Vesic); φg per AS 2159 Cl 4.3.2", check: true,
+};
+/** Drag-embedment anchors: holding capacity / weight in air for high-holding-power anchors (NAVFAC DM-26.6 order of magnitude). */
+export const DRAG = {
+  efficiency: { sand: 15, clay: 10 }, fos: 1.5, sizes: [25, 50, 75, 100, 150, 200, 300, 500, 750, 1000, 1500, 2000, 3000],
+  src: "Drag-embedment anchor: holding ≈ efficiency × weight (NAVFAC DM-26.6 / manufacturer's curves), FOS 1.5 static", check: true,
+};
+/**
+ * Elastic mooring lines (rubber or composite hawser elements, as made by several suppliers): working load
+ * at the rated working elongation, taken as linear. Pretension at LAT and the slope of the line at LAT
+ * are project choices.
+ */
+export const ELASTIC = {
+  sizes: [5, 10, 15, 20, 30, 40, 60, 80, 100], strain: 0.6, pretension: 0.05, tideShare: 0.3, perLine: 6, offset: 1.0,
+  src: "Elastic mooring line elements: supplier's rated working load at the rated elongation (linear), project criteria for pretension and sway", check: true,
+};
+/** Hinged mooring arms (struts) to a quay wall: cold-formed C350 CHS, hinged with horizontal pins both ends. */
+export const ARMS = {
+  sizes: [[114.3, 6.0], [139.7, 6.0], [168.3, 7.1], [219.1, 8.2], [273.1, 9.3], [323.9, 9.5], [355.6, 9.5], [406.4, 9.5], [457, 12.7]],
+  maxAngle: 30, plan: 30,
+  src: "AS 4100 Cl 6.3.3, 7.2, 8.4 (pinned strut, le = L); arm slope at the extreme levels ≤ 30° (project criterion)", check: true,
+};
+/** Steel tube floats tried for steel tube pontoons, lightest first (outside diameter, m). */
+export const STEEL_TUBES = [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.4];
+
+// ---------------------------------------------------------------- uses
+
+/**
+ * What the pontoon is for. Marina berths and rowing / launching pontoons are AS 3962's own; the rest
+ * are outside its scope and use these criteria (project criteria, confirm with the owner or operator):
+ *   ferry   passenger ferry landing: crowd 5.0 kPa (AS/NZS 1170.1 Table 3.1, C5 areas subject to
+ *           crowds) as the flotation and live load, stability load ⅔ of it on half the width (the
+ *           AS 3962 Table 4.1 ratio, 2.0/3.0); the ferry lies alongside
+ *   jetski  personal watercraft on drive-on ports: the craft sits on its port, AS 3962 loads otherwise
+ *   work    work or service pontoon: the owner's deck load (default 5.0 kPa) and a 10 kN point load
+ *           (trolley or pallet), stability load ⅔ of the deck load on half the width
+ */
+export const USES = {
+  marina: { name: "Marina berths", src: "AS 3962" },
+  launching: { name: "Rowing / launching", src: "AS 3962 Cl 4.13.2.2" },
+  ferry: { name: "Ferry / passenger landing", crowd: 5.0, point: 4.5, stabilityShare: 2 / 3, berthing: 0.4, alongside: true, src: "AS/NZS 1170.1 Table 3.1 (C5 crowds, 5.0 kPa); stability ⅔ of it on half the width (AS 3962 Table 4.1 ratio); berthing 0.4 m/s (project criterion)", check: true },
+  jetski: { name: "Jet ski dock", L: 3.5, beam: 1.25, draught: 0.35, disp: 0.45, windHead: 1.2, windBeam: 3.0, portGap: 0.6, src: "Personal watercraft on drive-on ports (typical 3.5 m craft, 450 kg with fuel); AS 3962 loads", check: true },
+  work: { name: "Work / service pontoon", udl: 5.0, point: 10.0, stabilityShare: 2 / 3, alongside: true, src: "Owner's deck loads (default 5.0 kPa and 10 kN, AS/NZS 1170.1 Table 3.1 storage and plant areas); stability ⅔ of the deck load on half the width (AS 3962 Table 4.1 ratio)", check: true },
+};
+export const useOf = (p) => USES[p.design?.use] ? p.design.use : "marina";
+/** Flotation and stability loads (kPa) for the use. */
+export function floatLoads(p) {
+  const u = useOf(p), acc = FLOTATION[p.access] || FLOTATION.unrestricted;
+  if (u === "ferry") { const q = +p.design.crowd || USES.ferry.crowd; return { flotation: q, stability: q * USES.ferry.stabilityShare, src: USES.ferry.src }; }
+  if (u === "work") { const q = +p.design.workUdl || USES.work.udl; return { flotation: Math.max(q, acc.flotation), stability: Math.max(q * USES.work.stabilityShare, acc.stability), src: USES.work.src }; }
+  return { ...acc, src: FLOTATION.src };
+}
+/** Deck live load for the structure (kPa, kN). */
+export function deckLive(p) {
+  const u = useOf(p);
+  if (u === "ferry") return { udl: +p.design.crowd || USES.ferry.crowd, point: USES.ferry.point, src: USES.ferry.src };
+  if (u === "work") return { udl: Math.max(DECK_LIVE.udl, +p.design.workUdl || USES.work.udl), point: Math.max(DECK_LIVE.point, +p.design.workPoint || USES.work.point), src: USES.work.src };
+  return DECK_LIVE;
+}
+/** Steel box depths tried, shallowest first (m). */
+export const STEEL_BOX_DEPTHS = [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2, 1.4, 1.6];
+
+/**
+ * Aluminium alloys for gangways and frames: unwelded and welded (heat-affected zone) strengths (MPa).
+ * 6061-T6, 6063-T6, 6351-T6 and 5083-H111 follow AS/NZS 1664.1 Table 3.3(A) (the Aluminum Association
+ * values it adopts); 6082-T6 is not in AS/NZS 1664.1, so its EN 1999-1-1 Table 3.2b values (fo, fu and the
+ * HAZ values) are used in the AS/NZS 1664.1 formulas. 5083 is not heat-treated: the non-aged buckling
+ * formulas apply and its compressive yield (145 MPa) is used for yield as well.
+ */
+export const ALLOYS = {
+  "6061-T6": { fty: 240, ftu: 260, fsy: 140, fsu: 165, ftyw: 105, ftuw: 165, fcyw: 105, fsuw: 100, aged: true, name: "6061-T6" },
+  "6063-T6": { fty: 170, ftu: 205, fsy: 99, fsu: 125, ftyw: 75, ftuw: 115, fcyw: 75, fsuw: 70, aged: true, name: "6063-T6" },
+  "6351-T6": { fty: 255, ftu: 290, fsy: 150, fsu: 185, ftyw: 105, ftuw: 165, fcyw: 105, fsuw: 100, aged: true, name: "6351-T6" },
+  "6082-T6": { fty: 260, ftu: 310, fsy: 150, fsu: 185, ftyw: 125, ftuw: 185, fcyw: 125, fsuw: 110, aged: true, name: "6082-T6 (EN 1999-1-1 values)" },
+  "5083-H111": { fty: 145, ftu: 275, fsy: 95, fsu: 165, ftyw: 110, ftuw: 270, fcyw: 110, fsuw: 160, aged: false, name: "5083-H111" },
+  src: "AS/NZS 1664.1 Table 3.3(A); EN 1999-1-1 Table 3.2b for 6082-T6", check: true,
+};
+/** Use an alloy's strengths for the aluminium calculations that follow; returns the one it replaced. */
+export function setAlloy(key) {
+  const prev = ALUMINIUM.alloy || "6061-T6", a = ALLOYS[key] || ALLOYS["6061-T6"];
+  Object.assign(ALUMINIUM, { fty: a.fty, ftu: a.ftu, fsy: a.fsy, fsu: a.fsu, ftyw: a.ftyw, ftuw: a.ftuw, fcyw: a.fcyw, fsuw: a.fsuw, aged: a.aged, name: a.name, alloy: ALLOYS[key] ? key : "6061-T6" });
+  return prev;
+}
+/** Beam gangways: chosen automatically up to this span (m) when they pass; trusses beyond. */
+export const GANGWAY_BEAM = { autoSpan: 8.0, src: "Project choice: simply supported stringer gangway for short spans" };

@@ -30,7 +30,7 @@ export function constants(Fcy, Fsy, E = A.E, aged = true) {
   return { aged, Fcy, Fsy, E, Bc, Dc, Cc, Bp, Dp, Cp, Bbr, Dbr, Cbr, Bs, Ds, Cs, k1: aged ? 0.35 : 0.5, k2: aged ? 2.27 : 2.04 };
 }
 
-export const UNWELDED = () => constants(A.fty, A.fsy, A.E, true);
+export const UNWELDED = () => constants(A.fty, A.fsy, A.E, A.aged !== false);
 export const WELDED = () => constants(A.ftyw, A.fsuw, A.E, false);
 
 /** Cl 3.4.7 column stress (MPa) at slenderness kL/r, with its φcc. */
@@ -107,7 +107,7 @@ export function aluRHS(h, b, t, { lex = 0, ley = 0, welded = "none" } = {}) {
     EIx: (A.E * g.Ix) / 1e9, EIy: (A.E * g.Iy) / 1e9,
     Nex: lex > 0 ? (Math.PI ** 2 * A.E * g.Ix) / lex ** 2 / 1e3 : Infinity,
     Ney: ley > 0 ? (Math.PI ** 2 * A.E * g.Iy) / ley ** 2 / 1e3 : Infinity,
-    desc: `${h === b ? "SHS" : "RHS"} ${h}${h === b ? "" : ` × ${b}`} × ${t} 6061-T6`,
+    desc: `${h === b ? "SHS" : "RHS"} ${h}${h === b ? "" : ` × ${b}`} × ${t} ${(A.name || "6061-T6").split(" ")[0]}`,
   };
 }
 

@@ -9,9 +9,12 @@ import { section, KIND_NAMES } from "./model.js";
 import { initial, equilibrium, above, uprightDraft, immersed, waterplane, waveNumber, froudeKrylovX, macagnoKt, G } from "./hydro.js";
 import { beamWinkler, modes } from "./fe.js";
 import { steelCHS, concreteSection, barsSquare, barsCircle, timberRound } from "./members.js";
-import { broms, requiredEmbedment, pileResponse } from "./geotech.js";
+import { broms, requiredEmbedment, pileResponse, profile, lateral, embedment, subgradeAt } from "./geotech.js";
+import { hSection, frpTube, cfst } from "./pilesections.js";
 import { connections, pileGuides, gangwayDesign, seismicBasis, designCoefficient, as4997, mooringDesign, fingerRoot } from "./extras.js";
 import { frameDesign, stringerList, stringerEI } from "./frame.js";
+import { elasticDesign, armsDesign } from "./moorings.js";
+import { steelPontoonChecks } from "./steelpontoon.js";
 
 const r2 = (v) => Math.round(v * 100) / 100, r3 = (v) => Math.round(v * 1000) / 1000;
 const fx = (v, d = 2) => (Number.isFinite(v) ? (+v.toFixed(d)).toString() : "–");
@@ -58,7 +61,7 @@ function floating(el, p, gw, acc) {
   checks.push(check(el.name, "Reserve buoyancy under flotation load", reserve, C.FREEBOARD.reserve, {
     unit: "m", sense: "min", src: "AS 3962 Cl 4.7.1(b), Table 4.1",
     working: [
-      `Flotation load ${fx(qf, 1)} kPa over the full width: w + q·B = ${fx(w, 3)} + ${fx(qf, 1)} × ${fx(B, 2)} = ${fx(wf, 3)} kN/m`,
+      `Flotation load ${fx(qf, 1)} kPa over the full width${acc.src !== C.FLOTATION.src ? ` (${acc.src.split(";")[0]})` : ""}: w + q·B = ${fx(w, 3)} + ${fx(qf, 1)} × ${fx(B, 2)} = ${fx(wf, 3)} kN/m`,
       `Draft ${fx(Tf.T, 4)} m; top of flotation ${fx(sec.top, 3)} m; reserve = ${fx(reserve, 4)} m ≥ 0.050 m`,
     ],
   }));
@@ -106,7 +109,7 @@ function floating(el, p, gw, acc) {
     return out;
   }
   // concentrated 4.5 kN at a corner: rigid roll + beam-on-water pitch/bending
-  const P = C.DECK_LIVE.point, kW = gwE * ini.wp.b;
+  const P = C.deckLive(p).point, kW = gwE * ini.wp.b;
   const lon = beamWinkler({ L, EI: sec.EI, k: kW, n: 60 }, [{ x: L, P }]);
   const wTip = lon.w[lon.w.length - 1];
   const roll = Math.atan((P * (B / 2)) / (w * L * ini.GM));
@@ -138,11 +141,11 @@ function structure(el, p, gw, site, depthHAT) {
   const env = (r) => r.M.reduce((a, m) => Math.max(a, Math.abs(m)), 0);
   const envV = (r) => r.V.reduce((a, v) => Math.max(a, Math.abs(v)), 0);
   // live: 3 kPa on either half; 4.5 kN at mid-length and at an end
-  const q = C.DECK_LIVE.udl * B;
+  const LV = C.deckLive(p), q = LV.udl * B;
   const live = [
     beamWinkler(beam, [], (x) => (x <= L / 2 ? q : 0)),
-    beamWinkler(beam, [{ x: L / 2, P: C.DECK_LIVE.point }]),
-    beamWinkler(beam, [{ x: L / 4, P: C.DECK_LIVE.point }]),
+    beamWinkler(beam, [{ x: L / 2, P: LV.point }]),
+    beamWinkler(beam, [{ x: L / 4, P: LV.point }]),
   ];
   const Mlive = Math.max(...live.map(env)), Vlive = Math.max(...live.map(envV));
   // waves: H1 crest-to-trough passing along the pontoon (head seas), phase scanned
@@ -159,7 +162,7 @@ function structure(el, p, gw, site, depthHAT) {
   const out = { el: el.key, Mlive, Mwave, Mstar, Vstar, H1, lam, worst, checks, live };
   const working = [
     `Beam on the water: k = ${fx(kW, 2)} kN/m², EI = ${fx(sec.EI, 0)} kN·m², L = ${fx(L, 2)} m, free ends`,
-    `Live (AS 3962 Cl 4.7.2): 3 kPa on half the length, or 4.5 kN at L/2 or L/4 → M = ${fx(Mlive, 2)} kN·m, V = ${fx(Vlive, 2)} kN`,
+    `Live (${LV.src === C.DECK_LIVE.src ? "AS 3962 Cl 4.7.2" : LV.src.split(";")[0]}): ${fx(LV.udl, 1)} kPa on half the length, or ${fx(LV.point, 1)} kN at L/2 or L/4 → M = ${fx(Mlive, 2)} kN·m, V = ${fx(Vlive, 2)} kN`,
     `Wave (Cl 4.8.2.2): H1 = 1.67 Hs = ${fx(H1, 3)} m, Tp ${fx(+site.Tp, 1)} s, depth ${fx(depthHAT, 2)} m → λ = ${fx(lam, 2)} m; worst phase M = ${fx(Mwave, 2)} kN·m`,
     `M* = max(1.5 M_live, 1.5 M_wave) = ${fx(Mstar, 2)} kN·m (AS/NZS 1170.0 Cl 4.2.2; AS 3962 Cl 4.2(b) 1.5 × vertical wave effect); V* = ${fx(Vstar, 2)} kN`,
   ];
@@ -183,6 +186,9 @@ function structure(el, p, gw, site, depthHAT) {
     }));
   } else if (p.type === "framed" || sec.parts.kind === "framed") {
     out.working = working; // the frame is designed member by member in frame.js
+  } else if (sec.parts.kind === "steel") {
+    const sp = steelPontoonChecks(el, p, sec, Mstar, Vstar, working);
+    checks.push(...sp.checks); out.steel = sp;
   } else {
     checks.push(check(el.name, "Mat bending (design actions)", Mstar, null, { unit: "kN·m", src: "Supplier to confirm the cube connectors", working }));
   }
@@ -233,6 +239,15 @@ function armLoads(p, lay, floats, combo, levels, gw, wind) {
     Y: { wind: windY, current: boatCurY + pontoonCurY, wave: waveY },
     X: { wind: windX, current: boatCurX + pontoonCurX, wave: waveX },
   };
+  if (lay.alongside) {
+    // boats lie alongside: beam-on across the arm (the far side's boats 20 % behind the near side's), head-on along it in a row
+    const sideF = sides === 2 ? 1 + C.WIND.leeward : 1;
+    dirs.Y.wind = q * (C.CD_WIND.vesselBeam * v.windBeam * nB * sideF + C.CD_WIND.rectangular * F * Lw);
+    dirs.Y.current = pc * (C.CD_CURRENT.vesselBeamHull * v.Lwl * v.hullDraft + keel) * nB * sideF + pontoonCurY;
+    dirs.X.wind = q * (C.CD_WIND.vesselBow * v.windHead * shelter * sides + C.CD_WIND.rectangular * F * lay.walkW);
+    dirs.X.current = pc * C.CD_CURRENT.vesselBow * v.beam * v.hullDraft * shelter * sides + pontoonCurX;
+    dirs.X.wave = Math.max(C.WAVE_MIN.force, froudeKrylovX(gw, Hwave, +p.site.Tp, depth, Lw, T)) * lay.walkW;
+  }
   for (const d of Object.values(dirs)) d.total = combo.wind * d.wind + combo.current * d.current + combo.wave * d.wave;
   return { level, depth, Vc, pc, dirs, parts: { windY, boatCurY, pontoonCurY, waveY, windX, boatCurX, pontoonCurX, waveX, fk, Hwave, shelter } };
 }
@@ -240,6 +255,58 @@ function armLoads(p, lay, floats, combo, levels, gw, wind) {
 // ------------------------------------------------------------------ piles
 
 function pileSection(pp, life) {
+  const lifeKeyOf = (y) => [5, 25, 50, 75, 100].find((k) => y <= k) || 100;
+  if (pp.type === "hpile") {
+    const loss = +pp.coating > 0 ? 0 : C.CORROSION.splash[lifeKeyOf(life)];
+    const name = pp.h?.section || "310UC118";
+    const h0 = hSection(name, { loss });
+    const at = (dir, lb = 0) => {
+      const h = hSection(name, { loss, lb });
+      return dir === "Y"
+        ? { phiM: h.phiMbx, phiV: h.phiVx, EI: h.EIx, axis: "major", h }
+        : { phiM: h.phiMsy, phiV: h.phiVy, EI: h.EIy, axis: "minor", h };
+    };
+    return {
+      kind: "hpile", D: h0.s.bf / 1000, width: h0.s.d / 1000, phiM: h0.phiMsy, Mn: h0.Msy, phiV: h0.phiVy, EI: h0.EIy, mass: h0.mass, at, cd: C.CD_CURRENT.squareSharp,
+      desc: `${name} ${C.H_GRADE.name}`, loss, h: h0,
+      work: [
+        `Corrosion loss ${fx(loss, 2)} mm off every face over ${life} years (${+pp.coating > 0 ? "protected by coating" : C.CORROSION.src}): flange ${fx(h0.g.tf, 1)} mm, web ${fx(h0.g.tw, 1)} mm at end of life`,
+        `fy = ${h0.fy} MPa (flange ${h0.s.tf} mm). Flange outstand λe = ${fx(h0.lf, 1)} (λep 9, λey 16), web λe = ${fx(h0.lw, 1)} (82, 115) → ${h0.cls} (AS 4100 Table 5.2)`,
+        `Major axis across the arm: φMs = 0.9 fy Ze = ${fx(h0.phiMsx, 1)} kN·m, member φMb = φ αm αs Ms with αm 1.25 and le = 2.0 × the free length (AS 4100 Cl 5.6.1, cantilever, tip free); φVv = 0.9 × 0.6 fy d tw = ${fx(h0.phiVx, 1)} kN`,
+        `Minor axis along the arm: φMs = ${fx(h0.phiMsy, 1)} kN·m (no lateral buckling), φVv = 0.9 × 0.6 fy × 2 bf tf = ${fx(h0.phiVy, 1)} kN`,
+      ],
+    };
+  }
+  if (pp.type === "frp") {
+    const f = { d: 406, t: 12.7, Ff: C.FRP.Ff, Fs: C.FRP.Fs, E: C.FRP.E, fill: 0, fc: 40, ...(pp.frp || {}) };
+    const r = frpTube({ d: +f.d, t: +f.t, Ff: +f.Ff, Fs: +f.Fs, E: +f.E, fill: +f.fill ? 1 : 0, fc: +f.fc });
+    return {
+      kind: "frp", D: +f.d / 1000, phiM: r.phiM, Mn: r.Mn, phiV: r.phiV, EI: r.EI, mass: r.mass, fill: !!+f.fill,
+      desc: `FRP tube Ø${f.d} × ${f.t}${+f.fill ? ", concrete-filled" : ""}`, frp: r,
+      work: [
+        `Glass FRP, supplier's characteristic values: Ff ${f.Ff} MPa, Fs ${f.Fs} MPa, E ${fx(+f.E, 0)} MPa; in water CE ${C.FRP.CE} → ${fx(r.fd, 0)} MPa (ACI 440.1R Table 6.2)`,
+        `Wall buckling σcr = ${C.FRP.buckle} E t/R = ${fx(r.sigCr, 0)} MPa${+f.fill ? " (not reached: the core holds the wall)" : ""}`,
+        `φM = φ λ Mn = ${C.FRP.phi} × ${C.FRP.lambda} × ${fx(r.Mn, 1)} = ${fx(r.phiM, 1)} kN·m, Mn by ${r.how}`,
+        `φV = φ λ CE Fs A/2 = ${fx(r.phiV, 1)} kN (wall only); EI = ${fx(r.EI, 0)} kN·m²${+f.fill ? " (tube + half the gross core)" : ""}. No corrosion loss; specify a UV-stable, abrasion-resistant outer layer through the tidal zone`,
+      ],
+    };
+  }
+  if (pp.type === "cfst") {
+    const c = { d: 457, t: 12.7, grade: "G350", fc: 40, ...(pp.cfst || {}) };
+    const loss = +pp.coating > 0 ? 0 : C.CORROSION.splash[lifeKeyOf(life)];
+    const gr = C.STEEL.grades[c.grade] || C.STEEL.grades.G350, t1 = Math.max(1, +c.t - loss), d1 = +c.d - 2 * loss;
+    const r = cfst({ d: d1, t: t1, t0: +c.t, fy: gr.fy(+c.t), fc: +c.fc });
+    return {
+      kind: "cfst", D: +c.d / 1000, phiM: r.phiM, Mn: r.Mpl, phiV: r.phiV, EI: r.EI, mass: r.mass, loss, dtOK: r.dt <= r.dtLim, cf: r,
+      desc: `CFST Ø${c.d} × ${c.t} ${gr.name.split(" (")[0]}, f'c ${c.fc} MPa core`,
+      work: [
+        `Corrosion loss ${fx(loss, 2)} mm on the outside over ${life} years → tube ${fx(d1, 1)} × ${fx(t1, 2)} mm, core Ø${fx(r.di, 0)} mm kept`,
+        `Plastic stress distribution: tube at fy ${gr.fy(+c.t)} MPa both ways, core at ${C.CONCRETE.cfst} f'c in compression; neutral axis ${fx(r.yn, 0)} mm from the centre → Mpl = ${fx(r.Mpl, 1)} kN·m, φM = 0.9 Mpl = ${fx(r.phiM, 1)} kN·m (${C.CFST.src.split(";")[0]})`,
+        `d/t = ${fx(r.dt, 1)} ${r.dt <= r.dtLim ? "≤" : ">"} 90 × 235/fy = ${fx(r.dtLim, 1)} (EN 1994-1-1 Table 6.3); shear on the tube φVv = 0.9 × 0.36 fy A = ${fx(r.phiV, 1)} kN`,
+        `EI = Es Is + 0.6 Ec Ic = ${fx(r.EI, 0)} kN·m² (EN 1994-1-1 Cl 6.7.3.3)`,
+      ],
+    };
+  }
   if (pp.type === "concrete") {
     const c = pp.concrete, fc = +c.fc || 50;
     const shape = c.shape === "round" ? { kind: "circle", D: +c.b, Di: +c.Di || 0 } : { kind: "rect", b: +c.b, h: +c.b };
@@ -292,7 +359,10 @@ function pileDesign(p, lay, floats, loads, levels, gw, berth, ctx = {}) {
   const n = Math.max(2, Math.ceil(lay.walkLen / Math.max(2, +pp.spacing)) + 1);
   const phiG = C.phiGb(+pp.arr || 2.5, pp.redundancy === "high");
   const scour = +p.site.scour || 0, ground = +p.site.seabed - scour;
-  const soil = pp.soil, D = ps.D;
+  const prof = profile(pp.soil, scour), soil = prof, D = ps.D;
+  // H-piles: major axis across the arm (Y), minor along it (X); other piles are the same both ways
+  const axOf = (c) => (ps.at ? ps.at(c.dir || "X", Math.max(1, c.e + 3 * D) * 1000) : ps);
+  const cdPile = ps.cd || C.CD_CURRENT.pileRough;
   const rho = p.water === "fresh" ? C.WATER.fresh : C.WATER.sea;
   const cases = [];
   for (const L of loads) {
@@ -300,30 +370,33 @@ function pileDesign(p, lay, floats, loads, levels, gw, berth, ctx = {}) {
     const e = lv + Fb - ground;       // load at the pontoon's guide, measured from the scoured bed
     const depth = lv - ground;
     // current and waves on the pile itself (AS 3962 Table 4.5 rough circular pile CD 1.4)
-    const fc = L.combo.current * (0.5 * rho * L.Vc ** 2 / 1000) * C.CD_CURRENT.pileRough * D; // kN/m
-    const Hp = Math.max(...Object.values(L.dirs).map((d) => d.total)) / n;
-    const dirKey = L.dirs.X.total > L.dirs.Y.total ? "X" : "Y";
-    cases.push({ combo: L.combo, level: lv, e, depth, Hhead: Hp, qPile: fc, dir: dirKey, arm: L });
+    const fc = L.combo.current * (0.5 * rho * L.Vc ** 2 / 1000) * cdPile * D; // kN/m
+    if (ps.at) for (const dk of ["X", "Y"]) cases.push({ combo: L.combo, level: lv, e, depth, Hhead: L.dirs[dk].total / n, qPile: fc, dir: dk, arm: L });
+    else {
+      const Hp = Math.max(...Object.values(L.dirs).map((d) => d.total)) / n;
+      const dirKey = L.dirs.X.total > L.dirs.Y.total ? "X" : "Y";
+      cases.push({ combo: L.combo, level: lv, e, depth, Hhead: Hp, qPile: fc, dir: dirKey, arm: L });
+    }
   }
   // berthing: AS 3962 Cl 4.9, perpendicular strike at the mid-point, attached water mass
   const v = lay.v;
   for (const bc of C.COMBOS.filter((c) => c.berthing)) {
     const lv = levels[bc.level];
     const e = lv + floats.walkway.freeboardDL + +pp.guideAbove - ground;
-    cases.push({ combo: bc, level: lv, e, depth: lv - ground, berthing: true });
+    cases.push({ combo: bc, level: lv, e, depth: lv - ground, berthing: true, dir: "Y" });
   }
   // earthquake (AS 1170.4): the arm sways on its piles; G + Eu (AS/NZS 1170.0 Cl 4.2.2(f)), at HAT
   if (ctx.eq) {
     const lv = levels.HAT, e = lv + floats.walkway.freeboardDL + +pp.guideAbove - ground;
     const pileMass = ps.mass + rho / 1000 * Math.PI * D * D / 4 * 2; // t/m: pile + entrained + added water
     const qEq = C.spectralShape(ctx.eq.site, 0.3) * ctx.eq.kpZ * ctx.eq.Sp / ctx.eq.mu * pileMass * G; // plateau value: conservative
-    cases.push({ combo: { key: "eq", name: "Earthquake G + Eu (HAT)", level: "HAT", src: "AS/NZS 1170.0 Cl 4.2.2(f); AS 1170.4 Cl 6.2, 7.2" }, level: lv, e, depth: lv - ground, seismic: true, qPile: qEq });
+    cases.push({ combo: { key: "eq", name: "Earthquake G + Eu (HAT)", level: "HAT", src: "AS/NZS 1170.0 Cl 4.2.2(f); AS 1170.4 Cl 6.2, 7.2" }, level: lv, e, depth: lv - ground, seismic: true, qPile: qEq, dir: "X" });
   }
   // embedment: given, or the shortest that carries every case (Broms, φg), at least 3 m
-  const My = ps.phiM; // design moment capacity in the Broms mechanism (soil factored by φg)
+  const My = ps.phiM; // design moment capacity in the Broms mechanism (soil factored by φg); per axis for H-piles
   let Lreq = 0, embedNotes = [];
   const runBerthing = (c, Lemb) => {
-    const unit = pileResponse({ e: c.e, L: Lemb, EI: ps.EI, soil, H: 1, D });
+    const unit = pileResponse({ e: c.e, L: Lemb, EI: axOf(c).EI, soil, H: 1, D });
     const kp = unit.stiffness;
     const engaged = Math.max(1, Math.min(n, Math.round(lay.moduleL / Math.max(2, +pp.spacing)) + 1));
     const kf = +p.fender.k || 400;
@@ -332,7 +405,7 @@ function pileDesign(p, lay, floats, loads, levels, gw, berth, ctx = {}) {
     return { kp, engaged, keq, F: Ff, Hpile: (c.combo.berthing * Ff) / engaged };
   };
   const runSeismic = (c, Lemb) => {
-    const unit = pileResponse({ e: c.e, L: Lemb, EI: ps.EI, soil, H: 1, D });
+    const unit = pileResponse({ e: c.e, L: Lemb, EI: axOf(c).EI, soil, H: 1, D });
     const T = 2 * Math.PI * Math.sqrt(ctx.eq.mass / (n * unit.stiffness));
     const Cd = designCoefficient(ctx.eq, T);
     return { T, Cd, Hpile: (Cd * ctx.eq.mass * G) / n, kp: unit.stiffness };
@@ -347,7 +420,7 @@ function pileDesign(p, lay, floats, loads, levels, gw, berth, ctx = {}) {
       let need = 3;
       for (const c of cases) {
         const H = headLoad(c, Lg);
-        const r = requiredEmbedment(soil, { e: leverOf(c, Lg), D, My, phiG, Hstar: H });
+        const r = embedment(pp.soil, { e: leverOf(c, Lg), D, My: axOf(c).phiM, phiG, Hstar: H }, scour);
         if (r.L === null) { embedNotes.push(r.reason); need = Math.max(need, 30); } else need = Math.max(need, r.L);
       }
       need = Math.ceil(need * 2) / 2;
@@ -364,18 +437,22 @@ function pileDesign(p, lay, floats, loads, levels, gw, berth, ctx = {}) {
     if (eInfo) c.Hhead = eInfo.Hpile;
     // one solve: the load at the guide plus the pile's own drag over the water column
     const resp = c.berthing
-      ? pileResponse({ e: c.e, L: Lreq, EI: ps.EI, soil, H, D })
-      : pileResponse({ e: c.e, L: Lreq, EI: ps.EI, soil, H: c.Hhead, D, q: c.qPile, qFrom: c.e - c.depth, qTo: c.e });
-    const Mmax = resp.Mmax;
-    const g = broms(soil, { e, L: Lreq, D, My }, phiG);
+      ? pileResponse({ e: c.e, L: Lreq, EI: axOf(c).EI, soil, H, D })
+      : pileResponse({ e: c.e, L: Lreq, EI: axOf(c).EI, soil, H: c.Hhead, D, q: c.qPile, qFrom: c.e - c.depth, qTo: c.e });
+    const Mmax = resp.Mmax, ax = axOf(c);
+    const g = lateral(prof, { e, L: Lreq, D, My: ax.phiM }, phiG);
     const Vmax = Math.max(H, ...resp.V.map((x) => Math.abs(x)));
-    return { ...c, H, lever: e, resp, Mmax, Vmax, bInfo, eInfo, brom: g, geoRatio: H / g.Hu };
+    return { ...c, H, lever: e, resp, Mmax, Vmax, bInfo, eInfo, brom: g, geoRatio: H / g.Hu, ax, mRatio: Mmax / ax.phiM, vRatio: Vmax / ax.phiV };
   });
-  const gov = results.reduce((a, r) => (r.Mmax > a.Mmax ? r : a), results[0]);
+  const gov = results.reduce((a, r) => (r.mRatio > a.mRatio ? r : a), results[0]);
   const govGeo = results.reduce((a, r) => (r.geoRatio > a.geoRatio ? r : a), results[0]);
   const govDef = results.reduce((a, r) => (Math.abs(r.resp.delta) > Math.abs(a.resp.delta) ? r : a), results[0]);
-  checks.push(check("Piles", "Pile bending", gov.Mmax, ps.phiM, {
-    unit: "kN·m", src: ps.kind === "steel" ? "AS 4100 Cl 5.1, 5.2" : ps.kind === "concrete" ? "AS 3600 Cl 8.1, 10.7" : "AS 1720.1 Cl 3.2",
+  const groundText = prof.single
+    ? (soil.top.type === "clay" ? `k = 67 su = ${fx(67 * soil.top.su, 0)} kN/m²` : `nh for φ' ${soil.top.phi}°`)
+    : `layered ground: ${prof.layers.map((l) => `${l.type} ${fx(l.z0, 1)}–${Number.isFinite(l.z1) ? fx(l.z1, 1) : "∞"} m`).join(", ")}; sand nh·z, clay 67 su, rock kir·Em (Reese 1997)`;
+  const srcBend = { steel: "AS 4100 Cl 5.1, 5.2", hpile: "AS 4100 Cl 5.2, 5.6.1", cfst: C.CFST.src.split(";")[0], frp: C.FRP.src.split(";")[0], concrete: "AS 3600 Cl 8.1, 10.7", timber: "AS 1720.1 Cl 3.2" };
+  checks.push(check("Piles", "Pile bending", gov.Mmax, gov.ax.phiM, {
+    unit: "kN·m", src: srcBend[ps.kind] || "AS 4100 Cl 5.1",
     working: [
       `${ps.desc}; ${n} piles along ${fx(lay.walkLen, 1)} m at ${fx(+pp.spacing, 1)} m centres`,
       `Governing: ${gov.combo.name}. Level ${fx(gov.level, 2)} m CD, scoured bed ${fx(ground, 2)} m, load at the guide e = ${fx(gov.e, 2)} m above the bed`,
@@ -384,21 +461,26 @@ function pileDesign(p, lay, floats, loads, levels, gw, berth, ctx = {}) {
         : gov.berthing
         ? `Berthing: E = ${fx(berth.E, 2)} kJ, pile stiffness ${fx(gov.bInfo.kp, 1)} kN/m × ${gov.bInfo.engaged} piles in series with the fender ${fx(+p.fender.k, 0)} kN/m → k = ${fx(gov.bInfo.keq, 1)} kN/m; F = √(2Ek) = ${fx(gov.bInfo.F, 2)} kN; per pile × 1.25 = ${fx(gov.H, 2)} kN`
         : `H* per pile = ${fx(gov.Hhead, 2)} kN at the guide + pile drag ${fx(gov.qPile, 3)} kN/m over ${fx(gov.depth, 2)} m`,
-      `Elastic pile on a Winkler subgrade (${soil.type === "clay" ? `k = 67 su = ${fx(67 * soil.su, 0)} kN/m²` : `nh for φ' ${soil.phi}°`}), embedded ${fx(Lreq, 2)} m: M* = ${fx(gov.Mmax, 2)} kN·m at ${fx(gov.resp.zMax, 2)} m below the bed`,
+      `Elastic pile on a Winkler subgrade (${groundText}), embedded ${fx(Lreq, 2)} m: M* = ${fx(gov.Mmax, 2)} kN·m at ${fx(gov.resp.zMax, 2)} m below the bed`,
+      ...(ps.at ? [`${gov.dir === "Y" ? "Across the arm: major axis" : "Along the arm: minor axis"}, φM = ${fx(gov.ax.phiM, 1)} kN·m${gov.dir === "Y" ? ` (αs ${fx(gov.ax.h.as, 3)}, Mo ${fx(gov.ax.h.Mo, 0)} kN·m over le ${fx(gov.ax.h.le / 1000, 2)} m)` : ""}`] : []),
       ...ps.work,
     ],
   }));
-  const govV = results.reduce((a, r) => (r.Vmax > a.Vmax ? r : a), results[0]);
-  checks.push(check("Piles", "Pile shear", govV.Vmax, ps.phiV, {
-    unit: "kN", src: ps.kind === "steel" ? "AS 4100 Cl 5.11.4" : ps.kind === "concrete" ? "AS 3600 Cl 8.2.4" : "AS 1720.1 Cl 3.2.5",
+  const govV = results.reduce((a, r) => (r.vRatio > a.vRatio ? r : a), results[0]);
+  const srcShear = { steel: "AS 4100 Cl 5.11.4", hpile: "AS 4100 Cl 5.11.2, 5.11.4", cfst: "AS 4100 Cl 5.11.4 (tube only)", frp: C.FRP.src.split(";")[0], concrete: "AS 3600 Cl 8.2.4", timber: "AS 1720.1 Cl 3.2.5" };
+  checks.push(check("Piles", "Pile shear", govV.Vmax, govV.ax.phiV, {
+    unit: "kN", src: srcShear[ps.kind] || "AS 4100 Cl 5.11.4",
     working: [`Governing: ${govV.combo.name}. Largest shear anywhere along the pile, from the same Winkler solution: V* = ${fx(govV.Vmax, 2)} kN (load at the guide ${fx(govV.H, 2)} kN; below the bed the soil reaction can raise it)`],
   }));
   checks.push(check("Piles", "Lateral ground resistance", govGeo.H, govGeo.brom.Hu, {
     unit: "kN", src: "AS 2159 Cl 4.3 (φg), Broms (1964) free-head pile",
     working: [
       `Governing: ${govGeo.combo.name}; H* = ${fx(govGeo.H, 2)} kN at e = ${fx(govGeo.lever, 2)} m above the bed`,
-      `φg = φgb = ${fx(phiG, 2)} (ARR ${pp.arr}, ${pp.redundancy} redundancy, no load testing; AS 2159 Table 4.3.2(C)), applied to the soil inside the mechanism; pile at its design capacity φM = ${fx(My, 1)} kN·m`,
-      `Broms ${soil.type === "clay" ? `cohesive, φg·su = ${fx(phiG * soil.su, 2)} kPa, 9·φg·su·D below 1.5D` : `cohesionless, φ' = ${soil.phi}°, Kp = ${fx(govGeo.brom.Kp, 3)}, φg·3Kpγ'Dz with γ' = ${soil.gamma} kN/m³`}: short pile Rd = ${fx(govGeo.brom.Hs, 1)} kN, long pile Rd = ${fx(govGeo.brom.Hl, 1)} kN → ${govGeo.brom.mode}`,
+      `φg = φgb = ${fx(phiG, 2)} (ARR ${pp.arr}, ${pp.redundancy} redundancy, no load testing; AS 2159 Table 4.3.2(C)), applied to the soil inside the mechanism; pile at its design capacity φM = ${fx(govGeo.ax.phiM, 1)} kN·m`,
+      prof.single
+        ? `Broms ${soil.top.type === "clay" ? `cohesive, φg·su = ${fx(phiG * soil.top.su, 2)} kPa, 9·φg·su·D below 1.5D` : `cohesionless, φ' = ${soil.top.phi}°, Kp = ${fx(govGeo.brom.Kp, 3)}, φg·3Kpγ'Dz with γ' = ${soil.top.gamma} kN/m³`}: short pile Rd = ${fx(govGeo.brom.Hs, 1)} kN, long pile Rd = ${fx(govGeo.brom.Hl, 1)} kN → ${govGeo.brom.mode}`
+        : `Layered ground, limit equilibrium of the free-head pile with pu of each layer (sand 3Kpσ'vD, clay 9suD below 1.5D, rock αr qur D(1 + 1.4zr/D) ≤ 5.2αr qur D, Reese 1997), all factored by φg: short pile Rd = ${fx(govGeo.brom.Hs, 1)} kN (rotation at ${fx(govGeo.brom.zr, 2)} m), long pile Rd = ${fx(govGeo.brom.Hl, 1)} kN → ${govGeo.brom.mode}`,
+      ...(prof.rockTop !== null ? [prof.rockTop < Lreq ? `Rock from ${fx(prof.rockTop, 2)} m below the scoured bed: rock socket ${fx(Lreq - prof.rockTop, 2)} m (at least 2D), drilled and grouted` : `Rock from ${fx(prof.rockTop, 2)} m below the scoured bed; the toe stops above it`] : []),
       +pp.embed > 0 ? `Embedment ${fx(Lreq, 2)} m as given` : `Shortest embedment that carries every case: ${fx(Lreq, 2)} m (rounded up to 0.5 m, at least 3 m)`,
       ...embedNotes,
     ],
@@ -409,7 +491,7 @@ function pileDesign(p, lay, floats, loads, levels, gw, berth, ctx = {}) {
     sls = ctx.sls.map((L) => {
       const e = L.level + floats.walkway.freeboardDL + +pp.guideAbove - ground, depth = L.level - ground;
       const H = Math.max(L.dirs.X.total, L.dirs.Y.total) / n;
-      const q = (0.5 * rho * L.Vc ** 2 / 1000) * C.CD_CURRENT.pileRough * D;
+      const q = (0.5 * rho * L.Vc ** 2 / 1000) * cdPile * D;
       const resp = pileResponse({ e, L: Lreq, EI: ps.EI, soil, H, D, q, qFrom: e - depth, qTo: e });
       return { combo: L.combo, level: L.level, H, delta: Math.abs(resp.delta), e };
     });
@@ -439,7 +521,7 @@ function pileDesign(p, lay, floats, loads, levels, gw, berth, ctx = {}) {
     unit: "m", sense: "min", src: "AS 3962 Cl 4.14; TMR Table 5.2 (HAT + 2.5 m)",
     working: [`Maximum level = HAT + sea level rise + storm surge (1 in 100 ARI) = ${fx(levels.MAX, 2)} m CD`, `Wave crest H1/2 = 1.67 × ${fx(+p.site.Hs, 2)} / 2 = ${fx(crest, 2)} m; deck at ${fx(deckMax, 2)} m CD on the crest`, topWork],
   }));
-  return { type: "piles", ps, n, phiG, Lreq, results, gov, govGeo, govDef, checks, pileTop, toe: ground - Lreq, ground, embedNotes, sls };
+  return { type: "piles", ps, prof, socket: prof.rockTop !== null && prof.rockTop < Lreq ? Lreq - prof.rockTop : 0, n, phiG, Lreq, results, gov, govGeo, govDef, checks, pileTop, toe: ground - Lreq, ground, embedNotes, sls };
 }
 
 /** Standard sizes tried, lightest first, when the pile is left to Pontoon to choose. */
@@ -448,6 +530,9 @@ export const PILE_CATALOGUE = {
     .map(([d, t]) => ({ d, t })),
   concrete: [[350, 8, 20], [400, 8, 24], [450, 8, 24], [450, 12, 24], [500, 12, 24], [550, 12, 28], [600, 12, 32]].map(([b, bars, db]) => ({ b, bars, db })),
   timber: [300, 350, 400, 450, 500, 550, 600].map((D) => ({ D })),
+  hpile: C.H_SECTIONS.map((h) => ({ section: h.name })),
+  frp: C.FRP.sizes.map(([d, t]) => ({ d, t })),
+  cfst: [[273.1, 9.3], [323.9, 9.5], [355.6, 9.5], [406.4, 9.5], [406.4, 12.7], [457, 12.7], [508, 12.7], [559, 12.7], [610, 12.7], [610, 16], [711, 16], [813, 16], [914, 19]].map(([d, t]) => ({ d, t })),
 };
 
 function sizePiles(p, lay, floats, loads, levels, gw, berth, ctx) {
@@ -459,6 +544,9 @@ function sizePiles(p, lay, floats, loads, levels, gw, berth, ctx) {
     const q = { ...p, piles: { ...pp, embed: null, spacing } };
     if (pp.type === "concrete") q.piles.concrete = { ...pp.concrete, ...size };
     else if (pp.type === "timber") q.piles.timber = { ...pp.timber, ...size };
+    else if (pp.type === "hpile") q.piles.h = { ...(pp.h || {}), ...size };
+    else if (pp.type === "frp") q.piles.frp = { ...(pp.frp || {}), ...size };
+    else if (pp.type === "cfst") q.piles.cfst = { ...(pp.cfst || {}), ...size };
     else Object.assign(q.piles, size);
     return { ...pileDesign(q, lay, floats, loads, levels, gw, berth, ctx), size, auto: true, tried: list.indexOf(size) + 1, spacing };
   };
@@ -485,7 +573,7 @@ function sizePiles(p, lay, floats, loads, levels, gw, berth, ctx) {
 /** Mass of one arm moving sideways (t): pontoons, boats, and the sway added mass ρπT²/2 per metre of walkway. */
 function armMass(lay, floats, gw) {
   const rho = gw / G, T = floats.walkway.ini.T;
-  return (floats.walkway.sec.w * lay.walkLen + floats.finger.sec.w * lay.fingerL * (lay.perSide + 1) * lay.sides) / G
+  return (floats.walkway.sec.w * lay.walkLen + (lay.fingers ? floats.finger.sec.w * lay.fingerL * (lay.ports ? lay.perSide : lay.perSide + 1) * lay.sides : 0)) / G
     + lay.v.disp * lay.perArm + rho * Math.PI * T * T / 2 * lay.walkLen;
 }
 
@@ -502,18 +590,18 @@ function dynamics(p, lay, floats, piles, gw) {
   const fm = md.map((q, i) => ({ ...q, name: names[i] || `Mode ${i + 1}` }));
   // sway of the arm on its piles (or chains)
   const Marm = armMass(lay, floats, gw);
-  if (piles.type === "chains") {
+  if (piles.type !== "piles") {
     const sway = 2 * Math.PI * Math.sqrt(Marm / piles.stiffness);
     const Tp = +p.site.Tp;
-    const near = [{ n: "heave", T: heave }, { n: "roll", T: roll }, { n: "sway on the chains", T: sway }, ...fm.slice(2, 4).map((q) => ({ n: q.name, T: q.T }))].filter((q) => Math.abs(q.T - Tp) / Tp < 0.2);
+    const near = [{ n: "heave", T: heave }, { n: "roll", T: roll }, { n: `sway on the ${piles.type === "arms" ? "arms" : piles.type === "elastic" ? "elastic lines" : "chains"}`, T: sway }, ...fm.slice(2, 4).map((q) => ({ n: q.name, T: q.T }))].filter((q) => Math.abs(q.T - Tp) / Tp < 0.2);
     return { heave, roll, ma, m, flex: fm, sway, pile: null, Marm, near, kW };
   }
-  const unit = pileResponse({ e: piles.gov.e, L: piles.Lreq, EI: piles.ps.EI, soil: p.piles.soil, H: 1, D: piles.ps.D });
+  const unit = pileResponse({ e: piles.gov.e, L: piles.Lreq, EI: piles.ps.EI, soil: piles.prof, H: 1, D: piles.ps.D });
   const sway = 2 * Math.PI * Math.sqrt(Marm / (piles.n * unit.stiffness));
   // the pile itself (cantilever on the subgrade, steel + entrained water)
   const pm = modes({
     L: piles.gov.e + piles.Lreq, EI: piles.ps.EI, m: piles.ps.mass + rho * Math.PI * piles.ps.D ** 2 / 4,
-    k: (x) => { const z = x - piles.gov.e; return z <= 0 ? 0 : p.piles.soil.type === "clay" ? 67 * p.piles.soil.su : 4500 * z; }, n: 24,
+    k: (x) => subgradeAt(piles.prof, x - piles.gov.e, piles.ps.D), n: 24,
   }, 3);
   const Tp = +p.site.Tp;
   const near = [{ n: "heave", T: heave }, { n: "roll", T: roll }, ...fm.slice(2, 4).map((q) => ({ n: q.name, T: q.T }))].filter((q) => Math.abs(q.T - Tp) / Tp < 0.2);
@@ -527,7 +615,7 @@ export function analyse(input) {
   const t0 = Date.now();
   const rho = p.water === "fresh" ? C.WATER.fresh : C.WATER.sea;
   const gw = (rho * G) / 1000; // kN/m³
-  const acc = C.FLOTATION[p.access] || C.FLOTATION.unrestricted;
+  const acc = C.floatLoads(p);
   const fingerKind = p.type === "attenuator" ? "concrete" : p.type;
   // widths not given: the narrowest (from the code / usual minimum, in 0.1 m steps) that meets
   // every floating check of AS 3962 — the least material that works. Widening only helps some
@@ -535,6 +623,12 @@ export function analyse(input) {
   // when no width passes the narrowest practical width is kept and the failing checks are shown.
   let lay = layoutOf(p);
   const auto = {};
+  // jet ski ports: the craft lives on its port, so its weight is dead load on the finger
+  if (lay.ports) {
+    const craft = (lay.v.disp * G) / (lay.fingerW * lay.fingerL);
+    p.finger = { ...p.finger, sdl: (+(p.finger.sdl ?? p.section.sdl) || 0) + craft };
+    auto.craftKPa = craft;
+  }
   const widest = p.type === "attenuator" ? 8 : 4;
   const fits = (kind, spec, B, L, name) => floating({ key: "trial", name, B, L, sec: section(kind, spec, B) }, p, gw, acc).checks.every((c) => c.pass);
   const narrowest = (kind, spec, B0, max, L, name) => {
@@ -568,6 +662,29 @@ export function analyse(input) {
     auto.layers = use.layers; auto.ballast = use.ballast;
     if (!found) auto.modularFailed = true;
   }
+  // steel tubes: the smallest tube diameter (walkway and finger each) whose widths pass
+  if (p.type === "steel" && (p.section.form || "box") === "tubes") {
+    const sizes = C.STEEL_TUBES;
+    const pickW = !(+p.section.tubeD > 0), pickF = !(+p.finger.tubeD > 0);
+    let w0 = null, f0 = null;
+    for (const D of pickW ? sizes : [+p.section.tubeD]) { const spec = { ...p.section, tubeD: D }; const B = +p.layout.walkwayWidth > 0 ? lay.walkW : narrowest(p.type, spec, Math.max(lay.walkW, (+spec.tubes || 2) * D), widest, lay.moduleL, "Walkway"); if (B !== null) { w0 = { D, B }; break; } }
+    for (const D of pickF ? sizes : [+p.finger.tubeD]) { const spec = { ...p.section, ...p.finger, tubeD: D }; const B = +p.layout.fingerWidth > 0 ? lay.fingerW : narrowest(fingerKind, spec, Math.max(lay.fingerW, (+spec.tubes || 2) * D), 3, lay.fingerL, "Finger"); if (B !== null) { f0 = { D, B }; break; } }
+    p.section = { ...p.section, tubeD: w0 ? w0.D : (+p.section.tubeD || sizes.at(-1)) };
+    p.finger = { ...p.finger, tubeD: f0 ? f0.D : (+p.finger.tubeD || sizes.at(-1)) };
+    auto.tubeD = p.section.tubeD; auto.fingerTubeD = p.finger.tubeD;
+    found = { wB: w0 ? w0.B : null, fB: f0 ? f0.B : null };
+  }
+  // steel boxes: the shallowest depth (walkway and finger each) whose widths pass
+  if (!found && p.type === "steel" && (p.section.form || "box") === "box" && (!(+p.section.D > 0) || !(+p.finger.D > 0))) {
+    const depths = C.STEEL_BOX_DEPTHS, pickW = !(+p.section.D > 0), pickF = !(+p.finger.D > 0);
+    let wD = null, fD = null;
+    for (const D of pickW ? depths : [+p.section.D]) { const w = widths({ ...p.section, D }); if (w.wB !== null) { wD = { D, B: w.wB }; break; } }
+    for (const D of pickF ? depths.filter((x) => x <= (wD ? wD.D : 9)) : [+p.finger.D]) { const w = widths(p.section, widest, 3); const fSpec = { ...p.section, ...p.finger, D }; const fB = +p.layout.fingerWidth > 0 ? (fits(fingerKind, fSpec, lay.fingerW, lay.fingerL, "Finger") ? lay.fingerW : null) : narrowest(fingerKind, fSpec, lay.fingerW, 3, lay.fingerL, "Finger"); if (fB !== null) { fD = { D, B: fB }; break; } }
+    p.section = { ...p.section, D: wD ? wD.D : (+p.section.D || 0.7) };
+    p.finger = { ...p.finger, D: fD ? fD.D : (+p.finger.D || (wD ? wD.D : 0.6)) };
+    auto.boxD = p.section.D; auto.fingerBoxD = p.finger.D;
+    found = { wB: wD ? wD.B : null, fB: fD ? fD.B : null };
+  }
   if (!found) found = widths(p.section);
   if (!(+p.layout.walkwayWidth > 0)) auto.walkwayWidth = found.wB ?? lay.walkW;
   if (!(+p.layout.fingerWidth > 0)) auto.fingerWidth = found.fB ?? lay.fingerW;
@@ -584,13 +701,13 @@ export function analyse(input) {
   const levels = { LAT: +p.site.LAT, HAT: +p.site.HAT + +p.site.slr, MAX: +p.site.HAT + +p.site.slr + +p.site.surge };
   const depthHAT = Math.max(0.5, levels.HAT - +p.site.seabed);
   const struct = { walkway: structure(els.walkway, p, gw, p.site, depthHAT) };
-  if (fingerKind === "concrete" || fingerKind === "framed") struct.finger = structure(els.finger, p, gw, p.site, depthHAT);
+  if (lay.fingers && (fingerKind === "concrete" || fingerKind === "framed" || fingerKind === "steel")) struct.finger = structure(els.finger, p, gw, p.site, depthHAT);
   // environment
   const wind = windSpeed(p);
   const combos = C.COMBOS.filter((c) => !c.berthing && (!c.when || +p.site.surge > 0));
   const loads = combos.map((combo) => ({ combo, ...armLoads(p, lay, floats, combo, levels, gw, wind) }));
   // berthing energy, AS 3962 Cl 4.9 with PIANC (2002) added mass Cm = 1 + 2D/B, mid-point (Ce = 1)
-  const Vb = C.berthingSpeed(v.L);
+  const Vb = C.useOf(p) === "ferry" ? Math.max(C.berthingSpeed(v.L), C.USES.ferry.berthing) : C.berthingSpeed(v.L);
   const Cm = 1 + (2 * v.hullDraft) / v.beam;
   const berth = { V: Vb, Cm, E: 0.5 * v.disp * Vb * Vb * Cm, disp: v.disp };
   // framed pontoons: the stringers set the module's stiffness on the water; take the lightest that passes
@@ -624,9 +741,13 @@ export function analyse(input) {
   ];
   const sls = slsCombos.map((combo) => ({ combo, ...armLoads(p, lay, floats, combo, levels, gw, slsWind) }));
   const eqB = p.seismic.on ? { ...seismicBasis(p), mass: armMass(lay, floats, gw) } : null;
-  const chains = p.mooring.type === "chains";
-  const piles = chains ? mooringDesign(p, lay, floats, loads, levels, gw) : sizePiles(p, lay, floats, loads, levels, gw, berth, { sls, slsWind, eq: eqB });
-  if (piles.spacingClosed) p.piles = { ...p.piles, spacing: piles.spacing };
+  const mt = ["chains", "elastic", "arms"].includes(p.mooring.type) ? p.mooring.type : "piles";
+  const chains = mt !== "piles"; // held by something other than guide piles
+  const piles = mt === "chains" ? mooringDesign(p, lay, floats, loads, levels, gw)
+    : mt === "elastic" ? elasticDesign(p, lay, floats, loads, levels, gw, sls)
+    : mt === "arms" ? armsDesign(p, lay, floats, loads, levels, berth)
+    : sizePiles(p, lay, floats, loads, levels, gw, berth, { sls, slsWind, eq: eqB });
+  if (piles.spacingClosed) { if (piles.type === "piles") p.piles = { ...p.piles, spacing: piles.spacing }; else p.mooring = { ...p.mooring, spacing: piles.spacing }; }
   const nOf = (len) => Math.max(2, Math.ceil(len / Math.max(2, +(chains ? p.mooring.spacing : p.piles.spacing))) + 1);
   piles.total = piles.n * lay.arms + (lay.spine ? nOf(lay.spine.len) : 0) + (lay.head ? nOf(lay.head.len) : 0);
   const dyn = dynamics(p, lay, floats, piles, gw);
@@ -637,7 +758,7 @@ export function analyse(input) {
   const climate = C.WAVE_CLIMATE.factors[p.site.climate || "good"];
   const behind = att.Kt * +p.site.Hs;
   const checks = [
-    ...floats.walkway.checks, ...floats.finger.checks,
+    ...floats.walkway.checks, ...(lay.fingers ? floats.finger.checks : []),
     ...Object.values(struct).flatMap((s) => s.checks),
     ...piles.checks,
     ...conn.checks, ...(guides ? guides.checks : []),

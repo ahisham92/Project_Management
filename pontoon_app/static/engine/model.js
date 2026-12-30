@@ -15,7 +15,9 @@ export const KIND_NAMES = {
   framed: "Framed on HDPE floats",
   modular: "Modular HDPE cubes",
   attenuator: "Concrete wave attenuator",
+  steel: "Steel box or tube pontoon",
 };
+export const STEEL_KN = 77.0; // kN/m³
 
 /** Typical self-weights (kPa) of framed systems; replace with the supplier's figures. */
 export const FRAME_KPA = { aluminium: 0.25, steel: 0.45, timber: 0.35 };
@@ -58,6 +60,43 @@ export function section(kind, s, B) {
       EI: Ec * 1000 * I, Ec, I, mass: w / 9.80665, D, B,
       parts: { kind, B, D, tw, td, tb: tb + ballast, concA, voidB, voidD, zc },
       breakdown: [["Concrete shell", wc], ["EPS core", we], ["Fittings and services", ws]],
+    };
+  }
+  if (kind === "steel" && (s.form || "box") === "box") {
+    // welded steel box: deck, bottom and side plates (mm), stiffeners and bulkheads as a share of the plate weight
+    const D = +s.D || 0.7, td = (+s.plateDeck || 6) / 1000, tb = (+s.plateBottom || 8) / 1000, ts = (+s.plateSide || 6) / 1000;
+    const kst = 1 + (+s.stiffenerShare >= 0 && s.stiffenerShare !== null && s.stiffenerShare !== "" ? +s.stiffenerShare : 0.3);
+    const wd = B * td * STEEL_KN * kst, wb = B * tb * STEEL_KN * kst, wsd = 2 * D * ts * STEEL_KN * kst;
+    const we = s.fill === "air" ? 0 : (B - 2 * ts) * (D - td - tb) * EPS_DENSITY, ws = sdl * B;
+    const w = wd + wb + wsd + we + ws;
+    const zg = (wd * (D - td / 2) + wb * (tb / 2) + wsd * (D / 2) + we * (D / 2) + ws * (D + 0.05)) / w;
+    const I = boxI(B, D, ts, td, tb);
+    return {
+      rects: [{ y0: -B / 2, y1: B / 2, z0: 0, z1: D }], cover: 1, top: D, deck: D, w, zg, EI: 200000 * 1000 * I, I, mass: w / 9.80665, D, B,
+      parts: { kind: "steel", form: "box", B, D, td, tb, ts, kst, fill: s.fill || "eps" },
+      breakdown: [["Steel plates", (wd + wb + wsd) / kst], ["Stiffeners and bulkheads", ((wd + wb + wsd) * (kst - 1)) / kst], ...(we ? [["EPS fill", we]] : []), ["Fittings and services", ws]],
+    };
+  }
+  if (kind === "steel") {
+    // steel tube floats along the pontoon under a steel frame and deck; each circle as horizontal slices of equal area
+    const nt = Math.max(1, Math.round(+s.tubes || 2)), Dt = +s.tubeD || 0.9, tt = (+s.tubeT || 8) / 1000;
+    const frameH = +s.frameH || 0.25, deckT = 0.04, R = Dt / 2;
+    const ys = nt === 1 ? [0] : Array.from({ length: nt }, (_, i) => -B / 2 + R + (i * (B - Dt)) / (nt - 1));
+    const seg = (z) => { const c = Math.max(-R, Math.min(R, z - R)); return R * R * Math.asin(c / R) + c * Math.sqrt(R * R - c * c); }; // area below z, less a constant
+    const N = 16, rects = [];
+    for (const yc of ys) for (let i = 0; i < N; i++) {
+      const z0 = (i * Dt) / N, z1 = ((i + 1) * Dt) / N, wdt = (seg(z1) - seg(z0)) / (z1 - z0);
+      rects.push({ y0: yc - wdt / 2, y1: yc + wdt / 2, z0, z1 });
+    }
+    const wt = nt * Math.PI * Dt * tt * STEEL_KN * 1.1; // ring stiffeners and end caps 10 %
+    const wfr = FRAME_KPA.steel * B, wd = (DECK_KPA[s.deck] ?? 0.35) * B, ws = sdl * B;
+    const w = wt + wfr + wd + ws, deck = Dt + frameH + deckT;
+    const zg = (wt * R + wfr * (Dt + frameH / 2) + wd * (deck - deckT / 2) + ws * (deck + 0.05)) / w;
+    const I = nt * (Math.PI / 8) * Dt ** 3 * tt;
+    return {
+      rects, cover: 1, top: Dt, deck, w, zg, EI: 200000 * 1000 * I, I, mass: w / 9.80665, D: deck, B,
+      parts: { kind: "steel", form: "tubes", B, nt, Dt, tt, ys, frameH, deckT, deckType: s.deck || "timber" },
+      breakdown: [[`Steel tubes (${nt} × Ø${Math.round(Dt * 1000)})`, wt], ["Steel frame", wfr], [`${cap(s.deck || "timber")} deck`, wd], ["Fittings and services", ws]],
     };
   }
   if (kind === "modular") {

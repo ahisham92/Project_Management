@@ -53,10 +53,10 @@ export function frameDesign(p, el, st, stringer, extra = {}) {
   const grade = s.timberGrade || "F17", B = el.B, checks = [], name = el.name;
   const deckType = s.deck || "timber";
   const Gd = (FRAME_KPA[frame] ?? 0.25) + (DECK_KPA[deckType] ?? 0.35) + (+s.sdl || 0); // kPa on the deck structure
-  const Q = C.DECK_LIVE.udl, P = C.DECK_LIVE.point;
+  const Q = C.deckLive(p).udl, P = C.deckLive(p).point;
   const mat = { aluminium: "AS/NZS 1664.1", steel: "AS 4100", timber: "AS 1720.1" }[frame];
   // ---- deck boards: the joist spacing is the widest that the deck spans (or as given)
-  const deck = (sp) => deckCheck(deckType, sp, Gd, s);
+  const deck = (sp) => deckCheck(deckType, sp, Gd, s, p);
   const spacings = +s.joistSpacing > 0 ? [+s.joistSpacing] : [1.2, 1.0, 0.8, 0.6, 0.5, 0.45, 0.4, 0.3];
   const sp = spacings.find((x) => deck(x).u <= 1) ?? spacings.at(-1);
   const dk = deck(sp);
@@ -97,7 +97,7 @@ export function frameDesign(p, el, st, stringer, extra = {}) {
   const uJ = joistU(frame, joist, Mj, Vj, joined, grade);
   checks.push(check(name, "Frame joists (cross members)", uJ, 1, {
     src: `${mat}; AS 3962 Cl 4.7.2`,
-    working: [`Span ${fx(Bj, 2)} m between stringers, at ${fx(sp, 2)} m: G = ${fx(Gd, 2)} kPa (frame, deck, fittings), Q = 3 kPa or 4.5 kN`, `M* = ${fx(Mj, 3)} kN·m, V* = ${fx(Vj, 2)} kN; ${jm.desc}: φM ${fx(jm.phiMx, 2)} kN·m, φV at the ends ${fx(jw.phiVx, 1)} kN → ${fx(uJ, 3)}`],
+    working: [`Span ${fx(Bj, 2)} m between stringers, at ${fx(sp, 2)} m: G = ${fx(Gd, 2)} kPa (frame, deck, fittings), Q = ${fx(Q, 1)} kPa or ${fx(P, 1)} kN`, `M* = ${fx(Mj, 3)} kN·m, V* = ${fx(Vj, 2)} kN; ${jm.desc}: φM ${fx(jm.phiMx, 2)} kN·m, φV at the ends ${fx(jw.phiVx, 1)} kN → ${fx(uJ, 3)}`],
   }));
   // ---- joist-to-stringer connection
   let conn;
@@ -126,8 +126,8 @@ function joistU(frame, js, M, V, joined, grade) {
 }
 
 /** Deck spanning sp between joists, one board or plank taking the 4.5 kN point load. */
-function deckCheck(type, sp, Gd, s) {
-  const P = C.DECK_LIVE.point, Q = C.DECK_LIVE.udl;
+function deckCheck(type, sp, Gd, s, p) {
+  const P = C.deckLive(p).point, Q = C.deckLive(p).udl;
   if (type === "timber") {
     const d = +s.boardT || 45, b = +s.boardW || 140, tb = timberRect(d, b, s.timberGrade || "F17");
     const bm = b / 1000, M = Math.max((1.2 * 0.35 * bm * sp * sp) / 8 + (1.5 * P * sp) / 4, ((1.2 * 0.35 + 1.5 * Q) * bm * sp * sp) / 8);

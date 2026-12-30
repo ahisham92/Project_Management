@@ -528,12 +528,18 @@ async function projectPage(id, tab, sectionId) {
     used.innerHTML = '<h2>Storage</h2><p class="status">Working out…</p>';
     host.append(used);
     storagePanel(used, id);
+    const usual = document.createElement("div");
+    usual.className = "panel";
+    usual.dataset.free = "";
+    host.append(usual);
+    usualPanel(usual, id);
     // The Project tab one block at a time, like the Design settings pages.
     pageBlocks(`project:${p.id}`, [
       { title: "Project details", els: [info] },
       { title: "Sites on the map", els: [sites] },
       { title: "Prices", els: [prices] },
       { title: "Drawing names", els: [names] },
+      { title: "Usual settings", els: [usual] },
       { title: "Storage", els: [used] },
     ]);
   }
@@ -618,6 +624,7 @@ const PRICE_PAGES = [
   { title: "Rates", intro: "Unit rates for concrete, reinforcement and structural steel, in the project's currency.", keys: ["currency", "currency_default", "concrete_slab", "concrete_beams", "concrete_infill", "rebar", "steel"] },
   { title: "Steel sections", intro: "Sheet piles, tubes and other steel priced by weight or length.", keys: ["steel_elements"] },
   { title: "Bored piles", intro: "Piles priced per linear metre with their reinforcement.", keys: ["piles"] },
+  { title: "Embodied carbon", intro: "Carbon factors for the materials. Fill them in to see tonnes of CO₂e beside the cost; they change no design.", keys: ["carbon"] },
 ];
 const DRAWING_PAGES = [
   { title: "Bars", intro: "The layer, line style and family type each bar diameter is drawn with.", keys: ["bars"] },
@@ -1019,7 +1026,7 @@ function renderField(obj, key, prop, inner, nullable, path) {
     // e.g. the rows allowed in a pile cage
     f.classList.add("full");
     f.innerHTML = `<label>${esc(title)}</label><div class="checks">${inner.items.enum
-      .map((o) => `<label><input type="checkbox" value="${o}" ${value.includes(o) ? "checked" : ""}> ${esc(optionLabel(key, o))}</label>`)
+      .map((o) => `<label><input type="checkbox" value="${o}" ${value.includes(o) ? "checked" : ""}> ${key === "main_bars" ? `Ø${o}` : esc(optionLabel(key, o))}</label>`)
       .join("")}</div>${hint}`;
     f.querySelectorAll("input").forEach(
       (c) =>
@@ -2951,6 +2958,55 @@ function overallRatio(st) {
 }
 
 // Results designed before their inputs changed say so, naming what changed.
+// The settings new projects start from: this project's design settings, prices and drawing names.
+async function usualPanel(box, pid) {
+  const draw = (u) => {
+    box.innerHTML = `<h2>Usual settings</h2>
+      <p class="sub">Save this project's design settings, prices and drawing names, and new projects can start from them. Projects you already have don't change. Everyone who uses this Triton shares the same usual settings.</p>
+      <p class="status">${u ? `Saved from <strong>${esc(u.project)}</strong>, ${esc(when(u.saved_at))}.` : "None saved yet: new projects start from Triton's own."}</p>
+      <div class="row"><button data-keep>Save this project's as the usual ones</button>${u ? '<button class="quiet" data-forget>Forget them</button>' : ""}<span class="status" data-said></span></div>`;
+    const said = box.querySelector("[data-said]");
+    const act = (f) => async () => {
+      try {
+        await f();
+      } catch (e) {
+        said.textContent = e.message;
+      }
+    };
+    box.querySelector("[data-keep]").onclick = act(async () => {
+      if (u && !(await cdt.confirmBox(`Replace the usual settings saved from "${u.project}"?`, { ok: "Replace them" }))) return;
+      if (state.dirty) await save();
+      if (state.errors?.length) throw new Error("Fix the inputs marked in red first.");
+      draw(await api(`${ROOT}/api/usual-settings`, { method: "PUT", body: JSON.stringify({ project_id: pid }) }));
+    });
+    const forget = box.querySelector("[data-forget]");
+    if (forget) forget.onclick = act(async () => {
+      await api(`${ROOT}/api/usual-settings`, { method: "DELETE" });
+      draw(null);
+    });
+  };
+  draw(await api(`${ROOT}/api/usual-settings`).catch(() => null));
+}
+
+// What the new workbook changed, element by element: utilisation and steel before and after.
+function workbookChangesHtml(res) {
+  const c = res?.workbook_changes;
+  if (!c) return "";
+  const num = (v, d) => (v == null ? "–" : fmt(v, d));
+  const tag = { "now fails": "flag-bad", "now passes": "flag-ok" };
+  const fails = c.rows.filter((r) => r.verdict === "now fails").length;
+  const rows = c.rows.map((r) => {
+    const d = r.change;
+    const change = d == null ? "–" : Math.abs(d) < c.small ? "no change" : `<span class="${d > 0 ? "flag-bad" : "flag-ok"}">${d > 0 ? "+" : "−"}${fmt(Math.abs(d), 2)}</span>`;
+    const verdict = r.verdict === "same" ? (r.after.passed ? "Passes, as before" : "Fails, as before") : { new: "New element", gone: "No longer designed", "now fails": "Now fails", "now passes": "Now passes" }[r.verdict];
+    return `<tr><td>${esc(r.name)}</td><td>${num(r.before?.utilisation, 2)}</td><td>${num(r.after?.utilisation, 2)}</td><td>${change}</td>
+      <td>${num(r.before?.kg_per_m3, 0)}</td><td>${num(r.after?.kg_per_m3, 0)}</td><td><span class="${tag[r.verdict] || ""}">${verdict}</span></td></tr>`;
+  }).join("");
+  return `<details class="panel" data-wb-changes ${fails ? "open" : ""}><summary><strong>What the new workbook changed</strong>${fails ? ` <span class="flag-bad">${fails} now fail${fails === 1 ? "s" : ""}</span>` : ""}</summary>
+    <p class="status">Against the design of ${esc(when(c.run_at))}, from the workbook before. Settings you changed since then count too.</p>
+    <div class="scroll"><table class="cost"><tr><th>Element</th><th>Utilisation before</th><th>Now</th><th>Change</th><th>Steel before (kg/m³)</th><th>Now</th><th>Result</th></tr>${rows}</table></div></details>`;
+}
+
 function staleHtml(res) {
   if (!res?.changed?.length) return "";
   return `<div class="stale"><strong>Inputs updated since this design:</strong> ${esc(res.changed.join(", "))}.
@@ -3821,7 +3877,7 @@ function drawCards(res, full = res, withBars = full) {
         <td>${fmt(overallRatio(p.steel), 2)}%</td><td class="${p.reinforcement_ratio_pct > (p.spacing_limits?.max_ratio_pct ?? 4) + 1e-9 ? "bad" : "muted"}">${fmt(p.reinforcement_ratio_pct, 2)}%</td><td>${fmt(kg)}</td></tr>`;
     })
     .join("");
-  out.innerHTML = `${staleHtml(full)}<p class="status">Designed ${esc(when(res.run_at))} (Cairo time).</p>
+  out.innerHTML = `${staleHtml(full)}${workbookChangesHtml(full)}<p class="status">Designed ${esc(when(res.run_at))} (Cairo time).</p>
     ${res.skipped.map((s) => `<p class="status">${esc(s)}</p>`).join("")}
     ${(() => {
       const list = alerts(res).filter((a) => a.level !== "safe");
@@ -4514,6 +4570,9 @@ function costSummaryHtml(c, cur) {
     { label: "Concrete", value: `${fmt(t.concrete_m3, 0)} m³`, color: "#8c877c", sub: `${fmt(c.per_m.concrete_m3, 2)} m³/m` },
     { label: "Reinforcement", value: `${fmt(t.rebar_t, 1)} t`, color: "#c2477d", sub: `${fmt(c.per_m.rebar_t, 3)} t/m` },
     { label: "Structural steel", value: `${fmt(t.steel_t, 1)} t`, color: "#1e8fc0", sub: `${fmt(c.per_m.steel_t, 3)} t/m` },
+    // Only once a carbon factor is given on the Project tab.
+    ...(c.carbon ? [{ label: "Embodied carbon", value: `${fmt(t.carbon_t, 0)} tCO₂e`, color: "#3f7d4e", tone: c.carbon.missing.length ? "warn" : "",
+      sub: c.carbon.missing.length ? "factors missing" : `${fmt(c.per_m.carbon_t, 2)} t/m` }] : []),
   ])}${split}`;
 }
 
@@ -4636,6 +4695,7 @@ async function renderCostingTab(host) {
         ${line("Concrete (m³/m)", (c) => fmt(c ? c.per_m.concrete_m3 : T.berth_length_m ? T.concrete_m3 / T.berth_length_m : null, 2))}
         ${line("Reinforcement (t/m)", (c) => fmt(c ? c.per_m.rebar_t : T.berth_length_m ? T.rebar_t / T.berth_length_m : null, 3))}
         ${line("Structural steel (t/m)", (c) => fmt(c ? c.per_m.steel_t : T.berth_length_m ? T.steel_t / T.berth_length_m : null, 3))}
+        ${costed.some((c) => c.carbon) ? line("Embodied carbon (tCO₂e/m)", (c) => (c ? (c.carbon ? fmt(c.per_m.carbon_t, 2) : "–") : "")) : ""}
         ${line("Prices complete", (c) => ((c ? c.totals.complete : T.complete) ? "Yes" : "No"))}
         </table></div>${best && costed.length > 1 ? `<p class="status">Lowest cost per metre: ${esc(best.section)}.</p>` : ""}`
       : "";

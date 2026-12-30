@@ -57,6 +57,29 @@ PARAMS = [
     ("gate_open", "Gate open from", "h", 6, 0, 23, 1, "Gate"),
     ("gate_close", "Gate closes at", "h", 22, 1, 24, 1, "Gate"),
 ]
+PARAMS += [
+    ("schedule_reliability", "Ships arriving in their window", "%", 55, 0, 100, 5, "Practice"),
+    ("night_productivity", "Crane rate at night against by day", "%", 92, 50, 100, 1, "Practice"),
+    ("tide_share", "Deep ships that must berth at high water", "%", 0, 0, 100, 5, "Practice"),
+]
+# How the terminal works: key, label, the choices (value, label), default, what it does.
+CHOICES = [
+    ("arrivals", "How ships arrive", [("windows", "Liner windows, some late"), ("random", "At random")], "windows",
+     "Liner services book a weekly window; about half the ships make it (Sea-Intelligence's schedule reliability), the rest come up to a day and a half late."),
+    ("berth_order", "Which ship berths first", [("fcfs", "First come, first served"), ("biggest", "Biggest call first"),
+                                                ("smallest", "Smallest call first")], "fcfs",
+     "Smallest first cuts the average wait; biggest first suits the main line's mother ships."),
+    ("night_berthing", "Berthing at night", [("yes", "Day and night"), ("no", "Daylight only (06:00 to 18:00)")], "yes",
+     "Where pilots or tugs work by day only, ships that arrive at night wait at anchor until the morning."),
+    ("shifts", "Shifts", [("3x8", "Three 8-hour shifts"), ("2x12", "Two 12-hour shifts"), ("hot", "Hot-seat changes, no gap")], "3x8",
+     "At each shift change the cranes stand for about half an hour; a hot-seat change, crew handing over in the cab, keeps them working."),
+    ("gate_pattern", "Road trucks at the gate", [("peaks", "Morning and afternoon peaks"), ("appointments", "Booked time slots"),
+                                                 ("flat", "Spread evenly")], "peaks",
+     "Unbooked trucks bunch in the morning and the afternoon; a truck appointment system spreads them over the day."),
+    ("dual_cycling", "Tractors", [("no", "One box each trip"), ("yes", "Dual cycling: a box each way")], "no",
+     "Loading and discharging at the same time lets a tractor carry an export out and an import back on one trip."),
+]
+CHOICE_DEFAULTS = {key: default for key, _, _, default, _ in CHOICES}
 DEFAULTS = {key: default for key, _, _, default, *_ in PARAMS}
 INTEGER = {"days", "berths", "sts", "max_sts_per_ship", "trucks", "rtgs", "gate_lanes", "gate_open", "gate_close"}
 
@@ -175,7 +198,7 @@ def vocab(terminal: str) -> dict[str, Any]:
         else:
             steps.append(f"{'four' if step == 4 else 'two'} more {name}")
     return {"labels": labels, "links": links, "unit": t["unit"], "per_move": t["per_move"], "move": t["move"],
-            "defaults": {**DEFAULTS, **t.get("defaults", {})}, "remedy": {**REMEDY, **t.get("remedy", {})},
+            "defaults": {**DEFAULTS, **CHOICE_DEFAULTS, **t.get("defaults", {})}, "remedy": {**REMEDY, **t.get("remedy", {})},
             "steps": dict(zip([k for k, *_ in STEPS], steps))}
 
 
@@ -192,6 +215,9 @@ def clean(form: dict[str, Any] | None) -> dict[str, Any]:
             value = default
         value = min(max(value, lo), hi)
         out[key] = int(round(value)) if key in INTEGER else value
+    for key, _, options, default, _ in CHOICES:
+        raw = str((form or {}).get(key, default))
+        out[key] = raw if raw in {v for v, _ in options} else default
     if out["gate_close"] <= out["gate_open"]:
         out["gate_close"] = min(24, out["gate_open"] + 1)
     out["max_sts_per_ship"] = min(out["max_sts_per_ship"], out["sts"])
@@ -201,23 +227,61 @@ def clean(form: dict[str, Any] | None) -> dict[str, Any]:
 def _ships(asset_id: int, p: dict[str, Any], start: datetime) -> list[dict[str, Any]]:
     """The ship calls. One random stream per asset, so every scenario sees the same ships.
 
-    Arrival gaps are drawn as uniform numbers and turned into exponential gaps at
-    this scenario's call rate, so more calls a week means the same pattern, closer
-    together, rather than a different pattern.
+    In liner windows, each call has its slot every so many hours and some come
+    late. At random, the same number of calls fall at random times over the period.
     """
     rng = random.Random(f"marinetwin-sim:{asset_id}")
     rate = p["ships_per_week"] / (7 * 24)                 # calls per hour
     hours = p["days"] * 24
-    t, ships = 0.0, []
+    ships = []
+    gap = 1 / rate
+    # At random: as many calls as the windows would bring, at random times over the period (a Poisson
+    # stream with that count), so the two ways of arriving compare the same ships, not more or fewer.
+    count = max(1, math.ceil(hours / gap - 0.5))
+    times = sorted(rng.uniform(0, hours) for _ in range(count))
     for i in range(10000):
-        u, size = rng.random(), rng.random()
-        t += -math.log(1 - u) / rate
-        if t >= hours:
+        u, size, late, delay, deep = rng.random(), rng.random(), rng.random(), rng.random(), rng.random()
+        if p.get("arrivals") == "windows":
+            # The service's window, every so many hours; a late ship comes 4 to 36 hours after it.
+            window = (i + 0.5) * gap
+            arrive = window + (0.0 if late < p["schedule_reliability"] / 100 else 4 + 32 * delay)
+        else:
+            if i >= count:
+                break
+            arrive = times[i]
+        if p.get("arrivals") == "windows" and window >= hours:
             break
         moves = max(100, round(p["moves_per_call"] * (0.6 + 0.8 * size)))
-        ships.append({"n": i + 1, "arrive": t, "moves": moves, "left": moves,
-                      "at": start + timedelta(hours=t)})
+        ships.append({"n": i + 1, "arrive": arrive, "moves": moves, "left": moves,
+                      "deep": deep < p.get("tide_share", 0) / 100, "at": start + timedelta(hours=arrive)})
+    ships.sort(key=lambda s: s["arrive"])
     return ships
+
+
+# Semi-diurnal tide: high water every 12 h 25 min; a deep ship can berth within 1.5 h of it.
+TIDE_PERIOD = 12.42
+TIDE_WINDOW = 1.5
+# Gate arrivals by hour of day for unbooked trucks: a morning and an afternoon peak.
+_PEAKS = {7: 1.3, 8: 1.7, 9: 1.8, 10: 1.5, 11: 1.1, 12: 0.7, 13: 0.9, 14: 1.3, 15: 1.6, 16: 1.5, 17: 1.1, 18: 0.7}
+# Dual cycling: a tractor carries a box both ways on part of its trips (about a third more boxes an hour).
+DUAL_CYCLING = 1.3
+SHIFT_STARTS = {"3x8": (6, 14, 22), "2x12": (7, 19), "hot": ()}
+
+
+def _high_water(h: float) -> bool:
+    phase = (h - 3.0) % TIDE_PERIOD
+    return min(phase, TIDE_PERIOD - phase) <= TIDE_WINDOW
+
+
+def _gate_weights(p: dict[str, Any], hours: int) -> list[float]:
+    """The share of a day's road trucks that arrive in each hour the gate is open."""
+    open_hours = [h for h in range(24) if p["gate_open"] <= h < p["gate_close"]]
+    if p.get("gate_pattern") == "peaks":
+        raw = {h: _PEAKS.get(h, 0.5) for h in open_hours}
+    else:
+        raw = {h: 1.0 for h in open_hours}
+    total = sum(raw.values()) or 1.0
+    return [raw.get(h % 24, 0.0) / total for h in range(hours)]
 
 
 def _weather(asset_id: int, p: dict[str, Any]) -> list[bool]:
@@ -246,9 +310,11 @@ def run(asset_id: int, params: dict[str, Any], start: datetime | None = None, de
     ships = _ships(asset_id, p, start)
     stopped = _weather(asset_id, p)
     sts_up = p["sts"] * p["sts_availability"] / 100
-    truck_cap = p["trucks"] * 60 / p["truck_cycle"]
+    truck_cap = p["trucks"] * 60 / p["truck_cycle"] * (DUAL_CYCLING if p.get("dual_cycling") == "yes" else 1.0)
     gate_hours = [p["gate_open"] <= h % 24 < p["gate_close"] for h in range(hours)]
-    open_per_day = max(1, p["gate_close"] - p["gate_open"])
+    gate_share = _gate_weights(p, hours)
+    shift_starts = SHIFT_STARTS.get(p.get("shifts"), ())
+    held_back = {"night": 0, "tide": 0}       # ship-hours waiting for daylight or the tide
 
     queue: list[dict[str, Any]] = []
     berthed: list[dict[str, Any]] = []
@@ -269,8 +335,21 @@ def run(asset_id: int, params: dict[str, Any], start: datetime | None = None, de
         while arrived < len(ships) and ships[arrived]["arrive"] <= h:
             queue.append(ships[arrived])
             arrived += 1
+        if p.get("berth_order") == "biggest":
+            queue.sort(key=lambda s: (-s["moves"], s["arrive"]))
+        elif p.get("berth_order") == "smallest":
+            queue.sort(key=lambda s: (s["moves"], s["arrive"]))
+        daylight = 6 <= h % 24 < 18
         while queue and len(berthed) < p["berths"]:
-            ship = queue.pop(0)
+            if p.get("night_berthing") == "no" and not daylight:
+                held_back["night"] += len(queue)
+                break
+            # A deep ship waits for high water; the next that can berth goes first.
+            ship = next((s for s in queue if not s.get("deep") or _high_water(h)), None)
+            if ship is None:
+                held_back["tide"] += len(queue)
+                break
+            queue.remove(ship)
             ship["berthed"] = max(h, ship["arrive"])
             ship["start_work"] = ship["berthed"] + BERTHING_HOURS / 2
             berthed.append(ship)
@@ -288,12 +367,16 @@ def run(asset_id: int, params: dict[str, Any], start: datetime | None = None, de
         for s in working:
             s["cranes"] = min(p["max_sts_per_ship"], cranes_free)
             cranes_free -= s["cranes"]
-        crane_cap = 0.0 if stopped[h] else sum(s["cranes"] for s in working) * p["sts_rate"]
-        vessel_demand = sum(min(s["left"], s["cranes"] * p["sts_rate"]) for s in working) if not stopped[h] else 0.0
+        # The crane rate this hour: slower at night, and half an hour lost at a shift change.
+        rate = p["sts_rate"] * (1.0 if 6 <= h % 24 < 18 else p.get("night_productivity", 100) / 100)
+        if h % 24 in shift_starts:
+            rate *= 0.5
+        crane_cap = 0.0 if stopped[h] else sum(s["cranes"] for s in working) * rate
+        vessel_demand = sum(min(s["left"], s["cranes"] * rate) for s in working) if not stopped[h] else 0.0
 
         # Road trucks: the boxes the ships bring and take, spread over the gate's hours.
         road_moves_per_day = p["road_share"] / 100 * p["ships_per_week"] * p["moves_per_call"] / 7
-        gate_demand = road_moves_per_day / open_per_day if gate_hours[h] else 0.0
+        gate_demand = road_moves_per_day * gate_share[h] if gate_hours[h] else 0.0
         gate_queue += gate_demand
         gate_cap = p["gate_lanes"] * p["gate_rate"] if gate_hours[h] else 0.0
 
@@ -309,7 +392,7 @@ def run(asset_id: int, params: dict[str, Any], start: datetime | None = None, de
                 binding[link] += 1
             share = vessel_moves / vessel_demand if vessel_demand else 0
             for s in working:
-                s["left"] = max(0.0, s["left"] - min(s["left"], s["cranes"] * p["sts_rate"]) * share)
+                s["left"] = max(0.0, s["left"] - min(s["left"], s["cranes"] * rate) * share)
         # The yard cranes serve the ships first, then the gate with what is left.
         gate_moves = min(gate_queue, gate_cap, max(0.0, rtg_cap - vessel_moves))
         gate_queue -= gate_moves
@@ -375,6 +458,7 @@ def run(asset_id: int, params: dict[str, Any], start: datetime | None = None, de
             "berth_rate": round(sum(c["moves"] for c in finished) / sum(c["service"] for c in finished)) if finished else 0,
             "waiting_at_end": len(queue), "gate_backlog": round(gate_backlog_max),
             "yard_peak": round(100 * yard_peak),
+            "waited_night": held_back["night"], "waited_tide": held_back["tide"],
         },
         "utilisation": utilisation,
         "held": {k: round(v) for k, v in held.items()},
@@ -417,6 +501,27 @@ def what_helps(asset_id: int, params: dict[str, Any], base: dict[str, Any] | Non
     return out
 
 
+def practices(asset_id: int, params: dict[str, Any], base: dict[str, Any] | None = None,
+              terminal: str = "container") -> list[dict[str, Any]]:
+    """The same scenario with each other way of working on its own: changes that cost little or nothing."""
+    base = base or run(asset_id, params, detail=False, terminal=terminal)
+    out = []
+    for key, label, options, _, what in CHOICES:
+        for value, words in options:
+            if value == base["params"][key]:
+                continue
+            trial = {**base["params"], key: value}
+            r = run(asset_id, trial, detail=False, terminal=terminal)
+            out.append({"key": key, "value": value, "label": label, "words": words, "what": what,
+                        "turnaround": r["kpis"]["turnaround"],
+                        "saves": round(base["kpis"]["turnaround"] - r["kpis"]["turnaround"], 1),
+                        "more_teu": r["kpis"]["teu"] - base["kpis"]["teu"],
+                        "gate_backlog": r["kpis"]["gate_backlog"],
+                        "gate_less": base["kpis"]["gate_backlog"] - r["kpis"]["gate_backlog"]})
+    out.sort(key=lambda x: (-x["saves"], -x["more_teu"], -x["gate_less"]))
+    return out
+
+
 LINK_OF = {"berths": "berth", "sts": "sts", "trucks": "trucks", "rtgs": "rtgs", "gate_lanes": "gate"}
 
 
@@ -437,7 +542,7 @@ def assess(asset_id: int, params: dict[str, Any], detail: bool = True, terminal:
         bottleneck = "weather"
     else:
         bottleneck = None
-    result.update({"helps": helps, "bottleneck": bottleneck,
+    result.update({"helps": helps, "bottleneck": bottleneck, "practices": practices(asset_id, params, result, terminal),
                    "remedy": vocab(terminal)["remedy"].get(bottleneck, "Nothing holds the terminal back: one more of any resource changes little.")})
     return result
 
@@ -475,6 +580,10 @@ def changes(base: dict[str, Any], other: dict[str, Any], terminal: str = "contai
         label, unit = words[key]
         if base.get(key) != other.get(key):
             out.append(f"{label} {_num(base[key])} → {_num(other[key])}{(' ' + unit) if unit and unit != '%' else unit}")
+    for key, label, options, _, _ in CHOICES:
+        if base.get(key) != other.get(key):
+            names = dict(options)
+            out.append(f"{label}: {names.get(base.get(key), base.get(key))} → {names.get(other.get(key), other.get(key))}")
     return out
 
 

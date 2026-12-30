@@ -409,6 +409,11 @@ p.flag.ok{background:var(--ok-soft);border-color:var(--ok);color:var(--t1)}p.fla
 .wrap3d canvas{display:block;width:100%}
 #o3d{position:absolute;left:0;top:0;cursor:grab;touch-action:none}
 #o3d:active{cursor:grabbing}
+.tip3d{position:absolute;z-index:4;pointer-events:none;max-width:320px;padding:5px 9px;border-radius:var(--r-s);background:rgba(16,28,44,.93);color:#fff;font-size:12px;line-height:1.35}
+.tip3d[hidden]{display:none}
+.planhead .opt3d{position:relative;border:0;padding:0;margin:0;background:none;box-shadow:none}
+.opt3d>summary{cursor:pointer;padding:4px 10px;border:1px solid var(--stroke);border-radius:var(--r-s);background:var(--s2);color:var(--t0);list-style-position:inside}
+.opt3d>div{position:absolute;left:0;top:calc(100% + 4px);z-index:12;display:grid;gap:8px;min-width:250px;padding:12px;background:var(--s2);border:1px solid var(--stroke);border-radius:var(--r);box-shadow:0 8px 24px rgba(0,0,0,.22);color:var(--t0)}
 /* dialogs: DialogHost — a sheet on a scrim */
 dialog{border:1px solid var(--stroke);border-radius:12px;padding:0;max-width:760px;width:calc(100% - 32px);color:var(--t1);background:var(--s1);box-shadow:var(--shadow)}
 dialog[open]{animation:cdtIn .16s ease-out}
@@ -417,6 +422,20 @@ dialog::backdrop{background:var(--scrim);backdrop-filter:blur(1.5px)}
 .dlg h2{margin-top:0;font-size:17px}
 .dlg h3{font-size:13px;margin:16px 0 6px;color:var(--t0)}
 .dlg .rowbtns{justify-content:flex-end;margin-top:18px;padding-top:12px;border-top:1px solid var(--stroke)}
+.board{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;max-height:46vh;overflow:auto;margin:8px 0;padding:2px}
+.board .shot{margin:0;border:1px solid var(--stroke);border-radius:var(--r-s);overflow:hidden;background:var(--s2)}
+.board .shot.off .pic{opacity:.3;filter:grayscale(1)}
+.board .pic{aspect-ratio:16/9;background:#1B2B3D;color:#DCE7EC;font-size:12px}
+.board canvas{display:block;width:100%;cursor:zoom-in}
+.board canvas.big{position:fixed;inset:0;margin:auto;width:min(96vw,170vh);height:auto;z-index:20;cursor:zoom-out;box-shadow:0 0 0 100vmax rgba(8,14,24,.8)}
+.board figcaption{display:grid;grid-template-columns:1fr auto;gap:0 8px;align-items:center;padding:6px 8px;font-size:12px}
+.board figcaption .sub{grid-column:1;color:var(--t2);font-size:11px}
+.board figcaption .sec{grid-column:2;grid-row:1/3;color:var(--t2)}
+.board figcaption .sec input{width:52px;min-height:26px;padding:2px 6px}
+#videoDlg{max-width:none;width:min(1080px,95vw)}
+#videoDlg .dlg{max-width:none;width:auto}
+#videoDlg .dlg>.note{max-width:none}
+#videoDlg .fields{grid-template-columns:repeat(auto-fill,minmax(215px,1fr))}
 .vidwrap{display:none;position:fixed;inset:0;z-index:1000;background:#0A121E;align-items:center;justify-content:center;flex-direction:column;gap:10px}
 body.vidmode .vidwrap{display:flex}
 body.vidmode{overflow:hidden}
@@ -718,7 +737,9 @@ html[data-theme=dark] .tablewrap.ropechart{background:var(--paper)}
       </div>
       <div class="planhead sub">
         <button id="btnFit" title="Fit the whole berth in view">Fit view</button>
-        <div class="ctl" id="presets" hidden><button data-p="default">Default view</button><button data-p="quay">From the quay</button><button data-p="top">Overhead</button></div>
+        <div class="ctl" id="presets" hidden><button data-p="default">Default view</button><button data-p="quay">From the quay</button><button data-p="top">Overhead</button><select id="more3d" aria-label="More viewpoints"><option value="">More views</option><option value="top line">Most loaded line</option><option value="headlines">Bow lines</option><option value="sternlines">Stern lines</option><option value="gap">Along the gap</option><option value="bow">Bow</option><option value="stern">Stern</option><option value="side">Side on</option><option value="bridge">From aft, over the deck</option></select></div>
+        <div class="ctl" id="opt3dCtl" hidden><details class="opt3d"><summary>3D options</summary><div id="opt3d"></div></details></div>
+        <button id="btnPic" title="Save the plan or the 3D view on screen as a picture">Save picture</button>
         <div class="ctl" id="headCtl" hidden>
           <label for="headSlider">Heading</label>
           <input type="range" id="headSlider" min="0" max="0" step="1">
@@ -760,7 +781,11 @@ html[data-theme=dark] .tablewrap.ropechart{background:var(--paper)}
     <p id="vidNote" class="note"></p>
     <div id="vidFields"></div>
     <p id="vidState" class="note" aria-live="polite"></p>
+    <div id="vidBoard" class="board" hidden></div>
     <div class="rowbtns">
+      <button id="vidShow" title="Draws a picture of every shot, to choose from before the video is made">Show the shots</button>
+      <button id="vidStills" hidden title="Saves the pictures of the ticked shots as one zip file">Save the pictures</button>
+      <button id="vidReset" hidden title="Every shot back in, each at its own length">Reset the shots</button>
       <button id="vidRecord" class="primary" title="Makes the video file and saves it to your downloads">Download video</button>
       <button id="vidPreview">Play it here first</button>
       <button id="vidClose">Close</button>
@@ -3451,10 +3476,9 @@ const SHIP_TABLES = [{"name":"Oil tanker","type":"tanker","unit":"DWT","capUnit"
 const Moor3D = (() => {
   'use strict';
   let gl = null, canvas = null, overlay = null, progs = null, failed = '';
-  let opaque = null, water = null, ghost = null, labels = [], sceneKey = '', waterAlpha = 1;
+  let opaque = null, water = null, ghost = null, still = null, xlines = null, lineR0 = 0, xray = false, waterKey = '', labels = [], sceneKey = '', waterAlpha = 1;
   let cam = { yaw: 55, pitch: 24, dist: 250, tx: 0, ty: 10, tz: 2 };
   let camInit = false, running = false, t0 = performance.now(), lastScene = null;
-  const SKY = [0.80, 0.88, 0.93];
 
   /* ---------- small matrix helpers (column-major) ---------- */
   function perspective(fovy, aspect, near, far) {
@@ -3481,18 +3505,18 @@ const Moor3D = (() => {
 
   /* ---------- shaders ---------- */
   const VS = `attribute vec3 aPos; attribute vec3 aNrm; attribute vec3 aCol;
-    uniform mat4 uVP; uniform mat4 uLVP; varying vec3 vN; varying vec3 vC; varying vec3 vW; varying vec4 vL;
-    void main(){ vN=aNrm; vC=aCol; vW=aPos; vL=uLVP*vec4(aPos,1.0); gl_Position=uVP*vec4(aPos,1.0); }`;
+    uniform mat4 uVP; uniform mat4 uLVP; uniform float uInfl; varying vec3 vN; varying vec3 vC; varying vec3 vW; varying vec4 vL;
+    void main(){ vec3 p=aPos+aNrm*uInfl; vN=aNrm; vC=aCol; vW=p; vL=uLVP*vec4(p,1.0); gl_Position=uVP*vec4(p,1.0); }`;   // uInfl: the mooring lines made thinner or thicker with the distance
   // the sea surface rises and falls with the swell (uWaveA: amplitude in metres), less in the lee at the berth
   const VSW = `attribute vec3 aPos; attribute vec3 aNrm; attribute vec3 aCol;
-    uniform mat4 uVP; uniform mat4 uLVP; uniform vec4 uWave; uniform float uWaveW; uniform float uWaveA; uniform float uTime;
+    uniform mat4 uVP; uniform mat4 uLVP; uniform vec4 uWave; uniform float uWaveW; uniform float uWaveA; uniform float uTime; uniform vec3 uRim;
     varying vec3 vN; varying vec3 vC; varying vec3 vW; varying vec4 vL;
     void main(){ vec3 p=aPos;
       float ph=(p.x*uWave.x+p.y*uWave.y)*uWave.z+uTime*uWaveW;
       float bend=0.35*sin((p.x*uWave.y-p.y*uWave.x)*uWave.z*0.37+1.3*sin(ph*0.21));
-      p.z+=uWaveA*(0.45+0.55*smoothstep(0.0,60.0,p.y))*sin(ph+bend);
+      p.z+=uWaveA*(0.45+0.55*smoothstep(0.0,60.0,p.y))*(1.0-smoothstep(0.55*uRim.z,0.95*uRim.z,length(p.xy-uRim.xy)))*sin(ph+bend);
       vN=aNrm; vC=aCol; vW=p; vL=uLVP*vec4(p,1.0); gl_Position=uVP*vec4(p,1.0); }`;
-  const VS_DEPTH = `attribute vec3 aPos; uniform mat4 uVP; void main(){ gl_Position=uVP*vec4(aPos,1.0); }`;
+  const VS_DEPTH = `attribute vec3 aPos; attribute vec3 aNrm; uniform mat4 uVP; uniform float uInfl; void main(){ gl_Position=uVP*vec4(aPos+aNrm*uInfl,1.0); }`;
   // how much of the sun reaches a point: 1 in the open, 0 in shadow, from the depth map drawn from the sun
   const SHADOW = `varying vec4 vL; uniform sampler2D uShadow; uniform float uShadowOn; uniform float uTexel;
     float sunlit(float bias){
@@ -3513,65 +3537,109 @@ const Moor3D = (() => {
     precision mediump float;
     #endif
     `;
-  const FS = HEAD + SHADOW + `varying vec3 vN; varying vec3 vC; varying vec3 vW; uniform float uOpac;
-    uniform vec3 uSun; uniform vec3 uEye; uniform vec3 uSky; uniform float uFog; uniform float uUnder;
+  // smooth noise with its slope (x: value, yz: slope), and the sky as seen along a direction: both used by the sea, the sky and the surfaces
+  const NOISE = `float hash2(vec2 p){ vec3 q=fract(vec3(p.xyx)*0.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
+    vec3 noised(vec2 x){ vec2 i=floor(x), f=fract(x), u=f*f*(3.0-2.0*f), du=6.0*f*(1.0-f);
+      float a=hash2(i), b=hash2(i+vec2(1.0,0.0)), c=hash2(i+vec2(0.0,1.0)), d=hash2(i+vec2(1.0,1.0));
+      return vec3(a+(b-a)*u.x+(c-a)*u.y+(a-b-c+d)*u.x*u.y, du*(vec2(b-a,c-a)+(a-b-c+d)*u.yx)); }
+    float fbm(vec2 p){ float s=0.0, a=0.5; for(int i=0;i<4;i++){ s+=a*noised(p).x; p=mat2(0.8,0.6,-0.6,0.8)*p*2.03; a*=0.5; } return s/0.9375; }
+    `;
+  const SKYF = `uniform vec3 uSky; uniform vec3 uZen; uniform vec3 uSunC; uniform vec3 uAmb; uniform vec4 uLook;   // uLook: cloud cover, sun disc, night lamps, 0
+    vec3 skyCol(vec3 d, vec3 sun){ float t=clamp(d.z,0.0,1.0); vec3 c=mix(uSky,uZen,pow(t,0.55));
+      float g=max(dot(d,sun),0.0); return c+uSunC*uLook.y*(0.16*pow(g,8.0)+0.30*pow(g,90.0)); }
+    `;
+  const FS = HEAD + SHADOW + NOISE + SKYF + `varying vec3 vN; varying vec3 vC; varying vec3 vW; uniform float uOpac;
+    uniform vec3 uSun; uniform vec3 uEye; uniform float uFog; uniform float uUnder; uniform vec4 uLamp[6];
     void main(){
       vec3 n=normalize(vN); if(!gl_FrontFacing) n=-n;
+      // the colour carries the material: 1 concrete, 2 rock, 3 ground, 4 painted plating, 5 grain, 6 glass, 7 lamp, 8 asphalt
+      float mt=floor((vC.r+0.1)/2.0); vec3 base=vec3(vC.r-2.0*mt,vC.gb); float gloss=0.10, shin=28.0;
+      float dE=length(uEye-vW), near=1.0-smoothstep(60.0,420.0,dE);
+      vec2 q=abs(n.z)>0.6?vW.xy:vec2(abs(n.x)>abs(n.y)?vW.y:vW.x,vW.z);
+      if(mt>0.5&&mt<1.5){ float s=fbm(q*0.35), f=noised(q*3.1).x; base*=0.86+0.22*s+0.08*(f-0.5)*near;
+        vec2 j=abs(fract(q/vec2(6.0,6.0))-0.5)*6.0; float w=0.05+dE*0.0011; if(abs(n.z)>0.6) base*=1.0-0.20*(1.0-smoothstep(0.0,w,min(j.x,j.y)))*(1.0-smoothstep(120.0,420.0,dE)); gloss=0.03; }
+      else if(mt>1.5&&mt<2.5){ float s=fbm(vW.xy*0.9+vW.z*0.7), f=noised(q*4.3).x; base*=0.66+0.52*s+0.20*(f-0.5)*near; base=mix(base,base*vec3(0.62,0.66,0.60),smoothstep(1.2,-0.3,vW.z)); gloss=0.02; }
+      else if(mt>2.5&&mt<3.5){ float s=fbm(q*0.045), f=fbm(q*0.6); base*=0.84+0.24*s+0.10*(f-0.5); gloss=0.0; }
+      else if(mt>3.5&&mt<4.5){ float s=fbm(vec2(q.x*0.10,q.y*0.9)); base*=0.90+0.18*s; vec2 j=abs(fract(q/vec2(9.0,2.6))-0.5)*vec2(9.0,2.6); base*=1.0-0.10*(1.0-smoothstep(0.0,0.05+dE*0.0008,min(j.x,j.y)))*near; gloss=0.26; shin=40.0; }
+      else if(mt>4.5&&mt<5.5){ float s=fbm(vW.xy*0.8), f=noised(vW.xy*7.0).x; base*=0.86+0.22*s+0.14*(f-0.5)*near; gloss=0.0; }
+      else if(mt>5.5&&mt<6.5){ float m1=abs(fract(q.x/1.5)-0.5)*1.5; base=mix(vec3(0.80,0.82,0.80),base,mix(0.85,smoothstep(0.10,0.16,m1),near)); base=mix(base,vec3(1.0,0.86,0.55),0.75*uLook.z*step(0.35,hash2(floor(q/vec2(1.5,2.8))))); gloss=0.6; shin=60.0; }
+      else if(mt>7.5){ float s=fbm(q*0.12); base*=0.88+0.2*s; gloss=0.02; }
       float nl=dot(n,uSun);
       float lit=sunlit(0.0012+0.004*(1.0-clamp(nl,0.0,1.0)));
       float d=max(nl,0.0)*lit; float hemi=0.5+0.5*n.z;
-      vec3 col=vC*(0.30+0.30*hemi)+vC*vec3(1.0,0.97,0.90)*(0.66*d);
+      vec3 col=base*(uAmb*(0.62+0.38*hemi)+uSunC*0.74*d);
       vec3 v=normalize(uEye-vW); vec3 h=normalize(uSun+v);
-      col+=0.10*lit*pow(max(dot(n,h),0.0),28.0);
-      if(vW.z<0.0){ float k=clamp(-vW.z/10.0,0.0,1.0); col=mix(col,vec3(0.04,0.22,0.27),(0.45+0.45*k)*uUnder); }
-      float fog=clamp(length(uEye-vW)/uFog,0.0,1.0);
+      col+=gloss*uSunC*lit*step(0.0,nl)*pow(max(dot(n,h),0.0),shin);
+      if(mt>3.5&&mt<4.5||mt>5.5&&mt<6.5) col=mix(col,skyCol(reflect(-v,n),uSun),(mt>5.0?0.35:0.10)*pow(1.0-max(dot(n,v),0.0),3.0));
+      if(uLook.z>0.01) for(int i=0;i<6;i++){ vec3 l=uLamp[i].xyz-vW; float dl=length(l); l/=dl; col+=base*vec3(1.0,0.90,0.70)*uLook.z*uLamp[i].w*(max(dot(n,l),0.0)*0.9+0.1)*900.0/(260.0+dl*dl); }
+      if(mt>6.5&&mt<7.5) col=mix(base,vec3(1.0,0.95,0.80)*1.6,uLook.z);
+      if(vW.z<0.0){ float k=clamp(-vW.z/10.0,0.0,1.0); col=mix(col,vec3(0.04,0.22,0.27)*(0.35+0.65*uAmb),(0.45+0.45*k)*uUnder); }
+      float fog=clamp(dE/uFog,0.0,1.0);
       col=mix(col,uSky,fog*fog*0.85);
       gl_FragColor=vec4(col,uOpac);
     }`;
-  const FSW = HEAD + SHADOW + `varying vec3 vN; varying vec3 vC; varying vec3 vW;
-    uniform vec3 uSun; uniform vec3 uEye; uniform vec3 uSky; uniform float uFog; uniform float uTime; uniform float uAlpha; uniform vec4 uWave; uniform float uWaveW; uniform vec3 uCur;
+  const FSW = HEAD + SHADOW + NOISE + SKYF + `varying vec3 vN; varying vec3 vC; varying vec3 vW;
+    uniform vec3 uSun; uniform vec3 uEye; uniform float uFog; uniform float uTime; uniform float uAlpha; uniform vec4 uWave; uniform float uWaveW; uniform vec3 uCur; uniform vec4 uHull; uniform vec3 uHullD; uniform float uSea; uniform vec4 uLamp[6];
     void main(){
-      vec3 p=vW; float t=uTime;
+      vec3 p=vW; float t=uTime, dE=length(uEye-p);
       // the sea state: swell from its direction (uWave.xy points to where it comes from), by its length and steepness
       float ph=(p.x*uWave.x+p.y*uWave.y)*uWave.z+t*uWaveW;
       float bend=0.35*sin((p.x*uWave.y-p.y*uWave.x)*uWave.z*0.37+1.3*sin(ph*0.21));
-      float sw=cos(ph+bend), sh2=sin(ph+bend);
-      float gx = 0.55*cos(p.x*0.11+t*0.9) + 0.35*cos((p.x+p.y)*0.23+t*1.4) + 0.25*cos((p.x-0.6*p.y)*0.51+t*2.1);
-      float gy = 0.55*cos(p.y*0.13+t*0.8) + 0.35*cos((p.x+p.y)*0.23+t*1.4) + 0.20*cos((0.4*p.x-p.y)*0.61+t*1.9);
-      float rx = 0.25*cos(p.x*1.7+p.y*0.6+t*3.1) + 0.18*cos(p.x*2.9-p.y*1.3+t*4.3);
-      float ry = 0.25*cos(p.y*1.9-p.x*0.5+t*2.7) + 0.18*cos(p.y*3.3+p.x*1.1+t*3.9);
-      float fade = clamp(length(uEye-p)/400.0,0.0,1.0);
-      vec3 n=normalize(vec3(-(gx*0.16+rx*0.10*(1.0-fade))+uWave.x*uWave.w*sw,-(gy*0.16+ry*0.10*(1.0-fade))+uWave.y*uWave.w*sw,1.0));
-      vec3 v=normalize(uEye-p);
-      float fres=0.10+0.70*pow(1.0-max(dot(n,v),0.0),4.0);
-      vec3 deep=mix(vec3(0.04,0.21,0.28),vec3(0.07,0.30,0.34),0.5+0.5*sin(p.x*0.013+p.y*0.021));
-      vec3 col=mix(deep,uSky*0.95,fres);
-      vec3 h=normalize(uSun+v);
+      float far=1.0-0.80*smoothstep(8.0,30.0,dE*uWave.z/6.2832);
+      float sw=cos(ph+bend)*far, sh2=sin(ph+bend)*far;
+      // wind sea: four layers of drifting noise, turned against each other so no pattern repeats, the fine ones fading with distance
+      vec2 g=vec2(0.0), x=p.xy*0.055, dr=vec2(0.31,0.19)*t; float am=1.0, wl=18.0, mix4=0.0;
+      for(int i=0;i<5;i++){ vec3 z=noised(x+dr); float f=clamp(1.6-dE/(wl*62.0),0.0,1.0); g+=am*f*z.yz; mix4+=am*(z.x-0.5); x=mat2(0.8,0.6,-0.6,0.8)*x*2.17+7.3; dr=mat2(0.6,-0.8,0.8,0.6)*dr*1.45; am*=0.72; wl/=2.17; }
+      g*=0.085*uSea;
+      vec3 n=normalize(vec3(-g+uWave.xy*uWave.w*sw,1.0));
+      vec3 v=(uEye-p)/dE; float nv=max(dot(n,v),0.0);
+      float fres=0.04+0.80*pow(1.0-nv,4.5);
+      vec3 deep=mix(vec3(0.012,0.150,0.235),vec3(0.035,0.265,0.345),0.5+0.5*mix4)*(0.30+0.70*uAmb+0.18*uSunC);
       float lit=sunlit(0.002);
-      col*=0.72+0.28*lit;
-      col+=vec3(1.0,0.96,0.88)*pow(max(dot(n,h),0.0),220.0)*1.2*lit;
+      deep*=0.62+0.38*lit; vec3 rf=reflect(-v,n); rf.z=abs(rf.z);
+      vec3 col=mix(deep,skyCol(rf,uSun),fres);
+      vec3 h=normalize(uSun+v); float nh=max(dot(n,h),0.0);
+      col+=uSunC*(pow(nh,420.0)*1.6+pow(nh,60.0)*0.10)*lit*uLook.y;
+      if(uLook.z>0.01) for(int i=0;i<6;i++){ vec3 l=uLamp[i].xyz-p; float dl=length(l); l/=dl; col+=vec3(1.0,0.88,0.64)*uLook.z*uLamp[i].w*(pow(max(dot(n,normalize(l+v)),0.0),90.0)*0.8*min(1.0,90.0/dl)+0.05*900.0/(260.0+dl*dl)); }
       // light backs and dark troughs, and broken crests when it is steep
-      col*=1.0+min(0.45,uWave.w*2.2)*sh2+min(0.30,uWave.w*1.5)*sw;
-      float foam=smoothstep(0.90,0.99,sh2+0.07*gx)*smoothstep(0.03,0.15,uWave.w);
-      col=mix(col,vec3(0.93,0.96,0.97),clamp(foam,0.0,0.85));
+      col*=1.0+min(0.34,uWave.w*1.8)*sh2+min(0.24,uWave.w*1.2)*sw;
+      float fn=fbm(p.xy*0.21+dr*0.4)+0.35*(noised(p.xy*1.3-dr).x-0.5);
+      float foam=smoothstep(0.80,1.0,sh2+0.10*mix4)*smoothstep(0.04,0.16,uWave.w)*smoothstep(0.50,0.78,fn);
+      // white water where the sea works along the hull
+      vec2 r=p.xy-uHull.xy; vec2 q=vec2(r.x*uHull.z+r.y*uHull.w,-r.x*uHull.w+r.y*uHull.z);
+      if(uHullD.x>1.0){ float tb=clamp((q.x/uHullD.x-0.62)/0.38,0.0,1.0); float hb=uHullD.y*(1.0-pow(tb,2.1)); float d=max(abs(q.y)-hb,abs(q.x)-uHullD.x);
+        foam=max(foam,(1.0-smoothstep(0.1,1.1+1.4*uHullD.z,d))*step(-1.5,d)*smoothstep(0.42,0.70,fn+0.12)*0.75); }
+      col=mix(col,vec3(0.90,0.94,0.95)*(0.35*uAmb+0.65*uSunC*(0.35+0.65*lit)+0.12),clamp(foam,0.0,0.85));
       // the current: streaks drifting downstream, faster and closer together as it runs harder
       if(uCur.z>0.0){ float al=p.x*uCur.x+p.y*uCur.y, ac=p.x*uCur.y-p.y*uCur.x;
         float lane=floor(ac/6.0), off=fract(sin(lane*12.9898)*43758.5453);
         float d=fract((al+t*(2.0+uCur.z*7.0))/44.0+off), wd=abs(fract(ac/6.0)-0.5);
         float st=smoothstep(0.09,0.0,wd)*smoothstep(0.0,0.06,d)*smoothstep(0.42,0.22,d);
-        col=mix(col,vec3(0.86,0.96,1.0),0.42*st*(1.0-0.75*fade)); }
-      float fog=clamp(length(uEye-p)/uFog,0.0,1.0);
+        col=mix(col,vec3(0.86,0.96,1.0)*(0.3+0.7*uAmb),0.36*st*(1.0-0.75*clamp(dE/400.0,0.0,1.0))); }
+      float fog=clamp(dE/uFog,0.0,1.0);
       col=mix(col,uSky,fog*fog*0.9);
-      gl_FragColor=vec4(col,clamp(uAlpha*(0.80+0.18*fres),0.05,0.99));
+      gl_FragColor=vec4(col,clamp(uAlpha*(0.82+0.18*fres)+0.6*foam,0.05,0.99));
     }`;
 
-  const VS_SKY = `attribute vec3 aPos; varying float vY; void main(){ vY=aPos.y; gl_Position=vec4(aPos.xy,0.9999,1.0); }`;
-  const FS_SKY = HEAD + `varying float vY; uniform vec3 uSky; uniform float uHorizon;
-    void main(){ float t=clamp((vY-uHorizon)/(1.0-uHorizon),0.0,1.0);
-      vec3 zenith=vec3(0.30,0.52,0.78); vec3 col=mix(uSky,zenith,pow(t,0.6));
-      col=mix(col,vec3(0.93,0.95,0.96),0.55*exp(-t*9.0));
-      if(vY<uHorizon) col=uSky*0.98;
+  const VS_SKY = `attribute vec3 aPos; varying vec2 vP; void main(){ vP=aPos.xy; gl_Position=vec4(aPos.xy,0.9999,1.0); }`;
+  const FS_SKY = HEAD + NOISE + SKYF + `varying vec2 vP; uniform vec3 uR; uniform vec3 uU; uniform vec3 uF; uniform vec3 uSun; uniform float uTime;
+    void main(){ vec3 d=normalize(uF+vP.x*uR+vP.y*uU); vec3 col=skyCol(d,uSun);
+      col+=uSunC*uLook.y*smoothstep(0.99955,0.99975,dot(d,uSun))*1.2;
+      if(d.z>0.005){ vec2 q=d.xy/(d.z+0.12)*1.5+vec2(uTime*0.004,0.0); float f=fbm(q)*0.72+0.28*fbm(q*2.7+3.1), c=smoothstep(0.80-0.52*uLook.x,1.02-0.40*uLook.x,f+0.10);
+        float sh=fbm(q*1.6+uSun.xy*0.35); vec3 cc=mix(uAmb*0.80+uSunC*0.32,uAmb*0.46+uSunC*0.06,clamp((sh-0.35)*(0.6+uLook.x),0.0,1.0)); col=mix(col,cc,c*smoothstep(0.0,0.10,d.z)*0.92); }
+      if(uLook.z>0.5&&d.z>0.03){ vec2 q=d.xy/(d.z+0.2)*90.0; float h=hash2(floor(q)); vec2 f=fract(q)-0.5; col+=step(0.985,h)*smoothstep(0.22,0.0,length(f))*0.7*(1.0-uLook.x); }
+      if(d.z<0.0) col=uSky*0.98;
       gl_FragColor=vec4(col,1.0); }`;
+  /* ---------- the light: time of day and weather (display only) ---------- */
+  const LOOKS = {
+    day:      { name: 'Clear day', sun: [0.48, 0.52, 0.74], sunC: [1.22, 1.15, 1.00], amb: [0.62, 0.68, 0.77], sky: [0.76, 0.87, 0.95], zen: [0.16, 0.42, 0.78], cloud: 0.30, disc: 1, night: 0, fog: 11, sea: 1 },
+    evening:  { name: 'Evening', sun: [0.80, 0.42, 0.24], sunC: [1.22, 0.76, 0.42], amb: [0.46, 0.44, 0.54], sky: [0.95, 0.74, 0.56], zen: [0.24, 0.34, 0.58], cloud: 0.42, disc: 1, night: 0.10, fog: 9, sea: 0.8 },
+    overcast: { name: 'Overcast', sun: [0.40, 0.45, 0.80], sunC: [0.46, 0.47, 0.48], amb: [0.80, 0.84, 0.88], sky: [0.76, 0.80, 0.83], zen: [0.52, 0.59, 0.66], cloud: 0.85, disc: 0.10, night: 0, fog: 7, sea: 1.15 },
+    storm:    { name: 'Storm', sun: [0.36, 0.48, 0.80], sunC: [0.42, 0.44, 0.46], amb: [0.76, 0.81, 0.86], sky: [0.64, 0.70, 0.75], zen: [0.30, 0.37, 0.45], cloud: 1.0, disc: 0.04, night: 0, fog: 5, sea: 1.7, rain: 1 },
+    night:    { name: 'Night, berth lit', sun: [0.45, 0.50, 0.74], sunC: [0.13, 0.16, 0.23], amb: [0.13, 0.17, 0.25], sky: [0.09, 0.13, 0.20], zen: [0.02, 0.04, 0.09], cloud: 0.35, disc: 0.25, night: 1, fog: 9, sea: 0.8 }
+  };
+  let look = 'day';
+  const setLook = k => { look = LOOKS[k] ? k : 'day'; };
   function compile(src, type) {
     const s = gl.createShader(type);
     gl.shaderSource(s, src); gl.compileShader(s);
@@ -3585,7 +3653,7 @@ const Moor3D = (() => {
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
     const u = n => gl.getUniformLocation(p, n);
-    return { p, uLVP: u('uLVP'), uShadow: u('uShadow'), uShadowOn: u('uShadowOn'), uTexel: u('uTexel'), uVP: u('uVP'), uSun: u('uSun'), uEye: u('uEye'), uSky: u('uSky'), uFog: u('uFog'), uTime: u('uTime'), uAlpha: u('uAlpha'), uOpac: u('uOpac'), uUnder: u('uUnder'), uWave: u('uWave'), uWaveW: u('uWaveW'), uWaveA: u('uWaveA'), uCur: u('uCur') };
+    return { p, uLVP: u('uLVP'), uShadow: u('uShadow'), uShadowOn: u('uShadowOn'), uTexel: u('uTexel'), uVP: u('uVP'), uSun: u('uSun'), uEye: u('uEye'), uSky: u('uSky'), uFog: u('uFog'), uTime: u('uTime'), uAlpha: u('uAlpha'), uOpac: u('uOpac'), uUnder: u('uUnder'), uWave: u('uWave'), uWaveW: u('uWaveW'), uWaveA: u('uWaveA'), uCur: u('uCur'), uZen: u('uZen'), uSunC: u('uSunC'), uAmb: u('uAmb'), uLook: u('uLook'), uHull: u('uHull'), uHullD: u('uHullD'), uSea: u('uSea'), uRim: u('uRim'), uInfl: u('uInfl'), uLamp: u('uLamp[0]') };
   }
 
   function init(cv, ov) {
@@ -3597,7 +3665,9 @@ const Moor3D = (() => {
       const sp = gl.createProgram();
       gl.attachShader(sp, compile(VS_SKY, gl.VERTEX_SHADER)); gl.attachShader(sp, compile(FS_SKY, gl.FRAGMENT_SHADER));
       gl.bindAttribLocation(sp, 0, 'aPos'); gl.linkProgram(sp);
-      progs.sky = { p: sp, uSky: gl.getUniformLocation(sp, 'uSky'), uHorizon: gl.getUniformLocation(sp, 'uHorizon'), buf: gl.createBuffer() };
+      if (!gl.getProgramParameter(sp, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(sp));
+      progs.sky = { p: sp, buf: gl.createBuffer() };
+      ['uSky', 'uZen', 'uSunC', 'uAmb', 'uLook', 'uR', 'uU', 'uF', 'uSun', 'uTime'].forEach(n => { progs.sky[n] = gl.getUniformLocation(sp, n); });
       gl.bindBuffer(gl.ARRAY_BUFFER, progs.sky.buf);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0]), gl.STATIC_DRAW);
       try { initShadow(); } catch (e2) { shadow = null; }
@@ -3614,7 +3684,7 @@ const Moor3D = (() => {
     const size = Math.min(4096, gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048) >= 4096 ? 4096 : 2048;
     const dp = gl.createProgram();
     gl.attachShader(dp, compile(VS_DEPTH, gl.VERTEX_SHADER)); gl.attachShader(dp, compile(HEAD + 'void main(){ gl_FragColor=vec4(1.0); }', gl.FRAGMENT_SHADER));
-    gl.bindAttribLocation(dp, 0, 'aPos'); gl.linkProgram(dp);
+    gl.bindAttribLocation(dp, 0, 'aPos'); gl.bindAttribLocation(dp, 1, 'aNrm'); gl.linkProgram(dp);
     if (!gl.getProgramParameter(dp, gl.LINK_STATUS)) return;
     const depth = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, depth);
@@ -3631,7 +3701,7 @@ const Moor3D = (() => {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
     const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindTexture(gl.TEXTURE_2D, null);
-    if (ok) shadow = { fb, depth, size, p: dp, uVP: gl.getUniformLocation(dp, 'uVP') };
+    if (ok) shadow = { fb, depth, size, p: dp, uVP: gl.getUniformLocation(dp, 'uVP'), uInfl: gl.getUniformLocation(dp, 'uInfl') };
   }
   function ortho(l, r, b, t, n, f) {
     return [2 / (r - l), 0, 0, 0, 0, 2 / (t - b), 0, 0, 0, 0, -2 / (f - n), 0, -(r + l) / (r - l), -(t + b) / (t - b), -(f + n) / (f - n), 1];
@@ -3679,6 +3749,29 @@ const Moor3D = (() => {
       this.tri(a, at(a, r0, a2), at(a, r0, a1), col);
     }
   };
+  // a triangle with its own normal at each corner, for rounded shapes
+  Mesh.prototype.triN = function (a, b, c, na, nb, nc, col) { [[a, na], [b, nb], [c, nc]].forEach(([q, n]) => { this.p.push(q[0], q[1], q[2]); this.n.push(n[0], n[1], n[2]); this.c.push(col[0], col[1], col[2]); }); };
+  // the skin between a stack of rings of equal length, shaded round where neighbouring faces meet at less than 40 degrees
+  Mesh.prototype.skin = function (rings, cols) {
+    const N = rings[0].length, F = [], nrm = (a, b, c) => { const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], l = Math.hypot(...n) || 1; return [n[0] / l, n[1] / l, n[2] / l]; };
+    for (let k = 0; k + 1 < rings.length; k++) { F.push([]); for (let i = 0; i < N; i++) { const j = (i + 1) % N, A = rings[k][i], B = rings[k][j], C = rings[k + 1][j], D = rings[k + 1][i];
+      const u = [C[0] - A[0], C[1] - A[1], C[2] - A[2]], v = [D[0] - B[0], D[1] - B[1], D[2] - B[2]], n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], l = Math.hypot(...n) || 1; F[k].push([n[0] / l, n[1] / l, n[2] / l]); } }
+    const at = (k, i, f) => { const s = [0, 0, 0]; [[k - 1, i - 1], [k - 1, i], [k, i - 1], [k, i]].forEach(([a, b]) => { const g = F[a] && F[a][(b + N) % N]; if (g && g[0] * f[0] + g[1] * f[1] + g[2] * f[2] > 0.76) { s[0] += g[0]; s[1] += g[1]; s[2] += g[2]; } }); const l = Math.hypot(...s) || 1; return [s[0] / l, s[1] / l, s[2] / l]; };
+    for (let k = 0; k + 1 < rings.length; k++) for (let i = 0; i < N; i++) { const j = (i + 1) % N, f = F[k][i], A = rings[k][i], B = rings[k][j], C = rings[k + 1][j], D = rings[k + 1][i], nA = at(k, i, f), nB = at(k, j, f), nC = at(k + 1, j, f), nD = at(k + 1, i, f);
+      this.triN(A, B, C, nA, nB, nC, cols[k]); this.triN(A, C, D, nA, nC, nD, cols[k]); }
+  };
+  // one armour stone: a rough six-sided block turned at random
+  Mesh.prototype.stone = function (c, r, sd, col) {
+    const R = k => { const v = Math.sin(sd * 12.9898 + k * 78.233) * 43758.5453; return v - Math.floor(v); }, a0 = R(1) * 6.283, up = [c[0] + (R(2) - 0.5) * r * 0.5, c[1] + (R(3) - 0.5) * r * 0.5, c[2] + r * (0.55 + 0.35 * R(4))], f = 0.82 + 0.3 * R(5), k2 = [4 + (col[0] - 4) * f, col[1] * f, col[2] * f];
+    const lo = [], hi = []; for (let i = 0; i < 5; i++) { const a = a0 + i * 1.2566 + (R(10 + i) - 0.5) * 0.5, q = r * (0.8 + 0.45 * R(20 + i)); lo.push([c[0] + Math.cos(a) * q, c[1] + Math.sin(a) * q, c[2] - r * 0.5]); hi.push([c[0] + Math.cos(a) * q * 0.72, c[1] + Math.sin(a) * q * 0.72, c[2] + r * (0.25 + 0.4 * R(30 + i))]); }
+    for (let i = 0; i < 5; i++) { const j = (i + 1) % 5; this.quad(lo[i], lo[j], hi[j], hi[i], k2); this.tri(hi[i], hi[j], up, k2); }
+  };
+  // armour stones over a slope from the crest line a-b down by run (horizontal, along n) from z0 to z1, only where they can be seen
+  Mesh.prototype.armour = function (a, b, n, run, z0, z1, col, size, seed) {
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]), zs = Math.max(z1, -2.6), f1 = (z0 - zs) / Math.max(0.1, z0 - z1), sl = Math.hypot(run, z0 - z1) * f1, nu = Math.max(1, Math.round(L / size / 1.15)), nv = Math.max(1, Math.round(sl / size / 1.05));
+    for (let i = 0; i < nu; i++) for (let j = 0; j <= nv; j++) { const sd = seed + i * 7.13 + j * 131.7, h = Math.sin(sd * 3.77) * 0.32, t = (i + 0.5 + (j % 2) * 0.5 + h * 0.6) / nu, w = f1 * (j + h * 0.6) / nv; if (t > 1.02) continue;
+      this.stone([a[0] + (b[0] - a[0]) * t + n[0] * run * w, a[1] + (b[1] - a[1]) * t + n[1] * run * w, z0 + (z1 - z0) * w - 0.1 * size], size * (0.56 + 0.18 * Math.sin(sd * 1.7)), sd, col); }
+  };
   // tube along a polyline of 3D points
   Mesh.prototype.tube = function (pts, r, col, seg = 6) {
     let prevRing = null;
@@ -3693,14 +3786,17 @@ const Moor3D = (() => {
       const qx = ty * pz - tz * py, qy = tz * px - tx * pz, qz = tx * py - ty * px;
       const ring = [];
       for (let k = 0; k < seg; k++) {
-        const an = k / seg * 2 * Math.PI, ca = Math.cos(an) * r, sa = Math.sin(an) * r;
-        ring.push([pts[i][0] + px * ca + qx * sa, pts[i][1] + py * ca + qy * sa, pts[i][2] + pz * ca + qz * sa]);
+        const an = k / seg * 2 * Math.PI, c1 = Math.cos(an), s1 = Math.sin(an), nn = [px * c1 + qx * s1, py * c1 + qy * s1, pz * c1 + qz * s1];
+        ring.push([pts[i][0] + nn[0] * r, pts[i][1] + nn[1] * r, pts[i][2] + nn[2] * r, nn]);
       }
-      if (prevRing) for (let k = 0; k < seg; k++) { const k2 = (k + 1) % seg; this.quad(prevRing[k], prevRing[k2], ring[k2], ring[k], col); }
+      if (prevRing) for (let k = 0; k < seg; k++) { const k2 = (k + 1) % seg; const A = prevRing[k], B = prevRing[k2], C = ring[k2], D = ring[k]; this.triN(A, B, C, A[3], B[3], C[3], col); this.triN(A, C, D, A[3], C[3], D[3], col); }
       prevRing = ring;
     }
   };
 
+  // a colour with the material it is made of (see the surface shader)
+  const MAT = { concrete: 1, rock: 2, ground: 3, plate: 4, grain: 5, glass: 6, lamp: 7, asphalt: 8 };
+  const matl = (h, k) => { const c = hex(h); return [c[0] + 2 * MAT[k], c[1], c[2]]; };
   const hex = h => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
 
   function upload(mesh) {
@@ -3734,11 +3830,30 @@ const Moor3D = (() => {
     if (idx.length === 3) out.push([idx[0], idx[1], idx[2]]);
     return out;
   }
+  // the hull outline faired for drawing: the bow and stern curves run through the corners of the outline used in the analysis,
+  // so the flat side and the points where the gap to the berth is measured stay exactly where they are
+  function fairHull(h) {
+    if (!h || h.length !== 9 || h[4][1] !== 0) return h;
+    const B2 = h[6][1], pb = h[2][0], Lh = h[4][0], p = Math.log(0.4) / Math.log((h[3][0] - pb) / (Lh - pb)), out = [];
+    if (!(p > 1) || !(Math.abs(h[3][1] + 0.6 * B2) < 1e-6)) return h;
+    const st = [1, 0.75, 0.5, 0.25], sw = t => B2 * (1 - 0.15 * t * t), bw = t => B2 * (1 - Math.pow(t, p)), bt = [0, 0.15, 0.3, 0.45, 0.58, 0.65, 0.74, 0.83, 0.9, 0.955, 0.985], fl = [0, 0.25, 0.5, 0.75];
+    st.forEach(t => out.push([-pb - (Lh - pb) * t, -sw(t)])); fl.forEach(t => out.push([-pb + 2 * pb * t, -B2])); bt.forEach(t => out.push([pb + (Lh - pb) * t, -bw(t)]));
+    const n = out.length; out.push([Lh, 0]); for (let i = n - 1; i >= 0; i--) out.push([out[i][0], -out[i][1]]);
+    return out;
+  }
+  // where the floodlights stand at night: along the back of the berth
+  function lampsOf(S) {
+    if (!S.quay) return [0, 1, 2, 3, 4, 5].map(i => [S.centre[0] + (i - 2.5) * 0.18 * S.scale, S.centre[1], 60]);
+    const T = S.structure || {}, a = T.kind && T.kind !== 'wall' ? T.X0 + 6 : S.centre[0] - 0.55 * S.scale, b = T.kind && T.kind !== 'wall' ? T.X1 - 6 : S.centre[0] + 0.55 * S.scale, y = T.kind && T.kind !== 'wall' ? -T.W + 1.2 : -16;
+    return [0, 1, 2, 3, 4, 5].map(i => [a + (b - a) * i / 5, y, S.quayTop + 24]);
+  }
   function build(S) {
-    const m = new Mesh(), gm = new Mesh();   // gm: what is drawn see-through (the accommodation, where the scene asks for it)
+    const m = new Mesh(), gm = new Mesh(), xm = new Mesh();   // xm: the mooring lines
+    S.ships.forEach(sh => { if (!sh.fair) { sh.fair = true; sh.hull = fairHull(sh.hull); } });
+    //   // gm: what is drawn see-through (the accommodation, where the scene asks for it)
     const scale = S.scale;
     const hex2 = h => hex(h);
-    labels = [];
+    labels = []; picks = [];
 
     /* quay, apron and seabed */
     const qTop = S.quayTop, qDepth = -Math.max(12, S.maxDraft + 4), apron = -Math.max(45, 0.25 * scale);
@@ -3746,8 +3861,12 @@ const Moor3D = (() => {
     const cx = S.centre[0], cy = S.centre[1];
     const ST = S.structure || { kind: 'wall' }, piled = S.quay && ST.kind !== 'wall';
     const bedZ = S.seabed > 0 ? -S.seabed : qDepth;
+    // what does not move (the berth, the land, the rock and the seabed) is built once and kept while it stays the same
+    const Rw = 6 * scale, yNear = S.quay && !piled ? -0.05 : cy - Rw;
+    const fixedKey = JSON.stringify([qTop, qDepth, scale, S.centre, S.quay, S.seabed, S.structure, S.site || null, S.quayX, look === 'night', (S.structure || {}).dolphins && S.structure.dolphins.length ? S.bollards.map(b => [b.X, b.Y, b.z]) : 0]);
+    const fixed = m => {
     if (piled) {
-      const conc = hex('#B3AEA4'), top = hex('#BDB8AE'), pileCol = hex('#4D5257'), capCol = hex('#A29D92'), rock = hex('#7E786C');
+      const conc = matl('#B3AEA4', 'concrete'), top = matl('#BDB8AE', 'concrete'), pileCol = hex('#4D5257'), capCol = matl('#A29D92', 'concrete'), rock = matl('#7E786C', 'rock');
       const zs = qTop - ST.t, beamD = Math.min(1.2, ST.t * 0.8);
       const deck = (x0, x1, y0, y1, ztop, thk) => m.box([(x0 + x1) / 2, (y0 + y1) / 2, 0], [1, 0, 0], [0, 1, 0], x1 - x0, y1 - y0, ztop - thk, ztop, conc, top);
       const pile = (x, y, r, z1) => m.cyl(x, y, r, bedZ, z1, pileCol, 10);
@@ -3777,12 +3896,12 @@ const Moor3D = (() => {
         const L0 = ST.X0 - 3 * scale, L1 = ST.X1 + 3 * scale, yb = -ST.W;
         const toe = ST.toeY != null ? ST.toeY : -1.5;
         m.quad([L0, toe, bedZ], [L1, toe, bedZ], [L1, yb, zs - beamD - 0.4], [L0, yb, zs - beamD - 0.4], rock);
-        m.quad([L0, yb, zs - beamD - 0.4], [L1, yb, zs - beamD - 0.4], [L1, yb, qTop], [L0, yb, qTop], hex('#8C8576'));
-        m.quad([ST.X0, yb - 40, qTop], [ST.X0, yb, qTop], [ST.X1, yb, qTop], [ST.X1, yb - 40, qTop], hex('#77777A'));
-        m.quad([L0, yb - 3 * scale, qTop - 0.02], [L1, yb - 3 * scale, qTop - 0.02], [L1, yb, qTop - 0.02], [L0, yb, qTop - 0.02], hex('#8F8C84'));
+        m.quad([L0, yb, zs - beamD - 0.4], [L1, yb, zs - beamD - 0.4], [L1, yb, qTop], [L0, yb, qTop], matl('#8C8576', 'concrete'));
+        m.quad([ST.X0, yb - 40, qTop], [ST.X0, yb, qTop], [ST.X1, yb, qTop], [ST.X1, yb - 40, qTop], matl('#77777A', 'asphalt'));
+        m.quad([L0, yb - 3 * scale, qTop - 0.02], [L1, yb - 3 * scale, qTop - 0.02], [L1, yb, qTop - 0.02], [L0, yb, qTop - 0.02], matl('#8F8C84', 'ground'));
         for (let xs2 = ST.X0 + 0.05 * scale; xs2 < ST.X1 - 0.3 * scale; xs2 += 0.45 * scale) {
           const L = 0.35 * scale, Dp = 0.14 * scale, Hs = Math.max(8, 0.05 * scale);
-          m.box([xs2 + L / 2, yb - 40 - Dp / 2 - 8, 0], [1, 0, 0], [0, 1, 0], L, Dp, qTop, qTop + Hs, hex('#C9CDD0'), hex('#8E9AA3'));
+          m.box([xs2 + L / 2, yb - 40 - Dp / 2 - 8, 0], [1, 0, 0], [0, 1, 0], L, Dp, qTop, qTop + Hs, matl('#C9CDD0', 'plate'), hex('#8E9AA3'));
         }
       } else if (ST.kind === 'pier' && S.site) {
         // the surroundings are drawn from the site outline, below
@@ -3790,12 +3909,13 @@ const Moor3D = (() => {
         // as MarineTwin: the rock causeway from the root of the deck to the shore, and the
         // shore beyond it with its rock slope down to the seabed
         const r = ST.root, rx = ST.rootX, sx = ST.shoreX, h = qTop - bedZ, run = 1.5 * h, yc = -ST.W / 2;
-        const rockC = hex('#8B8679'), rockD = hex('#6F6A5E'), landC = hex('#B5AE9C');
+        const rockC = matl('#8B8679', 'rock'), rockD = matl('#6F6A5E', 'rock'), landC = matl('#B5AE9C', 'ground');
         const crest = qTop - 0.4, hw = ST.W / 2 - 0.5;
         // the causeway's crest runs from under the deck's root (a few bents in) out to the shore
         const cx0 = rx - r * Math.min(3 * ST.pitch, (ST.X1 - ST.X0) / 3), cx1 = sx;
         const xa = Math.min(cx0, cx1), xb = Math.max(cx0, cx1);
         if (xb - xa > 0.5) {
+          m.armour([xa, yc + hw], [xb, yc + hw], [0, 1], run, crest, bedZ, rockC, 2.2, 3); m.armour([xa, yc - hw], [xb, yc - hw], [0, -1], run, crest, bedZ, rockC, 2.2, 9);
           m.quad([xa, yc + hw, crest], [xb, yc + hw, crest], [xb, yc + hw + run, bedZ], [xa, yc + hw + run, bedZ], rockC);
           m.quad([xa, yc - hw, crest], [xb, yc - hw, crest], [xb, yc - hw - run, bedZ], [xa, yc - hw - run, bedZ], rockD);
           const xe = r > 0 ? xa : xb, xo = xe - r * run;     // its head, sloping down under the deck
@@ -3805,34 +3925,35 @@ const Moor3D = (() => {
           // the road from the deck to the shore
           const ra = Math.min(rx, sx), rb = Math.max(rx, sx);
           if (rb - ra > 0.5) {
-            m.box([(ra + rb) / 2, yc, 0], [1, 0, 0], [0, 1, 0], rb - ra, ST.W - 2, crest, qTop - 0.05, hex('#77777A'));
-            [yc + ST.W / 2 - 1.1, yc - ST.W / 2 + 1.1].forEach(y => m.box([(ra + rb) / 2, y, 0], [1, 0, 0], [0, 1, 0], rb - ra, 0.3, qTop - 0.05, qTop + 0.9, hex('#C7C2B8')));
+            m.box([(ra + rb) / 2, yc, 0], [1, 0, 0], [0, 1, 0], rb - ra, ST.W - 2, crest, qTop - 0.05, matl('#77777A', 'asphalt'));
+            [yc + ST.W / 2 - 1.1, yc - ST.W / 2 + 1.1].forEach(y => m.box([(ra + rb) / 2, y, 0], [1, 0, 0], [0, 1, 0], rb - ra, 0.3, qTop - 0.05, qTop + 0.9, matl('#C7C2B8', 'concrete')));
           }
         }
         // the shore: its rock slope into the sea and the land on beyond
         const far = sx + r * 3 * scale, ytop = cy + 4 * scale, ybot = cy - 4 * scale;
+        m.armour([sx, Math.min(ytop, yc + 260)], [sx, Math.max(ybot, yc - 260)], [-r, 0], run, qTop, bedZ, rockC, 2.6, 21);
         m.quad([sx - r * run, ytop, bedZ], [sx - r * run, ybot, bedZ], [sx, ybot, qTop], [sx, ytop, qTop], rockC);
         m.quad([sx, ytop, qTop], [sx, ybot, qTop], [far, ybot, qTop], [far, ytop, qTop], landC);
-        m.quad([sx + r * 2, yc + 30, qTop + 0.02], [sx + r * 2, yc - 30, qTop + 0.02], [sx + r * 60, yc - 30, qTop + 0.02], [sx + r * 60, yc + 30, qTop + 0.02], hex('#8F8C84'));
+        m.quad([sx + r * 2, yc + 30, qTop + 0.02], [sx + r * 2, yc - 30, qTop + 0.02], [sx + r * 60, yc - 30, qTop + 0.02], [sx + r * 60, yc + 30, qTop + 0.02], matl('#8F8C84', 'ground'));
         // ashore: cement silos and a covered store, as at a cement terminal
         for (let k = 0; k < 3; k++) {
           const xs3 = sx + r * (45 + k * 16), ys3 = yc - 55;
           m.cyl(xs3, ys3, 6.5, qTop, qTop + 32, hex('#D9D6CF'), 18, hex('#BFBBB2'));
         }
-        m.box([sx + r * 110, yc - 50, 0], [1, 0, 0], [0, 1, 0], 70, 30, qTop, qTop + 14, hex('#C9CDD0'), hex('#8E9AA3'));
+        m.box([sx + r * 110, yc - 50, 0], [1, 0, 0], [0, 1, 0], 70, 30, qTop, qTop + 14, matl('#C9CDD0', 'plate'), hex('#8E9AA3'));
       } else {
         // approach trestle to the shore, and the shore with its beach
         const tr = ST.trestle, yT0 = -ST.W, yT1 = -ST.W - tr.L, tw = tr.w;
         deck(tr.X - tw / 2, tr.X + tw / 2, yT1, yT0, qTop, 1.0);
-        m.box([tr.X, (yT0 + yT1) / 2, 0], [1, 0, 0], [0, 1, 0], 0.2, tr.L, qTop, qTop + 1.0, hex('#C7C2B8'));
+        m.box([tr.X, (yT0 + yT1) / 2, 0], [1, 0, 0], [0, 1, 0], 0.2, tr.L, qTop, qTop + 1.0, matl('#C7C2B8', 'concrete'));
         for (let y = yT0 - 6; y > yT1 + 2; y -= 12) {
           m.box([tr.X, y, 0], [1, 0, 0], [0, 1, 0], tw, 1.2, qTop - 2.0, qTop - 1.0, capCol);
           pile(tr.X - tw / 2 + 0.9, y, 0.45, qTop - 2.0); pile(tr.X + tw / 2 - 0.9, y, 0.45, qTop - 2.0);
         }
         const toe = yT1 + 2.2 * (qTop - bedZ), S0 = cx - 4 * scale, S1 = cx + 4 * scale;
-        m.quad([S0, toe, bedZ], [S1, toe, bedZ], [S1, yT1, qTop], [S0, yT1, qTop], hex('#B9AE8E'));
-        m.quad([S0, yT1 - 3 * scale, qTop], [S0, yT1, qTop], [S1, yT1, qTop], [S1, yT1 - 3 * scale, qTop], hex('#8F8C84'));
-        m.quad([tr.X - 6, yT1 - 30, qTop + 0.01], [tr.X - 6, yT1, qTop + 0.01], [tr.X + 6, yT1, qTop + 0.01], [tr.X + 6, yT1 - 30, qTop + 0.01], hex('#77777A'));
+        m.quad([S0, toe, bedZ], [S1, toe, bedZ], [S1, yT1, qTop], [S0, yT1, qTop], matl('#B9AE8E', 'ground'));
+        m.quad([S0, yT1 - 3 * scale, qTop], [S0, yT1, qTop], [S1, yT1, qTop], [S1, yT1 - 3 * scale, qTop], matl('#8F8C84', 'ground'));
+        m.quad([tr.X - 6, yT1 - 30, qTop + 0.01], [tr.X - 6, yT1, qTop + 0.01], [tr.X + 6, yT1, qTop + 0.01], [tr.X + 6, yT1 - 30, qTop + 0.01], matl('#77777A', 'asphalt'));
       }
       if (ST.kind !== 'deck') {
         // dolphins, each on four piles, and the catwalks back to the deck
@@ -3851,9 +3972,9 @@ const Moor3D = (() => {
       }
     } else if (S.quay) {
       const qx0 = S.quayX[0], qx1 = S.quayX[1];
-      const concrete = hex('#A9A49A'), apronCol = hex('#77777A'), cope = hex('#D8B23A');
+      const concrete = matl('#A9A49A', 'concrete'), apronCol = matl('#77777A', 'asphalt'), cope = hex('#D8B23A');
       m.quad([qx0, 0, qDepth], [qx1, 0, qDepth], [qx1, 0, qTop], [qx0, 0, qTop], concrete);
-      m.quad([qx0, -12, qTop], [qx0, 0, qTop], [qx1, 0, qTop], [qx1, -12, qTop], hex('#BDB8AE'));
+      m.quad([qx0, -12, qTop], [qx0, 0, qTop], [qx1, 0, qTop], [qx1, -12, qTop], matl('#BDB8AE', 'concrete'));
       m.quad([qx0, apron, qTop], [qx0, -12, qTop], [qx1, -12, qTop], [qx1, apron, qTop], apronCol);
       m.quad([qx0, -12.2, qTop + 0.01], [qx0, -11.9, qTop + 0.01], [qx1, -11.9, qTop + 0.01], [qx1, -12.2, qTop + 0.01], hex('#E2C04A'));
       m.box([(qx0 + qx1) / 2, -0.35, 0], [1, 0, 0], [0, 1, 0], qx1 - qx0, 0.7, qTop, qTop + 0.12, cope);
@@ -3861,17 +3982,96 @@ const Moor3D = (() => {
         m.quad([xm - 0.1, apron * 0.7, qTop + 0.01], [xm + 0.1, apron * 0.7, qTop + 0.01], [xm + 0.1, -2.5, qTop + 0.01], [xm - 0.1, -2.5, qTop + 0.01], hex('#C9C6BE'));
       for (let xs2 = qx0 + 0.05 * scale; xs2 < qx1 - 0.3 * scale; xs2 += 0.45 * scale) {
         const L = 0.35 * scale, Dp = 0.14 * scale, Hs = Math.max(8, 0.05 * scale);
-        m.box([xs2 + L / 2, apron - Dp / 2 - 8, 0], [1, 0, 0], [0, 1, 0], L, Dp, qTop, qTop + Hs, hex('#C9CDD0'), hex('#8E9AA3'));
+        m.box([xs2 + L / 2, apron - Dp / 2 - 8, 0], [1, 0, 0], [0, 1, 0], L, Dp, qTop, qTop + Hs, matl('#C9CDD0', 'plate'), hex('#8E9AA3'));
       }
-      m.quad([qx0 - 3 * scale, apron, qTop], [qx1 + 3 * scale, apron, qTop], [qx1 + 3 * scale, apron - 3 * scale, qTop], [qx0 - 3 * scale, apron - 3 * scale, qTop], hex('#8F8C84'));
-      m.quad([cx - 4 * scale, 0, seabed], [cx + 4 * scale, 0, seabed], [cx + 4 * scale, cy + 5 * scale, seabed], [cx - 4 * scale, cy + 5 * scale, seabed], hex('#6E6A58'));
+      m.quad([qx0 - 3 * scale, apron, qTop], [qx1 + 3 * scale, apron, qTop], [qx1 + 3 * scale, apron - 3 * scale, qTop], [qx0 - 3 * scale, apron - 3 * scale, qTop], matl('#8F8C84', 'ground'));
+      // and the shore carried on past the ends of the quay and inland, so the picture has no edge
+      { const FF = 36 * scale, g = matl('#8F8C84', 'ground'), z = qTop - 0.03, w = matl('#8C8576', 'concrete');
+        m.quad([qx0 - FF, apron - FF, z], [qx1 + FF, apron - FF, z], [qx1 + FF, apron, z], [qx0 - FF, apron, z], g);
+        [[qx0 - FF, qx0], [qx1, qx1 + FF]].forEach(([a, b]) => { m.quad([a, apron, z], [b, apron, z], [b, 0, z], [a, 0, z], g); m.quad([a, 0, qDepth], [b, 0, qDepth], [b, 0, z], [a, 0, z], w); }); }
+      m.quad([cx - 4 * scale, 0, seabed], [cx + 4 * scale, 0, seabed], [cx + 4 * scale, cy + 5 * scale, seabed], [cx - 4 * scale, cy + 5 * scale, seabed], matl('#6E6A58', 'ground'));
     } else {
-      m.quad([cx - 4 * scale, cy - 4 * scale, seabed], [cx + 4 * scale, cy - 4 * scale, seabed], [cx + 4 * scale, cy + 4 * scale, seabed], [cx - 4 * scale, cy + 4 * scale, seabed], hex('#6E6A58'));
+      m.quad([cx - 4 * scale, cy - 4 * scale, seabed], [cx + 4 * scale, cy - 4 * scale, seabed], [cx + 4 * scale, cy + 4 * scale, seabed], [cx - 4 * scale, cy + 4 * scale, seabed], matl('#6E6A58', 'ground'));
     }
 
+    /* the site around the berth: land, rock breakwaters, tanks and sheds, in berth axes */
+    if (S.site) {
+      const SI = S.site, zl = qTop - 0.03, landC = matl('#A79E8A', 'ground'), edgeC = matl('#8B8679', 'rock'), rockC = matl('#7F7A6E', 'rock'), rockD = matl('#6A655A', 'rock'), rockT = matl('#8E897D', 'rock');
+      (SI.land || []).forEach(poly => {
+        if (!poly || poly.length < 3) return;
+        earclip(poly).forEach(([i, j, k]) => { const a = poly[i], b = poly[j], c = poly[k]; m.tri([a[0], a[1], zl], [b[0], b[1], zl], [c[0], c[1], zl], landC); m.tri([a[0], a[1], zl], [c[0], c[1], zl], [b[0], b[1], zl], landC); });
+        // its edge: a slope of 1 in 1 down to the seabed
+        let area = 0; poly.forEach((q, i) => { const r = poly[(i + 1) % poly.length]; area += q[0] * r[1] - r[0] * q[1]; });
+        const sg = area > 0 ? 1 : -1, run = qTop - bedZ;
+        poly.forEach((q, i) => {
+          const r = poly[(i + 1) % poly.length], dx = r[0] - q[0], dy = r[1] - q[1], L = Math.hypot(dx, dy); if (L < 0.01 || L > 1500) return;
+          const nx = sg * dy / L, ny = -sg * dx / L;
+          const A = [q[0], q[1], zl], B = [r[0], r[1], zl], C = [r[0] + nx * run, r[1] + ny * run, bedZ], D = [q[0] + nx * run, q[1] + ny * run, bedZ];
+          m.quad(A, B, C, D, edgeC); m.quad(D, C, B, A, edgeC);
+        });
+      });
+      // rock mounds: a crest of the width given, armour slopes of 1 in 1.5 each side, in blocks so the stone reads
+      const totalRock = (SI.rock || []).reduce((q, R) => q + (R.pts || []).slice(1).reduce((z, p, i) => z + Math.hypot(p[0] - R.pts[i][0], p[1] - R.pts[i][1]), 0), 0);
+      (SI.rock || []).forEach(R => {
+        const pts = R.pts || [], w = (R.w || 12) / 2, top = (R.top != null ? R.top : 4.5), run = 1.5 * (top - bedZ);
+        for (let i = 0; i + 1 < pts.length; i++) {
+          const a = pts[i], b = pts[i + 1], dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy); if (L < 0.01) continue;
+          const ux = dx / L, uy = dy / L, nx = -uy, ny = ux, n = Math.max(1, Math.round(L / 9));
+          for (let k = 0; k < n; k++) {
+            const t0 = k / n, t1 = (k + 1) / n, jz = 0.5 * Math.sin(k * 12.9898 + i * 4.1), zt = top + jz * 0.6;
+            const p0 = [a[0] + dx * t0, a[1] + dy * t0], p1 = [a[0] + dx * t1, a[1] + dy * t1], col = rockC;
+            const c = (p, sd, z, o) => [p[0] + nx * sd * o, p[1] + ny * sd * o, z];
+            const both = (A, B, C, D, cl) => { m.quad(A, B, C, D, cl); m.quad(D, C, B, A, cl); };
+            both(c(p0, 1, zt, w), c(p1, 1, zt, w), c(p1, -1, zt, w), c(p0, -1, zt, w), col);
+            both(c(p0, 1, zt, w), c(p1, 1, zt, w), c(p1, 1, bedZ, w + run), c(p0, 1, bedZ, w + run), rockD);
+            both(c(p0, -1, zt, w), c(p1, -1, zt, w), c(p1, -1, bedZ, w + run), c(p0, -1, bedZ, w + run), rockD);
+          }
+          const sz = Math.max(2.2, Math.min(4.5, Math.sqrt(totalRock * 24 / 9000))), e2 = 0.35 * sz;
+          [1, -1].forEach(sd => m.armour([a[0] + nx * sd * (w - e2), a[1] + ny * sd * (w - e2)], [b[0] + nx * sd * (w - e2), b[1] + ny * sd * (w - e2)], [nx * sd, ny * sd], run, top, bedZ, rockT, sz, i * 31 + sd * 17));
+          // rounded heads at the free ends
+          [[a, -1, i === 0], [b, 1, i === pts.length - 2]].forEach(([e, sd, free]) => {
+            if (!free) return;
+            for (let q = 0; q < 8; q++) {
+              const a0 = -Math.PI / 2 + q * Math.PI / 8, a1 = a0 + Math.PI / 8;
+              const d0 = [sd * ux * Math.cos(a0) + nx * Math.sin(a0), sd * uy * Math.cos(a0) + ny * Math.sin(a0)], d1 = [sd * ux * Math.cos(a1) + nx * Math.sin(a1), sd * uy * Math.cos(a1) + ny * Math.sin(a1)];
+              const T0 = [e[0] + d0[0] * w, e[1] + d0[1] * w, top], T1 = [e[0] + d1[0] * w, e[1] + d1[1] * w, top];
+              m.tri([e[0], e[1], top], T0, T1, rockT); m.tri([e[0], e[1], top], T1, T0, rockT);
+              const G0 = [e[0] + d0[0] * (w + run), e[1] + d0[1] * (w + run), bedZ], G1 = [e[0] + d1[0] * (w + run), e[1] + d1[1] * (w + run), bedZ];
+              m.armour(T0, T1, [(d0[0] + d1[0]) / 2, (d0[1] + d1[1]) / 2], run, top, bedZ, rockT, sz, q * 53 + i);
+              m.quad(T0, T1, G1, G0, rockD); m.quad(G0, G1, T1, T0, rockD);
+            }
+          });
+        }
+      });
+      (SI.tanks || []).forEach(t => m.cyl(t.x, t.y, t.r, qTop, qTop + (t.h || 14), hex('#DAD7CF'), 20, hex('#C2BEB4')));
+      (SI.sheds || []).forEach(t => { const an = (t.rot || 0) * Math.PI / 180; m.box([t.x, t.y, 0], [Math.cos(an), Math.sin(an), 0], [-Math.sin(an), Math.cos(an), 0], t.L, t.W, qTop, qTop + (t.h || 10), matl('#C9CDD0', 'plate'), hex('#8E9AA3')); });
+      // dust-free hoppers on the deck, as used to load bulk from a grab into trucks: four legs, a square bin and a funnel to the outlet
+      (SI.hoppers || []).forEach(t => {
+        const an = (t.rot || 0) * Math.PI / 180, ux = Math.cos(an), uy = Math.sin(an), L = t.L || 8, W = t.W || 8, H = t.h || 12;
+        const top = qTop + H, binZ0 = top - Math.min(4, 0.33 * H), funZ = binZ0 - Math.min(3.5, 0.3 * H), o = Math.min(1.2, 0.15 * Math.min(L, W));
+        const at = (a, b, z) => [t.x + a * ux - b * uy, t.y + a * uy + b * ux, z];
+        const legC = hex('#59636B'), binC = hex('#D7A928'), binT = hex('#E2BC4A'), funC = hex('#B98D1E');
+        [[1, 1], [1, -1], [-1, 1], [-1, -1]].forEach(([p, q]) => { const c = at(p * (L / 2 - 0.45), q * (W / 2 - 0.45), 0); m.box(c, [ux, uy, 0], [-uy, ux, 0], 0.7, 0.7, qTop, binZ0, legC); });
+        m.box([t.x, t.y, 0], [ux, uy, 0], [-uy, ux, 0], L, W, binZ0, top, binC, binT);
+        const up = [at(L / 2, W / 2, binZ0), at(-L / 2, W / 2, binZ0), at(-L / 2, -W / 2, binZ0), at(L / 2, -W / 2, binZ0)];
+        const dn = [at(o, o, funZ), at(-o, o, funZ), at(-o, -o, funZ), at(o, -o, funZ)];
+        for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; m.quad(up[i], up[j], dn[j], dn[i], funC); m.quad(dn[i], dn[j], up[j], up[i], funC); }
+        m.box([t.x, t.y, 0], [ux, uy, 0], [-uy, ux, 0], 2 * o, 2 * o, funZ - 1.2, funZ, legC);   // the outlet chute
+      });
+    }
+
+    if (S.seabed > 0 || piled) {                          // seabed at the water depth, seen through a transparent sea
+      const zb = piled ? bedZ : -S.seabed;
+      m.quad([cx - Rw, yNear, zb], [cx - Rw, cy + Rw, zb], [cx + Rw, cy + Rw, zb], [cx + Rw, yNear, zb], matl('#B9AE8E', 'ground'));
+      if (S.quay && !piled) m.quad([cx - Rw, -0.05, zb], [cx + Rw, -0.05, zb], [cx + Rw, -0.05, 0], [cx - Rw, -0.05, 0], matl('#8C8576', 'concrete'));
+    }
+    // floodlight masts along the back of the berth, shown at night only (they light the picture; they are not part of the design)
+    if (look === 'night' && S.quay) lampsOf(S).forEach(q => { m.cyl(q[0], q[1], 0.28, qTop, q[2], hex('#8E979D'), 8); m.box([q[0], q[1] + 0.5, 0], [1, 0, 0], [0, 1, 0], 2.6, 1.0, q[2] - 0.3, q[2] + 0.5, matl('#D9DDE0', 'lamp')); });
+    };
     /* quay fenders: a cone (or cell) fender bolted to the face, its steel frontal panel with UHMW-PE
        facing pads, and the chains holding the panel to the structure; compressed by the case's deflection */
     S.fendersQuay.forEach(f => {
+      if (f.tip) picks.push({ pts: [[f.X, f.proj / 2, f.z != null ? f.z : qTop - 1.2]], tip: f.tip });
       const H = Math.max(0.5, f.proj), d = Math.max(0, Math.min(f.d, H * 0.7));
       const pw = f.width > 0 ? f.width : Math.max(1.8, H * 1.6), ph = f.panelH > 0 ? f.panelH : Math.max(1.6, H * 1.5);
       const zc = f.z != null ? f.z : qTop - ph / 2 - 0.3, tp = Math.min(0.35, 0.18 + H * 0.06);
@@ -3879,7 +4079,7 @@ const Moor3D = (() => {
       const rubber = hex('#202225'), steel = f.color ? hex(f.color) : hex('#2D3A48'), pad = hex('#E4E0D4');
       // a concrete mounting block on the face, down to below the panel where the deck's edge beam stops short
       if (piled && f.X >= ST.X0 && f.X <= ST.X1 && zc - rb - 0.3 < qTop - ST.t)
-        m.box([f.X, -0.6, 0], [1, 0, 0], [0, 1, 0], Math.max(2.4, 2 * rb + 0.6), 1.2, zc - rb - 0.4, qTop - 0.05, hex('#B3AEA4'), hex('#BDB8AE'));
+        m.box([f.X, -0.6, 0], [1, 0, 0], [0, 1, 0], Math.max(2.4, 2 * rb + 0.6), 1.2, zc - rb - 0.4, qTop - 0.05, matl('#B3AEA4', 'concrete'), matl('#BDB8AE', 'concrete'));
       m.box([f.X, 0.04, 0], [1, 0, 0], [0, 1, 0], 2 * rb + 0.3, 0.08, zc - rb - 0.15, zc + rb + 0.15, hex('#3A3D41'));
       m.frustum([f.X, 0.08, zc], [f.X, Math.max(0.2, yPanel * 0.45), zc], rb, rb * 0.82, rubber, 18);
       m.frustum([f.X, Math.max(0.2, yPanel * 0.45), zc], [f.X, Math.max(0.3, yPanel), zc], rb * 0.82, rt, rubber, 18);
@@ -3906,6 +4106,7 @@ const Moor3D = (() => {
     });
     /* bollards: tee-head bollards on a base plate */
     S.bollards.forEach(b => {
+      if (b.tip) picks.push({ pts: [[b.X, b.Y, b.z + 0.6]], tip: b.tip });
       const black = hex('#25292D'), body = hex('#30353A');
       m.box([b.X, b.Y, 0], [1, 0, 0], [0, 1, 0], 1.0, 1.0, b.z, b.z + 0.08, hex('#3B4045'));
       m.frustum([b.X, b.Y, b.z + 0.08], [b.X, b.Y, b.z + 0.75], 0.36, 0.3, body, 16);
@@ -3949,9 +4150,11 @@ const Moor3D = (() => {
       const fA = sh.noFlare ? 1 : 1.003, fB = sh.noFlare ? 1 : 1.005, fD = sh.noFlare ? 1 : 1.012, fT = sh.noFlare ? 1 : 1.02;
       const lw = ring(1, fA, zk(Tl), 1);
       const bt = ring(1, fB, zk(Tl) + 0.6, 1), deckR = ring(1, fD, fb, fT, true), rail = ring(1, fD, fb + 1.1, fT, true);
-      const red = hex('#C63F30'), boot = hex('#F1F1EC'), topside = hex(sh.hullColor || '#23364A');
-      const loft = (r1, r2, col) => { for (let i = 0; i < r1.length; i++) { const j = (i + 1) % r1.length; m.quad(r1[i], r1[j], r2[j], r2[i], col); } };
-      loft(keel, bilge, red); loft(bilge, run, red); loft(run, wl, red); loft(wl, lw, red); loft(lw, bt, boot); loft(bt, deckR, topside); loft(deckR, rail, topside);
+      const red = matl('#B93A2C', 'plate'), boot = hex('#F1F1EC'), topside = matl(sh.hullColor || '#23364A', 'plate');
+      m.skin([keel, bilge, run, wl, lw, bt, deckR, rail], [red, red, red, red, boot, topside, topside]);
+      // the capping along the bulwark, and a sheer strake line under it
+      { const cap = hex('#B9C1C5'); for (let i = 0; i < rail.length; i++) { const j = (i + 1) % rail.length, q = rail[i], w = rail[j], ix = p => { const dx = X - p[0], dy = Y - p[1], l = Math.hypot(dx, dy) || 1; return [p[0] + dx / l * 0.22, p[1] + dy / l * 0.22, p[2] + 0.02]; };
+        m.quad(q, w, ix(w), ix(q), cap); } }
       if (!sh.passing && V.LOA > 60) {
         const dark = hex('#8E2A20'), bronze = hex('#C9A24B'), white = hex('#F1F1EC');
         // bulbous bow
@@ -3975,7 +4178,7 @@ const Moor3D = (() => {
       const fan = (r, z, col) => { const ax = r.reduce((s2, q) => s2 + q[0], 0) / r.length, ay = r.reduce((s2, q) => s2 + q[1], 0) / r.length; for (let i = 0; i < r.length; i++) m.tri([ax, ay, z], r[i], r[(i + 1) % r.length], col); };
       fan(keel, -T, red);
       { const r = deckR, ax = r.reduce((s2, q) => s2 + q[0], 0) / r.length, ay = r.reduce((s2, q) => s2 + q[1], 0) / r.length;
-        for (let i = 0; i < r.length; i++) m.tri([ax, ay, fb + 0.02], [r[i][0], r[i][1], r[i][2] + 0.02], [r[(i + 1) % r.length][0], r[(i + 1) % r.length][1], r[(i + 1) % r.length][2] + 0.02], hex(sh.deckColor || '#5F7B64')); }
+        for (let i = 0; i < r.length; i++) m.tri([ax, ay, fb + 0.02], [r[i][0], r[i][1], r[i][2] + 0.02], [r[(i + 1) % r.length][0], r[(i + 1) % r.length][1], r[(i + 1) % r.length][2] + 0.02], matl(sh.deckColor || '#5F7B64', 'asphalt')); }
       const ex = [c, s], ey = [-s, c];
       // deck features for the vessel type (hatches, pipework, cranes...), prepared by the app in ship axes
       // they stand on the deck, which rises toward the ends with the sheer
@@ -3983,6 +4186,13 @@ const Moor3D = (() => {
       (sh.features || []).forEach(f => {
         const fz = fb + lift(f.a + (f.kind === 'box' && f.L < 0.2 * V.LOA ? f.L / 2 : 0));
         if (f.kind === 'box') m.box(G(f.a, f.b, 0), ex, ey, f.L, f.W, f.L < 0.2 * V.LOA ? fz + f.z0 : fb + f.z0, fz + f.z1, hex(f.color), f.top ? hex(f.top) : undefined);
+        else if (f.kind === 'pile') {
+          // a heap of bulk cargo standing in the open hatch: a long rounded ridge falling to the coaming at its natural slope
+          const nx = 16, ny = 12, col = matl(f.color, 'grain'), hz = (u, v) => { const e = Math.min((1 - Math.abs(u)) * f.L / 2, (1 - Math.abs(v)) * f.W / 2) / (0.5 * Math.min(f.L, f.W)), w = Math.sin(u * 9 + f.a) * Math.cos(v * 7 + f.a * 0.3) * 0.035; return fz + f.z0 + f.H * (Math.min(1, 1.12 * e) - 0.13 * e * e * e + w * Math.min(1, 3 * e)); };
+          const P3 = (i, k) => { const u = 2 * i / nx - 1, v = 2 * k / ny - 1; return G(f.a + u * f.L / 2, v * f.W / 2 + f.b, hz(u, v)); };
+          const N3 = (i, k) => { const a = P3(Math.max(0, i - 1), k), b = P3(Math.min(nx, i + 1), k), d = P3(i, Math.max(0, k - 1)), e = P3(i, Math.min(ny, k + 1)), u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [e[0] - d[0], e[1] - d[1], e[2] - d[2]], n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], l = Math.hypot(...n) || 1; return n.map(q => q / l); };
+          for (let i = 0; i < nx; i++) for (let k = 0; k < ny; k++) { const A = P3(i, k), B = P3(i + 1, k), C = P3(i + 1, k + 1), D = P3(i, k + 1), nA = N3(i, k), nB = N3(i + 1, k), nC = N3(i + 1, k + 1), nD = N3(i, k + 1); m.triN(A, B, C, nA, nB, nC, col); m.triN(A, C, D, nA, nC, nD, col); }
+        }
         else if (f.kind === 'cyl') { const q = G(f.a, f.b, 0); m.cyl(q[0], q[1], f.r, fz + f.z0, fz + f.z1, hex(f.color), 10); }
         else if (f.kind === 'beam') m.frustum(G(f.a, f.b, fz + f.z0), G(f.a2, f.b2, fz + f.z1), f.r, f.r2 || f.r * 0.6, hex(f.color), 8);
       });
@@ -3990,12 +4200,20 @@ const Moor3D = (() => {
       if (H.L > 0 && H.B > 0 && H.H > 0) {
         const ac = sh.houseCentre != null ? sh.houseCentre : -V.LOA / 2 + 0.05 * V.LOA + H.L / 2;
         const hw = Math.min(H.B, V.B * 0.98);
-        const tiers = Math.max(1, Math.round(H.H / 2.8));
+        const tiers = Math.max(1, Math.round(H.H / 2.8)), fh0 = Math.max(4, H.H * 0.45);
         for (let k = 0; k < tiers; k++) {
           const z0 = fb + k * H.H / tiers, z1 = fb + (k + 1) * H.H / tiers, shrink = 1 - 0.06 * k;
           const wk = hw * (k === tiers - 1 ? 1 : shrink);
           hm.box(G(ac, 0, 0), ex, ey, H.L * shrink, wk, z0, z1 - 0.02, hex('#EEF0EE'));
-          hm.box(G(ac, 0, 0), ex, ey, H.L * shrink + 0.06, wk + 0.06, z0 + (z1 - z0) * 0.45, z0 + (z1 - z0) * 0.75, hex('#27313A'));
+          hm.box(G(ac, 0, 0), ex, ey, H.L * shrink + 0.06, wk + 0.06, z0 + (z1 - z0) * 0.45, z0 + (z1 - z0) * 0.75, matl('#1C2A36', 'glass'));
+        }
+        // bridge wings out to the ship's side, the monkey island over the bridge, lifeboats and the radar mast
+        if (V.LOA > 60) {
+          const zb = fb + H.H - H.H / tiers, wg = V.B * 0.98;
+          hm.box(G(ac + H.L * 0.22, 0, 0), ex, ey, Math.max(2.2, H.L * 0.24), wg, zb - 0.1, zb + 1.15, hex('#EEF0EE'));
+          hm.box(G(ac + H.L * 0.1, 0, 0), ex, ey, H.L * 0.5, hw * 0.45, fb + H.H, fb + H.H + 1.4, hex('#E4E7E5'));
+          [1, -1].forEach(sd => { hm.box(G(ac - H.L * 0.12, sd * (hw / 2 + 0.7), 0), ex, ey, Math.min(8, H.L * 0.5), 1.9, fb + 5.6, fb + 7.2, hex('#E2711D'), hex('#F08A3C')); });
+          hm.box(G(ac + H.L * 0.2, 0, 0), ex, ey, 0.25, 5.2, fb + H.H + fh0 * 1.25, fb + H.H + fh0 * 1.25 + 0.35, hex('#D9DADA'));
         }
         const fh = Math.max(4, H.H * 0.45);
         hm.box(G(ac - H.L * 0.3, 0, 0), ex, ey, Math.max(3, H.L * 0.22), Math.max(3, hw * 0.25), fb + H.H, fb + H.H + fh, hex('#C8452F'));
@@ -4079,8 +4297,12 @@ const Moor3D = (() => {
         const t = k / 16;
         pts.push([q0[0] + (p1[0] - q0[0]) * t, q0[1] + (p1[1] - q0[1]) * t, q0[2] + (p1[2] - q0[2]) * t - 4 * sag2 * t * (1 - t)]);
       }
-      m.tube(pts, lineR, hex(l.color));
+      const rad = lineR * (l.hi ? 1.9 : 1), lc = hex(l.color);
+      xm.tube(pts, rad, lc);
+      // its eye round the bollard
+      if (l.si != null) { const an = Math.atan2(p1[1] - q0[1], p1[0] - q0[0]), rb = 0.42 + lineR, eye = []; for (let k = 0; k <= 10; k++) { const t = an - 2.2 + 4.4 * k / 10; eye.push([p1[0] + rb * Math.cos(t), p1[1] + rb * Math.sin(t), p1[2] - 0.12]); } xm.tube(eye, rad, lc, 5); }
       if (l.label) labels.push({ p: pts[pts.length - 9], text: l.label, color: l.color });
+      if (l.tip) picks.push({ pts, tip: l.tip });
     });
 
     /* arrows lying on the water (wind, current, waves): [{p0, p1, w, color, crests}] */
@@ -4091,6 +4313,7 @@ const Moor3D = (() => {
       flat([A.p0[0] + nx * w / 2, A.p0[1] + ny * w / 2, z], [bx + nx * w / 2, by + ny * w / 2, z], [bx - nx * w / 2, by - ny * w / 2, z], [A.p0[0] - nx * w / 2, A.p0[1] - ny * w / 2, z]);
       m.tri([A.p1[0], A.p1[1], z], [bx + nx * 1.6 * w, by + ny * 1.6 * w, z], [bx - nx * 1.6 * w, by - ny * 1.6 * w, z], col);
       m.tri([A.p1[0], A.p1[1], z], [bx - nx * 1.6 * w, by - ny * 1.6 * w, z], [bx + nx * 1.6 * w, by + ny * 1.6 * w, z], col);
+      if (A.label && S.showLabels) labels.push({ p: [A.p0[0], A.p0[1], z], text: A.label });
       if (A.crests) [0.2, 0.42, 0.64].forEach(t => { const cx = A.p0[0] + dx * t, cy = A.p0[1] + dy * t, h = 3.2 * w, q = w * 0.3;
         flat([cx + nx * h - ux * q, cy + ny * h - uy * q, z], [cx + nx * h + ux * q, cy + ny * h + uy * q, z], [cx - nx * h + ux * q, cy - ny * h + uy * q, z], [cx - nx * h - ux * q, cy - ny * h - uy * q, z]); });
     });
@@ -4117,93 +4340,29 @@ const Moor3D = (() => {
       m.box([an.ax, an.ay, 0], [ux, uy], [-uy, ux], 3, 2, -an.depth, -an.depth + 1.2, hex('#3A3A36'));
     });
 
-    /* the site around the berth: land, rock breakwaters, tanks and sheds, in berth axes */
-    if (S.site) {
-      const SI = S.site, zl = qTop - 0.03, landC = hex('#B9B2A0'), edgeC = hex('#8B8679'), rockC = hex('#7F7A6E'), rockD = hex('#6A655A'), rockT = hex('#8E897D');
-      (SI.land || []).forEach(poly => {
-        if (!poly || poly.length < 3) return;
-        earclip(poly).forEach(([i, j, k]) => { const a = poly[i], b = poly[j], c = poly[k]; m.tri([a[0], a[1], zl], [b[0], b[1], zl], [c[0], c[1], zl], landC); m.tri([a[0], a[1], zl], [c[0], c[1], zl], [b[0], b[1], zl], landC); });
-        // its edge: a slope of 1 in 1 down to the seabed
-        let area = 0; poly.forEach((q, i) => { const r = poly[(i + 1) % poly.length]; area += q[0] * r[1] - r[0] * q[1]; });
-        const sg = area > 0 ? 1 : -1, run = qTop - bedZ;
-        poly.forEach((q, i) => {
-          const r = poly[(i + 1) % poly.length], dx = r[0] - q[0], dy = r[1] - q[1], L = Math.hypot(dx, dy); if (L < 0.01 || L > 1500) return;
-          const nx = sg * dy / L, ny = -sg * dx / L;
-          const A = [q[0], q[1], zl], B = [r[0], r[1], zl], C = [r[0] + nx * run, r[1] + ny * run, bedZ], D = [q[0] + nx * run, q[1] + ny * run, bedZ];
-          m.quad(A, B, C, D, edgeC); m.quad(D, C, B, A, edgeC);
-        });
-      });
-      // rock mounds: a crest of the width given, armour slopes of 1 in 1.5 each side, in blocks so the stone reads
-      (SI.rock || []).forEach(R => {
-        const pts = R.pts || [], w = (R.w || 12) / 2, top = (R.top != null ? R.top : 4.5), run = 1.5 * (top - bedZ);
-        for (let i = 0; i + 1 < pts.length; i++) {
-          const a = pts[i], b = pts[i + 1], dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy); if (L < 0.01) continue;
-          const ux = dx / L, uy = dy / L, nx = -uy, ny = ux, n = Math.max(1, Math.round(L / 9));
-          for (let k = 0; k < n; k++) {
-            const t0 = k / n, t1 = (k + 1) / n, jz = 0.5 * Math.sin(k * 12.9898 + i * 4.1), zt = top + jz * 0.6;
-            const p0 = [a[0] + dx * t0, a[1] + dy * t0], p1 = [a[0] + dx * t1, a[1] + dy * t1], col = k % 2 ? rockC : rockT;
-            const c = (p, sd, z, o) => [p[0] + nx * sd * o, p[1] + ny * sd * o, z];
-            const both = (A, B, C, D, cl) => { m.quad(A, B, C, D, cl); m.quad(D, C, B, A, cl); };
-            both(c(p0, 1, zt, w), c(p1, 1, zt, w), c(p1, -1, zt, w), c(p0, -1, zt, w), col);
-            both(c(p0, 1, zt, w), c(p1, 1, zt, w), c(p1, 1, bedZ, w + run), c(p0, 1, bedZ, w + run), k % 2 ? rockD : rockC);
-            both(c(p0, -1, zt, w), c(p1, -1, zt, w), c(p1, -1, bedZ, w + run), c(p0, -1, bedZ, w + run), k % 2 ? rockC : rockD);
-          }
-          // rounded heads at the free ends
-          [[a, -1, i === 0], [b, 1, i === pts.length - 2]].forEach(([e, sd, free]) => {
-            if (!free) return;
-            for (let q = 0; q < 8; q++) {
-              const a0 = -Math.PI / 2 + q * Math.PI / 8, a1 = a0 + Math.PI / 8;
-              const d0 = [sd * ux * Math.cos(a0) + nx * Math.sin(a0), sd * uy * Math.cos(a0) + ny * Math.sin(a0)], d1 = [sd * ux * Math.cos(a1) + nx * Math.sin(a1), sd * uy * Math.cos(a1) + ny * Math.sin(a1)];
-              const T0 = [e[0] + d0[0] * w, e[1] + d0[1] * w, top], T1 = [e[0] + d1[0] * w, e[1] + d1[1] * w, top];
-              m.tri([e[0], e[1], top], T0, T1, rockT); m.tri([e[0], e[1], top], T1, T0, rockT);
-              const G0 = [e[0] + d0[0] * (w + run), e[1] + d0[1] * (w + run), bedZ], G1 = [e[0] + d1[0] * (w + run), e[1] + d1[1] * (w + run), bedZ];
-              m.quad(T0, T1, G1, G0, q % 2 ? rockC : rockD); m.quad(G0, G1, T1, T0, q % 2 ? rockC : rockD);
-            }
-          });
-        }
-      });
-      (SI.tanks || []).forEach(t => m.cyl(t.x, t.y, t.r, qTop, qTop + (t.h || 14), hex('#DAD7CF'), 20, hex('#C2BEB4')));
-      (SI.sheds || []).forEach(t => { const an = (t.rot || 0) * Math.PI / 180; m.box([t.x, t.y, 0], [Math.cos(an), Math.sin(an), 0], [-Math.sin(an), Math.cos(an), 0], t.L, t.W, qTop, qTop + (t.h || 10), hex('#C9CDD0'), hex('#8E9AA3')); });
-      // dust-free hoppers on the deck, as used to load bulk from a grab into trucks: four legs, a square bin and a funnel to the outlet
-      (SI.hoppers || []).forEach(t => {
-        const an = (t.rot || 0) * Math.PI / 180, ux = Math.cos(an), uy = Math.sin(an), L = t.L || 8, W = t.W || 8, H = t.h || 12;
-        const top = qTop + H, binZ0 = top - Math.min(4, 0.33 * H), funZ = binZ0 - Math.min(3.5, 0.3 * H), o = Math.min(1.2, 0.15 * Math.min(L, W));
-        const at = (a, b, z) => [t.x + a * ux - b * uy, t.y + a * uy + b * ux, z];
-        const legC = hex('#59636B'), binC = hex('#D7A928'), binT = hex('#E2BC4A'), funC = hex('#B98D1E');
-        [[1, 1], [1, -1], [-1, 1], [-1, -1]].forEach(([p, q]) => { const c = at(p * (L / 2 - 0.45), q * (W / 2 - 0.45), 0); m.box(c, [ux, uy, 0], [-uy, ux, 0], 0.7, 0.7, qTop, binZ0, legC); });
-        m.box([t.x, t.y, 0], [ux, uy, 0], [-uy, ux, 0], L, W, binZ0, top, binC, binT);
-        const up = [at(L / 2, W / 2, binZ0), at(-L / 2, W / 2, binZ0), at(-L / 2, -W / 2, binZ0), at(L / 2, -W / 2, binZ0)];
-        const dn = [at(o, o, funZ), at(-o, o, funZ), at(-o, -o, funZ), at(o, -o, funZ)];
-        for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; m.quad(up[i], up[j], dn[j], dn[i], funC); m.quad(dn[i], dn[j], up[j], up[i], funC); }
-        m.box([t.x, t.y, 0], [ux, uy, 0], [-uy, ux, 0], 2 * o, 2 * o, funZ - 1.2, funZ, legC);   // the outlet chute
-      });
-    }
-
     /* water */
-    const wm = new Mesh();
-    const R = 6 * scale;
-    const wall = S.quay && !piled, yNear = wall ? -0.05 : cy - R;
-    if (S.seabed > 0 || piled) {                          // seabed at the water depth, seen through a transparent sea
-      const zb = piled ? bedZ : -S.seabed;
-      m.quad([cx - R, yNear, zb], [cx - R, cy + R, zb], [cx + R, cy + R, zb], [cx + R, yNear, zb], hex('#B9AE8E'));
-      if (wall) m.quad([cx - R, -0.05, zb], [cx + R, -0.05, zb], [cx + R, -0.05, 0], [cx - R, -0.05, 0], hex('#8C8576'));
-    }
-    // a grid fine enough for the swell to lift it: about a twelfth of a wave length where there is a sea state
+    const R = Rw;
+    // a grid fine enough for the swell to lift it (about a twelfth of a wave length where there is a sea state), and plain sea on to the horizon
     const nW = S.wave && S.wave.amp > 0 ? Math.max(24, Math.min(150, Math.round(2 * R / Math.max(6, S.wave.lam / 12)))) : 1;
-    for (let i = 0; i < nW; i++) for (let j = 0; j < nW; j++) {
-      const x0 = cx - R + 2 * R * i / nW, x1 = cx - R + 2 * R * (i + 1) / nW, y0 = yNear + (cy + R - yNear) * j / nW, y1 = yNear + (cy + R - yNear) * (j + 1) / nW;
-      wm.quad([x0, y0, 0], [x1, y0, 0], [x1, y1, 0], [x0, y1, 0], [0, 0, 0]);
-    }
-    return { m, wm, gm, scale };
+    const seaKey = [nW, cx, cy, R, yNear].join('|');
+    const sea = () => {
+      const wm = new Mesh(), F2 = 6 * R, quad = (x0, x1, y0, y1) => wm.quad([x0, y0, 0], [x1, y0, 0], [x1, y1, 0], [x0, y1, 0], [0, 0, 0]);
+      for (let i = 0; i < nW; i++) for (let j = 0; j < nW; j++) quad(cx - R + 2 * R * i / nW, cx - R + 2 * R * (i + 1) / nW, yNear + (cy + R - yNear) * j / nW, yNear + (cy + R - yNear) * (j + 1) / nW);
+      quad(cx - F2, cx - R, yNear, cy + F2); quad(cx + R, cx + F2, yNear, cy + F2); quad(cx - R, cx + R, cy + R, cy + F2);
+      if (!(S.quay && !piled)) quad(cx - F2, cx + F2, cy - F2, yNear);
+      return wm;
+    };
+    return { m, gm, xm, lineR: S.lineR > 0 ? 0 : lineR, scale, fixedKey, fixed, seaKey, sea };
   }
 
   /* ---------- rendering ---------- */
   function render(S, opts = {}) {
     if (!canvas) return false;
+    over = opts.ss || 1;
     if (S) waterAlpha = S.waterAlpha != null ? S.waterAlpha : 1;   // a re-render of the last scene keeps its setting
     const w = opts.width || Math.max(320, canvas.parentElement.clientWidth || 800);
     const h = opts.height || Math.round(Math.min(w * 0.62, Number(canvas.parentElement.dataset.maxh) || Infinity));
-    const dpr = opts.width ? 1 : (window.devicePixelRatio || 1);
+    const dpr = opts.dpr || (opts.width ? 1 : window.devicePixelRatio || 1);
     canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
     if (!opts.width) { canvas.style.width = '100%'; canvas.style.height = h + 'px'; }
     if (overlay) {
@@ -4213,9 +4372,11 @@ const Moor3D = (() => {
     if (!gl) { drawFailure(w, h, dpr); return false; }
     if (S) {
       lastScene = S;
-      release(opaque); release(water); release(ghost);
+      release(opaque); release(ghost); release(xlines);
       const b = build(S);
-      opaque = upload(b.m); water = upload(b.wm); ghost = upload(b.gm);
+      opaque = upload(b.m); ghost = upload(b.gm); xlines = b.xm.p.length ? upload(b.xm) : null; lineR0 = b.lineR; xray = !!S.xray;
+      if (!still || still.key !== b.fixedKey) { if (still) release(still.buf); const fm = new Mesh(); b.fixed(fm); still = { key: b.fixedKey, buf: upload(fm) }; }
+      if (!water || waterKey !== b.seaKey) { release(water); water = upload(b.sea()); waterKey = b.seaKey; }
       const key = [S.berthType, S.ships.length, Math.round(S.scale), Math.round(S.centre[1])].join('|');
       if (!camInit || S.resetCamera || key !== sceneKey) {
         sceneKey = key;
@@ -4232,35 +4393,42 @@ const Moor3D = (() => {
   function draw(dpr, fixedTime) {
     const W = canvas.width, H = canvas.height;
     gl.viewport(0, 0, W, H);
+    const LK = LOOKS[(lastScene && lastScene.look) || look] || LOOKS.day, SKY = LK.sky;
     gl.clearColor(SKY[0], SKY[1], SKY[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
     const yaw = cam.yaw * Math.PI / 180, pitch = cam.pitch * Math.PI / 180;
     const eye = [cam.tx + cam.dist * Math.cos(pitch) * Math.cos(yaw), cam.ty + cam.dist * Math.cos(pitch) * Math.sin(yaw), cam.tz + cam.dist * Math.sin(pitch)];
-    const proj = perspective(40 * Math.PI / 180, W / H, Math.max(0.5, cam.dist / 400), cam.dist * 40);
+    const proj = perspective(40 * Math.PI / 180, W / H, Math.max(0.2, cam.dist / 300), Math.max(cam.dist * 40, lastScene ? 40 * lastScene.scale : 0));
+    // the picture moved sideways or up in the frame (cam.sx, cam.sy: -1 to 1), to keep the subject clear of what is written over it
+    const shx = Number(cam.sx) || 0, shy = Number(cam.sy) || 0; proj[8] -= shx; proj[9] -= shy;
     const VP = mul(proj, lookAt(eye, [cam.tx, cam.ty, cam.tz], [0, 0, 1]));
     lastVP = VP;
-    const sun = [0.42, -0.50, 0.76], sl = Math.hypot(...sun);
+    const sun = LK.sun, sl = Math.hypot(...sun);
     const time = fixedTime != null ? fixedTime : (performance.now() - t0) / 1000;
+    const infl = lineR0 > 0 ? Math.max(0.05, Math.min(lineR0, cam.dist * 0.0014)) - lineR0 : 0;
     // the sun's view of the scene around the vessel, for the shadows
     let LVP = null;
     if (shadow && lastScene && shadowsOn) {
-      const S = lastScene, r = Math.max(60, S.scale * 0.95), c = [S.centre[0], S.centre[1] * 0.5, 0], D = 3 * r;
+      const S = lastScene, full = Math.max(60, S.scale * 0.95), r = Math.max(28, Math.min(full, cam.dist * 1.7)), tight = r < full * 0.9, c = tight ? [cam.tx, cam.ty, cam.tz] : [S.centre[0], S.centre[1] * 0.5, 0], D = 3 * full;
       const le = [c[0] + sun[0] / sl * D, c[1] + sun[1] / sl * D, c[2] + sun[2] / sl * D];
-      LVP = mul(ortho(-r, r, -r * 0.8, r * 0.8, D - 1.2 * r, D + 1.2 * r), lookAt(le, c, [0, 0, 1]));
+      LVP = mul(ortho(-r, r, -r * 0.8, r * 0.8, D - 1.3 * full, D + 1.3 * full), lookAt(le, c, [0, 0, 1]));
       gl.bindFramebuffer(gl.FRAMEBUFFER, shadow.fb);
       gl.viewport(0, 0, shadow.size, shadow.size);
       gl.clearColor(1, 1, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.colorMask(false, false, false, false);
       gl.useProgram(shadow.p); gl.uniformMatrix4fv(shadow.uVP, false, new Float32Array(LVP));
       gl.bindBuffer(gl.ARRAY_BUFFER, opaque.pos); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-      gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2);
+      gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2); gl.uniform1f(shadow.uInfl, 0);
       gl.drawArrays(gl.TRIANGLES, 0, opaque.count);
+      if (xlines) { gl.uniform1f(shadow.uInfl, infl); gl.bindBuffer(gl.ARRAY_BUFFER, xlines.pos); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, xlines.nrm); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.TRIANGLES, 0, xlines.count); gl.disableVertexAttribArray(1); gl.uniform1f(shadow.uInfl, 0); }
+      if (still && still.buf.count) { gl.bindBuffer(gl.ARRAY_BUFFER, still.buf.pos); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.TRIANGLES, 0, still.buf.count); }
       gl.colorMask(true, true, true, true);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, W, H);
       gl.clearColor(SKY[0], SKY[1], SKY[2], 1);
     }
+    const setLight = pr => { gl.uniform3f(pr.uZen, ...LK.zen); gl.uniform3f(pr.uSunC, ...LK.sunC); gl.uniform3f(pr.uAmb, ...LK.amb); gl.uniform4f(pr.uLook, LK.cloud, LK.disc, LK.night, 0); };
     const setU = pr => {
       gl.useProgram(pr.p);
       gl.uniformMatrix4fv(pr.uVP, false, new Float32Array(VP));
@@ -4273,7 +4441,12 @@ const Moor3D = (() => {
       gl.uniform3f(pr.uSun, sun[0] / sl, sun[1] / sl, sun[2] / sl);
       gl.uniform3f(pr.uEye, eye[0], eye[1], eye[2]);
       gl.uniform3f(pr.uSky, SKY[0], SKY[1], SKY[2]);
-      gl.uniform1f(pr.uFog, cam.dist * 9);
+      gl.uniform1f(pr.uFog, Math.max(cam.dist * LK.fog, lastScene ? 1.1 * LK.fog * lastScene.scale : 0));
+      setLight(pr);
+      if (pr.uHull) { const h = lastScene && lastScene.ships.find(q => q.kind !== 'pontoon'); gl.uniform4f(pr.uHull, h ? h.x[0] : 0, h ? h.x[1] : 0, h ? Math.cos(h.x[2]) : 1, h ? Math.sin(h.x[2]) : 0); gl.uniform3f(pr.uHullD, h ? h.V.LOA / 2 : 0, h ? h.V.B / 2 : 0, lastScene && lastScene.wave ? Math.min(1, lastScene.wave.hs / 3) : 0); }
+      if (pr.uSea) gl.uniform1f(pr.uSea, LK.sea);
+      if (pr.uRim) gl.uniform3f(pr.uRim, lastScene ? lastScene.centre[0] : 0, lastScene ? lastScene.centre[1] : 0, lastScene ? 6 * lastScene.scale : 1000);
+      if (pr.uLamp) { const q = lastScene ? lampsOf(lastScene) : [], f = new Float32Array(24); q.forEach((l, i) => { f[4 * i] = l[0]; f[4 * i + 1] = l[1] + 0.8; f[4 * i + 2] = l[2] - 0.4; f[4 * i + 3] = LK.night > 0 ? 1 : 0; }); gl.uniform4fv(pr.uLamp, f); }
       if (pr.uTime) gl.uniform1f(pr.uTime, time);
       if (pr.uWave) { const wv = lastScene && lastScene.wave; gl.uniform4f(pr.uWave, wv ? wv.ux : 1, wv ? wv.uy : 0, wv ? wv.k : 0.05, wv ? wv.slope : 0); gl.uniform1f(pr.uWaveW, wv ? wv.omega : 0); if (pr.uWaveA) gl.uniform1f(pr.uWaveA, wv && wv.amp ? wv.amp : 0);
         const cu = lastScene && lastScene.cur; if (pr.uCur) gl.uniform3f(pr.uCur, cu ? cu.ux : 1, cu ? cu.uy : 0, cu ? cu.v : 0); }
@@ -4288,17 +4461,27 @@ const Moor3D = (() => {
     gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
     gl.useProgram(progs.sky.p);
     gl.uniform3f(progs.sky.uSky, SKY[0], SKY[1], SKY[2]);
-    gl.uniform1f(progs.sky.uHorizon, Math.max(-1, Math.min(0.95, Math.tan(pitch) / Math.tan(20 * Math.PI / 180))));
+    setLight(progs.sky);
+    { const cp = Math.cos(pitch), sp = Math.sin(pitch), cy = Math.cos(yaw), sy = Math.sin(yaw), th = Math.tan(20 * Math.PI / 180), f = [-cp * cy, -cp * sy, -sp], r = [-sy, cy, 0], u = [-sp * cy, -sp * sy, cp];
+      const f2 = [0, 1, 2].map(k => f[k] - shx * th * W / H * r[k] - shy * th * u[k]);
+      gl.uniform3f(progs.sky.uF, ...f2); gl.uniform3f(progs.sky.uR, ...r.map(q => q * th * W / H)); gl.uniform3f(progs.sky.uU, ...u.map(q => q * th));
+      gl.uniform3f(progs.sky.uSun, sun[0] / sl, sun[1] / sl, sun[2] / sl); gl.uniform1f(progs.sky.uTime, time); }
     gl.bindBuffer(gl.ARRAY_BUFFER, progs.sky.buf); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
     gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     gl.enable(gl.DEPTH_TEST);
-    setU(progs.solid); if (progs.solid.uOpac) gl.uniform1f(progs.solid.uOpac, 1); bind(opaque); gl.drawArrays(gl.TRIANGLES, 0, opaque.count);
+    setU(progs.solid); if (progs.solid.uOpac) gl.uniform1f(progs.solid.uOpac, 1); gl.uniform1f(progs.solid.uInfl, 0); bind(opaque); gl.drawArrays(gl.TRIANGLES, 0, opaque.count);
+    if (xlines) { gl.uniform1f(progs.solid.uInfl, infl); bind(xlines); gl.drawArrays(gl.TRIANGLES, 0, xlines.count); gl.uniform1f(progs.solid.uInfl, 0); }
+    if (still && still.buf.count) { bind(still.buf); gl.drawArrays(gl.TRIANGLES, 0, still.buf.count); }
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
-    // the see-through accommodation: its tiers overlap, so each face is kept faint enough that the lines behind it still read
-    if (ghost && ghost.count) { gl.uniform1f(progs.solid.uOpac, 0.08); bind(ghost); gl.drawArrays(gl.TRIANGLES, 0, ghost.count); }
     setU(progs.water); if (progs.water.uAlpha) gl.uniform1f(progs.water.uAlpha, waterAlpha); bind(water); gl.drawArrays(gl.TRIANGLES, 0, water.count);
+    // the lines once more, faint, where something stands in front of them
+    if (xlines && xray) { setU(progs.solid); gl.uniform1f(progs.solid.uInfl, infl); gl.uniform1f(progs.solid.uOpac, 0.42); gl.depthFunc(gl.GREATER); bind(xlines); gl.drawArrays(gl.TRIANGLES, 0, xlines.count); gl.depthFunc(gl.LESS); gl.uniform1f(progs.solid.uInfl, 0); }
+    // the see-through accommodation: only its nearest faces, so its tiers do not add up to a white block
+    if (ghost && ghost.count) { setU(progs.solid); gl.uniform1f(progs.solid.uOpac, 0.30); bind(ghost);
+      gl.depthMask(true); gl.colorMask(false, false, false, false); gl.drawArrays(gl.TRIANGLES, 0, ghost.count);
+      gl.colorMask(true, true, true, true); gl.depthMask(false); gl.depthFunc(gl.LEQUAL); gl.drawArrays(gl.TRIANGLES, 0, ghost.count); gl.depthFunc(gl.LESS); }
     gl.depthMask(true); gl.disable(gl.BLEND);
 
     // labels projected onto the overlay
@@ -4309,15 +4492,18 @@ const Moor3D = (() => {
       if (lastScene && lastScene.showLabels) {
         ctx.scale(dpr, dpr);
         const font = DRAW_FONT;
-        ctx.font = '600 11px ' + font; ctx.textAlign = 'center';
+        ctx.font = '600 11px ' + font; ctx.textAlign = 'center'; const put = [];
         labels.forEach(L => {
           const p = L.p, cx = VP[0] * p[0] + VP[4] * p[1] + VP[8] * p[2] + VP[12], cy = VP[1] * p[0] + VP[5] * p[1] + VP[9] * p[2] + VP[13], cw = VP[3] * p[0] + VP[7] * p[1] + VP[11] * p[2] + VP[15];
           if (cw <= 0) return;
           const sx = (cx / cw * 0.5 + 0.5) * W / dpr, sy = (1 - (cy / cw * 0.5 + 0.5)) * H / dpr;
           if (sx < -40 || sy < -20 || sx > W / dpr + 40 || sy > H / dpr + 20) return;
           const tw = ctx.measureText(L.text).width + 8;
-          ctx.fillStyle = 'rgba(247,249,248,.88)'; ctx.fillRect(sx - tw / 2, sy - 18, tw, 14);
-          ctx.fillStyle = L.textColor || '#16283D'; ctx.fillText(L.text, sx, sy - 7);
+          let y = sy; for (let n = 0; n < 7 && put.some(q => Math.abs(q[1] - y) < 15 && Math.abs(q[0] - sx) < (q[2] + tw) / 2 + 2); n++) y -= 15.5;
+          put.push([sx, y, tw]);
+          if (y < sy - 1) { ctx.strokeStyle = 'rgba(22,40,61,.55)'; ctx.beginPath(); ctx.moveTo(sx, y - 4); ctx.lineTo(sx, sy - 4); ctx.stroke(); }
+          ctx.fillStyle = 'rgba(247,249,248,.92)'; ctx.fillRect(sx - tw / 2, y - 18, tw, 14);
+          ctx.fillStyle = L.textColor || '#16283D'; ctx.fillText(L.text, sx, y - 7);
         });
       }
     }
@@ -4335,10 +4521,18 @@ const Moor3D = (() => {
   /* ---------- camera interaction ---------- */
   let shadowsOn = true;
   const setShadows = on => { shadowsOn = !!on; };
-  let dragging = null;
+  let dragging = null, picks = [], tipBox = null;
   function wire() {
     const el = overlay || canvas;
-    el.addEventListener('pointerdown', e => { dragging = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey }; el.setPointerCapture(e.pointerId); });
+    tipBox = document.createElement('div'); tipBox.className = 'tip3d'; tipBox.hidden = true; if (el.parentElement) el.parentElement.append(tipBox);
+    el.addEventListener('pointermove', e => {
+      if (dragging || !gl || !opaque) { tipBox.hidden = true; return; }
+      const r = el.getBoundingClientRect(), k = canvas.width / Math.max(1, r.width), q = pick((e.clientX - r.left) * k, (e.clientY - r.top) * k, k);
+      tipBox.hidden = !q; el.style.cursor = q ? 'pointer' : '';
+      if (q) { tipBox.textContent = q.tip; const w = tipBox.offsetWidth, X = e.clientX - r.left; tipBox.style.left = Math.max(4, Math.min(r.width - w - 4, X + 14)) + 'px'; tipBox.style.top = Math.max(4, e.clientY - r.top - tipBox.offsetHeight - 10) + 'px'; }
+    });
+    el.addEventListener('pointerleave', () => { tipBox.hidden = true; });
+    el.addEventListener('pointerdown', e => { flight = 0; dragging = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey }; el.setPointerCapture(e.pointerId); });
     el.addEventListener('pointermove', e => {
       if (!dragging) return;
       const dx = e.clientX - dragging.x, dy = e.clientY - dragging.y;
@@ -4355,7 +4549,7 @@ const Moor3D = (() => {
     });
     el.addEventListener('pointerup', () => { dragging = null; });
     el.addEventListener('contextmenu', e => e.preventDefault());
-    el.addEventListener('wheel', e => { e.preventDefault(); cam.dist = Math.max(15, Math.min(4000, cam.dist * Math.exp(e.deltaY * 0.0012))); frame(); }, { passive: false });
+    el.addEventListener('wheel', e => { e.preventDefault(); flight = 0; cam.dist = Math.max(15, Math.min(4000, cam.dist * Math.exp(e.deltaY * 0.0012))); frame(); }, { passive: false });
   }
   function frame() {
     if (!gl || !opaque) return;
@@ -4364,28 +4558,56 @@ const Moor3D = (() => {
   function animate(on) {
     if (on === running) return;
     running = on;
-    const loop = () => { if (!running) return; frame(); requestAnimationFrame(loop); };
+    let was = performance.now();
+    const loop = () => { if (!running) return; const t = performance.now(); if (spin && !dragging && !flight) cam.yaw += Math.min(0.1, (t - was) / 1000) * 6; was = t; frame(); requestAnimationFrame(loop); };
     if (on) requestAnimationFrame(loop);
   }
-  function preset(name) {
+  // the camera of a named viewpoint; it flies there unless told to go at once
+  function preset(name, now) {
     if (!lastScene) return;
-    const S = lastScene, sc2 = S.scale;
-    if (name === 'quay') cam = { yaw: S.berthType === 'med' ? -60 : -70, pitch: 32, dist: sc2 * 0.9, tx: S.centre[0], ty: S.centre[1] * 0.6, tz: 4 };
-    else if (name === 'top') cam = { yaw: 90, pitch: 84, dist: sc2 * 1.7, tx: S.centre[0], ty: S.centre[1], tz: 0 };
-    else cam = { yaw: S.berthType === 'med' ? 40 : 58, pitch: S.berthType === 'med' ? 20 : 22, dist: Math.max(60, sc2 * (S.berthType === 'med' ? 1.1 : 1.3)), tx: S.centre[0], ty: S.centre[1] * (S.berthType === 'med' ? 0.75 : 0.8), tz: 3 };
-    frame();
+    const S = lastScene, sc2 = S.scale, h = S.ships.find(q => q.kind !== 'pontoon') || S.ships[0], L = h.V.LOA, c = Math.cos(h.x[2]), n = Math.sin(h.x[2]), at = (a, b) => [h.x[0] + a * c - b * n, h.x[1] + a * n + b * c], hd = h.x[2] * 180 / Math.PI, fb = h.V.D - h.V.T;
+    const look1 = (p, yaw, pitch, dist, z) => ({ yaw, pitch, dist, tx: p[0], ty: p[1], tz: z });
+    let to = null;
+    if (name === 'quay') to = { yaw: S.berthType === 'med' ? -60 : -70, pitch: 32, dist: sc2 * 0.9, tx: S.centre[0], ty: S.centre[1] * 0.6, tz: 4 };
+    else if (name === 'top') to = { yaw: 90, pitch: 84, dist: sc2 * 1.7, tx: S.centre[0], ty: S.centre[1], tz: 0 };
+    else if (name === 'bow') to = look1(at(0.36 * L, 0), hd + 28, 16, 0.5 * L, fb);
+    else if (name === 'stern') to = look1(at(-0.36 * L, 0), hd + 152, 16, 0.5 * L, fb);
+    else if (name === 'headlines') to = look1(at(0.40 * L, -h.V.B / 2), hd - 118, 24, 0.36 * L, fb);
+    else if (name === 'sternlines') to = look1(at(-0.40 * L, -h.V.B / 2), hd - 62, 24, 0.36 * L, fb);
+    else if (name === 'gap') to = look1([h.x[0], 1.2], 0, 30, Math.max(20, 0.14 * L), 1);
+    else if (name === 'bridge') to = look1(at(0.15 * L, 0), hd + 180, 24, 0.56 * L, fb);
+    else if (name === 'side') to = look1(at(0, 0), hd + 90, 4, 1.35 * L, 4);
+    else if (name === 'top line') { const q = S.lines.filter(l => l.pct != null).sort((p, z) => z.pct - p.pct)[0] || S.lines[0]; if (!q) return; const d = Math.hypot(q.p1[0] - q.p0[0], q.p1[1] - q.p0[1]); to = look1([(q.p0[0] + q.p1[0]) / 2, (q.p0[1] + q.p1[1]) / 2], S.quay ? -90 + (q.p1[0] >= S.centre[0] ? -26 : 26) : 40, 24, Math.max(28, 2.1 * d), (q.p0[2] + q.p1[2]) / 2); }
+    else to = { yaw: S.berthType === 'med' ? 40 : 58, pitch: S.berthType === 'med' ? 20 : 22, dist: Math.max(60, sc2 * (S.berthType === 'med' ? 1.1 : 1.3)), tx: S.centre[0], ty: S.centre[1] * (S.berthType === 'med' ? 0.75 : 0.8), tz: 3 };
+    flight = 0;
+    if (now || (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) { cam = to; frame(); return; }
+    const from = Object.assign({}, cam), t1 = performance.now(), id = flight = t1 || 1;
+    let turn = ((to.yaw - from.yaw) % 360 + 540) % 360 - 180;
+    const step = () => { if (flight !== id) return; const q = Math.min(1, (performance.now() - t1) / 900), e = q * q * (3 - 2 * q);
+      cam = { yaw: from.yaw + turn * e, pitch: from.pitch + (to.pitch - from.pitch) * e, dist: from.dist * Math.pow(to.dist / from.dist, e), tx: from.tx + (to.tx - from.tx) * e, ty: from.ty + (to.ty - from.ty) * e, tz: from.tz + (to.tz - from.tz) * e };
+      frame(); if (q < 1) requestAnimationFrame(step); else flight = 0; };
+    requestAnimationFrame(step);
   }
-  let lastVP = null;
+  let flight = 0, spin = false;
+  const setSpin = on => { spin = !!on; };
+  // what is under the pointer: the nearest line, bollard or fender that has something to say, within a few pixels
+  function pick(px, py, dpr) {
+    let best = null, bd = 11 * dpr;
+    const seg = (a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy || 1, t = Math.max(0, Math.min(1, ((px - a[0]) * dx + (py - a[1]) * dy) / l)); return Math.hypot(px - a[0] - dx * t, py - a[1] - dy * t); };
+    picks.forEach(q => { const p = q.pts.map(project); let d = 1e9; for (let i = 0; i < p.length; i++) { if (p[i] && p.length === 1) d = Math.hypot(px - p[i][0], py - p[i][1]) - 6 * dpr; if (i && p[i] && p[i - 1]) d = Math.min(d, seg(p[i - 1], p[i])); } if (d < bd) { bd = d; best = q; } });
+    return best;
+  }
+  let lastVP = null, over = 1;     // over: how many times larger than shown the picture is drawn (for sharp edges)
   // a world point on the picture last drawn, in canvas pixels; null when it is behind the camera
   function project(p) {
     if (!lastVP || !canvas) return null;
     const m = lastVP, cw = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
     if (cw <= 0) return null;
-    return [((m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12]) / cw * 0.5 + 0.5) * canvas.width, (1 - ((m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]) / cw * 0.5 + 0.5)) * canvas.height];
+    return [((m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12]) / cw * 0.5 + 0.5) * canvas.width / over, (1 - ((m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]) / cw * 0.5 + 0.5)) * canvas.height / over];
   }
   const getCam = () => Object.assign({}, cam);
   const setCam = c => { cam = Object.assign({}, c); };
-  return { init, render, animate, preset, getCam, setCam, project, setShadows, available: () => !!gl, error: () => failed };
+  return { init, render, animate, preset, getCam, setCam, project, setShadows, setLook, setSpin, getLook: () => look, LOOKS, available: () => !!gl, error: () => failed };
 })();
 
 /* ===================== REPORT WRITERS (Word and PDF, no libraries) ===================== */
@@ -8347,10 +8569,8 @@ function openHatches(features, loaded) {
     out.push({ kind: 'box', a: h.x + h.end * (h.hl / 2 - 0.8), b: 0, L: 1.5, W: h.w, z0: 1.5, z1: 1.5 + st, color: '#8E3B2E', top: '#A14636', plan: 'none' });
     if (h.end > 0) return;
     // loaded: a pile of bulk cargo standing well above the coaming, ridge along the hold, at its natural slope
-    const L = h.hl - 3.4, W = h.w - 0.6, H = Math.min(0.32 * W, 7.5), n = 14;
-    for (let k = 0; k < n; k++) { const u = k / n, cut = u * (W - 1.2), sh = 0.86 + 0.14 * u, c = Math.round(203 * sh), c2 = Math.round(196 * sh), c3 = Math.round(178 * sh);
-      const col = '#' + [c, c2, c3].map(q => Math.min(255, q).toString(16).padStart(2, '0')).join(''), top = '#' + [c + 14, c2 + 14, c3 + 14].map(q => Math.min(255, q).toString(16).padStart(2, '0')).join('');
-      out.push({ kind: 'box', a: h.x, b: 0, L: Math.max(1.5, L - cut), W: W - cut, z0: 1.5 + H * u, z1: 1.5 + H * (k + 1) / n, color: col, top, plan: 'none' }); }
+    const L = h.hl - 3.4, W = h.w - 0.6, H = Math.min(0.32 * W, 7.5);
+    out.push({ kind: 'pile', a: h.x, b: 0, L, W, H, z0: 1.4, z1: 1.4 + H, color: '#CBBFA0', plan: 'none' });
   });
   return out;
 }
@@ -8429,8 +8649,8 @@ function buildScene() {
     sc.pose = sc.ships[0].pose;
     sc.lines = M.lines.map((l, i) => ({
       name: l.name, fl: l.fairlead, si: l.si, a: l.a, b: l.b,
-      endSi: l.end.kind === 'ship' ? l.end.si : null, ea: l.end.kind === 'ship' ? l.end.a : null, eb: l.end.kind === 'ship' ? l.end.b : null,
-      bx: l.end.kind === 'bollard' ? l.end.x : null, by: l.end.kind === 'bollard' ? l.end.y : null,
+      endSi: l.end.si != null ? l.end.si : null, ea: l.end.si != null ? l.end.a : null, eb: l.end.si != null ? l.end.b : null,   // another ship, or a bollard on the pontoon
+      bx: l.end.si == null ? l.end.x : null, by: l.end.si == null ? l.end.y : null,
       T: c.lines[i].T, pct: c.lines[i].pct, swell: !!c.lines[i].swell, idx: i
     }));
     sc.anchors = M.anchors.map((a, i) => ({ id: a.id, fl: a.fairlead, si: a.si, a: a.a, b: a.b, ax: a.ax, ay: a.ay, pct: c.anchors[i].pct, lifted: c.anchors[i].lifted, L: a.L }));
@@ -9464,7 +9684,7 @@ function moorScene(q) {
       out.ships = M.ships.map((sh, k) => ({ V: sh.V, hull: sh.hull, x0: sh.x0, pose: [c.x[3 * k], c.x[3 * k + 1], c.x[3 * k + 2]], label: sh.label }));
       out.lines = M.lines.map((l, k) => {
         const p0 = MoorEngine.toGlobal(out.ships[l.si].pose, l.a, l.b);
-        const p1 = l.end.kind === 'ship' ? MoorEngine.toGlobal(out.ships[l.end.si].pose, l.end.a, l.end.b) : [l.end.x, l.end.y];
+        const p1 = l.end.si != null ? MoorEngine.toGlobal(out.ships[l.end.si].pose, l.end.a, l.end.b) : [l.end.x, l.end.y];
         return { p0, p1, pct: c.lines[k].pct };
       });
       out.cond = out.res.cond;
@@ -9606,7 +9826,7 @@ function setViewMode(m) {
   if ($('btnFit')) $('btnFit').hidden = m === 'moor';
   $('wrap3d').hidden = m !== '3d';
   $('presets').hidden = m !== '3d';
-  $('seaCtl').hidden = m !== '3d';
+  $('seaCtl').hidden = m !== '3d'; $('opt3dCtl').hidden = m !== '3d';
   $('deckCtl').hidden = m !== '3d' || !P.berth || (P.berth.structure || 'wall') === 'wall';
   document.querySelectorAll('#viewTabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === m ? 'true' : 'false'));
   if (m !== 'plan' && tool !== 'view') { tool = 'view'; selFL = null; buildToolbar(); }
@@ -9732,6 +9952,41 @@ function berthStructure(sc, span) {
   });
   return out;
 }
+// what the 3D view shows beyond the model: kept on this computer, never in the project
+const VIEW3D = Object.assign({ look: 'day', arrows: true, house: false, through: false, shadows: true, spin: false }, (() => { try { return JSON.parse(localStorage.getItem('tritomoor.view3d') || '{}') || {}; } catch (e) { return {}; } })());
+function wireView3D() {
+  const box = $('opt3d'), keep = () => { try { localStorage.setItem('tritomoor.view3d', JSON.stringify(VIEW3D)); } catch (e) {} };
+  const apply = () => { Moor3D.setLook(VIEW3D.look); Moor3D.setShadows(VIEW3D.shadows); Moor3D.setSpin(VIEW3D.spin); };
+  apply();
+  const again = () => { apply(); keep(); if (viewMode === '3d') drawPlan(); };
+  const chk = (k, label, title) => el('label', { class: 'chk', title }, [el('input', { type: 'checkbox', checked: !!VIEW3D[k], onchange: e => { VIEW3D[k] = e.target.checked; again(); } }), ' ' + label]);
+  box.append(el('label', {}, ['Light ', el('select', { id: 'look3d', onchange: e => { VIEW3D.look = e.target.value; again(); } }, Object.entries(Moor3D.LOOKS).map(([k, v]) => el('option', { value: k, selected: VIEW3D.look === k }, v.name)))]),
+    chk('arrows', 'Wind, current and wave arrows', 'Shown on the water for the case on screen, once the analysis has run'), chk('house', 'See-through accommodation', 'So the lines behind it can be seen'), chk('through', 'Show hidden lines faintly', 'Lines behind the ship or the berth are drawn faintly through them'),
+    chk('shadows', 'Shadows'), chk('spin', 'Turn slowly', 'The view turns round the ship by itself'));
+  $('more3d').addEventListener('change', e => { if (e.target.value) Moor3D.preset(e.target.value); e.target.value = ''; });
+  $('btnPic').addEventListener('click', () => savePicture());
+}
+// the plan or the 3D view on screen, saved as a picture several times sharper than the screen
+function savePicture() {
+  const c2 = document.createElement('canvas'), x = c2.getContext('2d');
+  if (viewMode === '3d' && geom && Moor3D.available()) {
+    const w = 1280, h = Math.round(w * $('wrap3d').clientHeight / Math.max(1, $('wrap3d').clientWidth)) || 720;
+    if (!render3DView(geom.sc, { width: w, height: h, dpr: 3, time: 2.5 })) { showMsg('The picture could not be made.'); return; }
+    c2.width = $('c3d').width; c2.height = $('c3d').height; x.drawImage($('c3d'), 0, 0); x.drawImage($('o3d'), 0, 0);
+  } else { const cv = viewMode === 'moor' ? $('moorWrap').querySelector('canvas') : $('planCanvas'); if (!cv) return; c2.width = cv.width; c2.height = cv.height; x.fillStyle = '#fff'; x.fillRect(0, 0, c2.width, c2.height); x.drawImage(cv, 0, 0); }
+  c2.toBlob(b => { const n = `${safeName()}-${viewMode === '3d' ? '3D' : viewMode === 'moor' ? 'moorings' : 'plan'}.png`; download(n, b, 'image/png'); showMsg(`The picture was saved to your downloads as ${n} (${c2.width} × ${c2.height}).`, 'info'); }, 'image/png');
+  drawPlan();
+}
+// arrows on the water for the case on screen: where the wind, the current and the waves come from
+function arrows3D(sc, waves) {
+  const c = sc.useRes ? sc.case : null; if (!VIEW3D.arrows || !c || !c.env) return [];
+  const L = sc.ships[0].V.LOA, it = [];
+  if (c.env.Vw > 0 && c.windHeading != null) it.push([c.windHeading, '#FFFFFF', `Wind ${fmt(c.env.Vw, 1)} m/s`]);
+  if (c.env.Vc > 0 && c.currentHeading != null) it.push([c.currentHeading, '#7FC4EE', `Current ${fmt(c.env.Vc, 2)} m/s`]);
+  if (waves) it.push([Math.atan2(waves.uy, waves.ux) * 180 / Math.PI, '#9BE3D0', `Waves ${fmt(waves.hs, 1)} m`, true]);
+  const top = Math.max(...sc.ships.map(s2 => s2.x0[1] + (Math.abs(Math.sin(s2.x0[2])) * L + s2.V.B) / 2)), len = 0.15 * L;
+  return it.map(([th, color, label, crests], j) => { const q = th * Math.PI / 180, ux = Math.cos(q), uy = Math.sin(q), X = sc.ships[0].x0[0] + (j - (it.length - 1) / 2) * 0.28 * L, Y = top + 0.16 * L; return { p0: [X + ux * len / 2, Y + uy * len / 2], p1: [X - ux * len / 2, Y - uy * len / 2], w: 0.018 * L, color, label, crests }; });
+}
 function scene3D(sc) {
   const proj = preview ? Object.assign({}, P, { lines: preview.lines }) : P;
   const WL = Number(proj.environment.waterLevel) || 0;
@@ -9772,10 +10027,12 @@ function scene3D(sc) {
   const depth3 = Number(proj.berth.depth) > 0 ? Number(proj.berth.depth) + WL : 20;
   const waveOf = (dir, hs, per) => { const lam = Math.max(25, Math.min(1.56 * per * per, per * Math.sqrt(9.81 * depth3))), q = dir * Math.PI / 180;
     return { ux: Math.cos(q), uy: Math.sin(q), k: 2 * Math.PI / lam, slope: Math.min(0.36, 1.6 * Math.PI * hs / lam), omega: 2 * Math.PI / per, hs, lam, per, amp: hs / 2 }; };
+  const wave3 = E3.waveMode && E3.waveMode !== 'off' && wHs > 0 && E3.waveDir !== '' && E3.waveDir != null && Number.isFinite(Number(E3.waveDir)) ? waveOf(Number(E3.waveDir), wHs, wT) : null, res = sc.useRes ? sc.case : null;
   return {
+    arrows: arrows3D(sc, wave3), ghostHouse: VIEW3D.house, xray: VIEW3D.through,
     V: sc.ships[0].V, berthType: sc.type, showLabels, scale, centre: [cx, cy], quay: sc.quay,
     structure: ST, site, waveOf,
-    wave: E3.waveMode && E3.waveMode !== 'off' && wHs > 0 && E3.waveDir !== '' && E3.waveDir != null && Number.isFinite(Number(E3.waveDir)) ? waveOf(Number(E3.waveDir), wHs, wT) : null,
+    wave: wave3,
     showCargo: $('showCargo') ? $('showCargo').checked : true,
     waterAlpha: $('seaT') ? 1 - 0.9 * Math.max(Number($('seaT').value), seaTouched || !sc.quay || (P.berth.structure || 'wall') === 'wall' ? 0 : 55) / 100 : 1,
     seabed: (Number(proj.berth.depth) > 0 ? Number(proj.berth.depth) : 0) + (Number(proj.environment.waterLevel) || 0),
@@ -9801,8 +10058,9 @@ function scene3D(sc) {
       return { V: q.V, x: q.pose, hull: q.hull, name: 'Passing ship', kind: 'vessel', vesselType: 'tanker', house: td.house, houseCentre: td.houseCentre,
         features: td.features, cargo: { L: 0, B: 0, H: 0 }, hullColor: '#7A2E24', deckColor: '#8C7A62', passing: true };
     })()] : []),
-    bollards: sc.bollards.map(b => ({ X: b.X, Y: onDeck(b.X, b.Y), z: bz.get(String(b.id)) ?? 2 })),
-    fendersQuay: sc.fenders.filter(f => f.kind === 'quay').map(f => Object.assign({ X: f.X, proj: f.hf, d: f.d || 0, tilt: f.tilt || 0, color: f.over ? '#B7372A' : null }, fenderShape(f.id))),
+    bollards: sc.bollards.map((b, i) => { const q = res && res.bollards && M && M.bollards[i] ? res.bollards[i] : null, sw = q ? Number(M.bollards[i].swl) || 0 : 0;
+      return { X: b.X, Y: onDeck(b.X, b.Y), z: bz.get(String(b.id)) ?? 2, tip: `Bollard ${b.id}` + (q ? `: ${fmt(q.total, 0)} kN (${fmt(tonnes(q.total), 1)} t)${sw > 0 ? `, ${fmt(q.total / sw * 100, 0)}% of its safe working load` : ''}` : '') }; }),
+    fendersQuay: sc.fenders.filter(f => f.kind === 'quay').map(f => Object.assign({ X: f.X, proj: f.hf, d: f.d || 0, tilt: f.tilt || 0, color: f.over ? '#B7372A' : null, tip: `Fender ${f.id}` + (sc.useRes ? (f.R > 0 ? `: ${fmt(f.R, 0)} kN (${fmt(tonnes(f.R), 1)} t), squeezed ${fmt((f.d || 0) * 1000, 0)} mm` : ': not loaded') : '') }, fenderShape(f.id))),
     fendersSts: sc.fenders.filter(f => f.kind !== 'quay').map(f => {
       const side = f.side || 1, h = f.host;
       return { p: G(h, f.a, side * sc.ships[h].V.B / 2), n: [-trig[h].s * side, trig[h].c * side], proj: f.hf, d: f.d || 0, color: f.over ? '#B7372A' : null };
@@ -9812,9 +10070,10 @@ function scene3D(sc) {
       const ml = M && sc.useRes ? M.lines[l.idx] : null;
       const p0 = [...G(l.si, l.a, l.b), ml ? ml.zf : zf(l.fl, l.si)];
       let p1;
-      if (l.endSi != null) p1 = [...G(l.endSi, l.ea, l.eb), ml && ml.end.kind === 'ship' ? ml.end.zf : sc.ships[l.endSi].V.D - sc.ships[l.endSi].V.T];
+      if (l.endSi != null) p1 = [...G(l.endSi, l.ea, l.eb), ml && ml.end.si != null ? ml.end.zf : sc.ships[l.endSi].V.D - sc.ships[l.endSi].V.T];
       else p1 = [l.bx, onDeck(l.bx, l.by), (ml ? ml.bz : null) ?? (bz.get(String((proj.lines[l.idx] || {}).bollard)) ?? 2)];
       return { p0, p1, si: l.endSi != null ? null : l.si, T: sc.useRes ? l.T : null, mbl: ml ? ml.mbl : null,
+        pct: sc.useRes ? l.pct : null, tip: `Line ${l.name}` + (sc.useRes ? `: ${fmt(l.T, 0)} kN (${fmt(tonnes(l.T), 1)} t), ${fmt(l.pct, 0)}% of its breaking load, allowable ${fmt(allow, 0)}%` : ''),
         color: sc.useRes ? utilColor(l.pct, allow) : preview ? '#7A4FB0' : '#E3B23C',
         label: showLabels ? (sc.useRes ? `${l.name} ${fmt(l.pct, 0)}%` : l.name) : null };
     }),
@@ -9865,7 +10124,8 @@ function renderMotionTab() {
     el('button', { onclick: () => step(1) }, 'Next case ▶'),
     el('label', { class: 'chk' }, [el('input', { type: 'checkbox', checked: MOT.all, onchange: e => { MOT.all = e.target.checked; MOT.cycle = 0; } }), ' Play every case in turn']),
     el('span', { class: 'sep' }),
-    ...[['default', 'Default view'], ['quay', 'From the quay'], ['top', 'Overhead']].map(([p, lab]) => el('button', { onclick: () => Moor3D.preset(p) }, lab))
+    ...[['default', 'Default view'], ['quay', 'From the quay'], ['top', 'Overhead'], ['top line', 'Most loaded line']].map(([p, lab]) => el('button', { onclick: () => Moor3D.preset(p) }, lab)),
+    el('span', { class: 'sep' }), el('button', { onclick: saveMotion, title: 'Saves this case as a short film, seen from where the view is now' }, 'Save as video')
   ]));
   const host = el('div', { class: 'motionhost', id: 'motionHost' });
   const read = el('div', { class: 'motionread', id: 'motionRead' });
@@ -9957,9 +10217,13 @@ function motionFrame(now) {
     renderMotionTab();
   }
   if (MOT.mode === 'sweep') { motionSweepFrame(now, Tc); return; }
-  const a = hold ? (u < 1 ? (1 - Math.cos(Math.PI * u)) / 2 : 1) : (1 - Math.cos(2 * Math.PI * u)) / 2;
+  const sc2 = motionPose(hold ? (u < 1 ? (1 - Math.cos(Math.PI * u)) / 2 : 1) : (1 - Math.cos(2 * Math.PI * u)) / 2);
+  if (sc2) render3DView(sc2);
+}
+// the case part of the way (a, 0 to 1) from the starting position to where the vessel settles
+function motionPose(a) {
   const C = motionScene();
-  if (!C) return;
+  if (!C) return null;
   const { sc, T0, mag } = C, k = a * mag;
   const ships = sc.ships.map(s2 => Object.assign({}, s2, { pose: [0, 1, 2].map(j => s2.x0[j] + k * (s2.pose[j] - s2.x0[j])) }));
   const lines = sc.lines.map(l => {
@@ -9967,31 +10231,59 @@ function motionFrame(now) {
     return Object.assign({}, l, { T, pct: T / mbl * 100 });
   });
   const fenders = sc.fenders.map(f => Object.assign({}, f, { d: Math.min((f.d || 0) * k, 0.95 * (f.hf || 1e9)), over: f.over && a > 0.98 }));
-  const sc2 = Object.assign({}, sc, { ships, lines, fenders, pose: ships[0].pose });
-  render3DView(sc2);
+  return Object.assign({}, sc, { ships, lines, fenders, pose: ships[0].pose });
+}
+// the case on screen as a short film: out to where it settles and held there, or the passing ship going by, with its values
+async function saveMotion() {
+  if (!RESALL || !Moor3D.available()) return;
+  const R = RESALL.runs[Number(MOT.run)], k = Number(MOT.case), c = R.cases[k], Tc = Math.max(0.5, Number(MOT.period) || 3), cam = Moor3D.getCam(), list = MOT.mode === 'sweep' ? motionSweep(R, k) : null;
+  const secs = list ? Math.max(8, 4 * Tc) : MOT.mode === 'hold' ? Tc + 4 : Math.max(2, Math.ceil(6 / Tc)) * Tc, was = MOT.playing;
+  cancelAnimationFrame(MOT.raf); MOT.active = false;
+  const draw = (t, x, w, h) => {
+    let sc2, q = c, a = 1;
+    if (list) { sc2 = motionSweepScene(R, list, Math.min(1, t / secs)); q = sc2.nearCase || c; }
+    else { a = MOT.mode === 'hold' ? (1 - Math.cos(Math.PI * Math.min(1, t / Tc))) / 2 : (1 - Math.cos(2 * Math.PI * t / Tc)) / 2; sc2 = motionPose(a); }
+    if (!sc2) return;
+    Moor3D.render(scene3D(sc2), { width: w / 1.5, height: h / 1.5, dpr: 1.5, cam, time: t });
+    x.setTransform(1, 0, 0, 1, 0, 0); x.drawImage($('c3d'), 0, 0, w, h); x.drawImage($('o3d'), 0, 0, w, h);
+    const z = h / 720, mag = Number(MOT.mag) > 0 ? Number(MOT.mag) : sc2.magShown || motionAutoMag(R, k), top = sc2.lines.reduce((p, l) => l.pct > p.pct ? l : p, sc2.lines[0] || { pct: 0, name: '' });
+    const rows = [[P.vessel.name || P.name || '', 700, 20], [caseLabel(q) + (q.env.Vw > 0 ? ` · wind ${fmt(q.env.Vw, 1)} m/s` : '') + (q.env.Vc > 0 ? ` · current ${fmt(q.env.Vc, 2)} m/s` : ''), 500, 15],
+      [`Surge ${fmt(Math.abs(q.surge) * a, 2)} m · sway ${fmt(Math.abs(q.sway) * a, 2)} m · yaw ${fmt(Math.abs(q.yaw) * a, 2)}°`, 600, 16], [`Highest line ${top.name}: ${fmt(top.pct, 0)}% of its breaking load, allowable ${fmt(R.M.allow, 0)}%`, 600, 16], [`Movement drawn ${mag} times its size`, 500, 13]].filter(r => r[0]);
+    let W2 = 0; rows.forEach(r => { x.font = `${r[1]} ${Math.round(r[2] * z)}px ${DRAW_FONT}`; W2 = Math.max(W2, x.measureText(r[0]).width); });
+    const H2 = rows.length * 25 * z + 20 * z; x.fillStyle = 'rgba(16,28,44,.84)'; x.fillRect(20 * z, h - H2 - 20 * z, W2 + 36 * z, H2);
+    x.textAlign = 'left'; rows.forEach((r, i) => { x.font = `${r[1]} ${Math.round(r[2] * z)}px ${DRAW_FONT}`; x.fillStyle = i === 1 || i === 4 ? '#B8CAD4' : '#fff'; x.fillText(r[0], 38 * z, h - H2 - 20 * z + (i + 0.95) * 25 * z + 6 * z); });
+  };
+  MOT.cache = null;
+  try { await Video.clip(`${safeName()}-${caseLabel(c).replace(/[^\w]+/g, '-').replace(/^-|-$/g, '') || 'case'}.mp4`, secs, draw); }
+  finally { Moor3D.animate(false); MOT.active = true; MOT.playing = was; MOT.t0 = performance.now(); Moor3D.setCam(cam); MOT.raf = requestAnimationFrame(motionFrame); }
 }
 // the passing ship travels along its path; the vessel moves between the solved positions either side
 function motionSweepFrame(now, Tc) {
   const R = RESALL.runs[Number(MOT.run)], list = motionSweep(R, Number(MOT.case));
   if (!list) return;
-  const dur = Tc * 4, lo = list[0][0].pass, hi = list[list.length - 1][0].pass;
+  const dur = Tc * 4;
   let u = MOT.playing ? (((now - MOT.t0) / 1000) % dur) / dur : MOT.frozen;
   if (MOT.playing) MOT.frozen = u;
+  const sc2 = motionSweepScene(R, list, u); if (!sc2) return;
+  // keep the readout on the nearest solved position
+  if (String(sc2.near) !== MOT.case) { MOT.case = String(sc2.near); MOT.cache = null; motionReadout(); }
+  render3DView(sc2);
+}
+// the scene a part u (0 to 1) of the way along the passing ship's path
+function motionSweepScene(R, list, u) {
+  const lo = list[0][0].pass, hi = list[list.length - 1][0].pass;
   const pos = lo + u * (hi - lo);
   let j = 0; while (j < list.length - 2 && list[j + 1][0].pass < pos) j++;
   const [c0, k0] = list[j], [c1, k1] = list[j + 1], w = Math.max(0, Math.min(1, (pos - c0.pass) / ((c1.pass - c0.pass) || 1)));
   const A = motionScene(k0), B = motionScene(k1);
-  if (!A || !B) return;
-  // keep the readout on the nearest solved position
+  if (!A || !B) return null;
   const near = w < 0.5 ? k0 : k1;
-  if (String(near) !== MOT.case) { MOT.case = String(near); MOT.cache = null; const s = $('tab-motion').querySelector('.field select[aria-label]'); motionReadout(); }
   const mag = Number(MOT.mag) > 0 ? Number(MOT.mag) : Math.max(1, Math.min(50, Math.round(0.05 * R.M.LOA / Math.max(0.01, ...list.map(([q]) => Math.max(Math.abs(q.surge), Math.abs(q.sway)))))));
   const sc = A.sc;
   const ships = sc.ships.map((s2, i) => { const pa = s2.pose, pb = B.sc.ships[i].pose; return Object.assign({}, s2, { pose: [0, 1, 2].map(q => s2.x0[q] + mag * ((pa[q] + w * (pb[q] - pa[q])) - s2.x0[q])) }); });
   const lines = sc.lines.map((l, i) => { const T = l.T + w * (B.sc.lines[i].T - l.T), mbl = RES.M.lines[l.idx] ? RES.M.lines[l.idx].mbl : 1; return Object.assign({}, l, { T, pct: T / mbl * 100 }); });
   const fenders = sc.fenders.map((f, i) => { const d = (f.d || 0) + w * ((B.sc.fenders[i].d || 0) - (f.d || 0)); return Object.assign({}, f, { d: Math.min(d * mag, 0.95 * (f.hf || 1e9)) }); });
-  const sc2 = Object.assign({}, sc, { ships, lines, fenders, pose: ships[0].pose, passer: passerAt(sc, pos) });
-  render3DView(sc2);
+  return Object.assign({}, sc, { ships, lines, fenders, pose: ships[0].pose, passer: passerAt(sc, pos), near, nearCase: R.cases[near], magShown: mag });
 }
 function enterMotion() {
   if (MOT.active) return;
@@ -10455,10 +10747,14 @@ const WorldMap = (() => {
 })();
 const Video = (() => {
   const V = { open: false, playing: false, rec: null, chunks: [], shots: [], total: 0, t: 0, last: 0, raf: 0, paused: false, manual: false, cam: null, userCam: null,
-    w: 1280, h: 720, opts: { minutes: 'auto', mode: 'detailed', size: '1280x720', camera: 'auto', format: 'auto', title: '', client: '' }, cache: new Map(), stage: null, ctx: null, saved: null, done: null };
+    w: 1280, h: 720, ss: 1, opts: { minutes: 'auto', mode: 'detailed', size: '1280x720', camera: 'auto', format: 'auto', title: '', client: '', look: 'weather', caseFrom: 'sea', vessel: '', pace: '1', fps: '30', sharp: 'yes', words: 'full', logo: '', skip: {}, secs: {} }, cache: new Map(), stage: null, ctx: null, saved: null, done: null };
+  // the choices made for one video are kept for the next, on this computer; the title and client come from the project
+  const OPT_KEY = 'tritomoor.video', KEPT = ['minutes', 'mode', 'size', 'camera', 'format', 'look', 'caseFrom', 'pace', 'fps', 'sharp', 'words', 'logo', 'skip', 'secs'];
+  try { const o = JSON.parse(localStorage.getItem(OPT_KEY) || 'null'); if (o) KEPT.forEach(k => { if (o[k] != null) V.opts[k] = o[k]; }); } catch (e) {}
+  const keepOpts = () => { try { const o = {}; KEPT.forEach(k => { o[k] = V.opts[k]; }); localStorage.setItem(OPT_KEY, JSON.stringify(o)); } catch (e) {} };
   const ease = u => u < 0 ? 0 : u > 1 ? 1 : u * u * (3 - 2 * u);
   const lerp = (a, b, u) => a + (b - a) * u;
-  const mix = (c0, c1, u) => { const o = {}; for (const k of ['yaw', 'pitch', 'dist', 'tx', 'ty', 'tz']) o[k] = lerp(c0[k], c1[k], u); return o; };
+  const mix = (c0, c1, u) => { const o = {}; for (const k of ['yaw', 'pitch', 'dist', 'tx', 'ty', 'tz', 'sx', 'sy']) o[k] = lerp(Number(c0[k]) || 0, Number(c1[k]) || 0, u); return o; };
   const mimeFor = fmt2 => {
     const mp4 = ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1.42E01E', 'video/mp4'], webm = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
     const order = fmt2 === 'webm' ? webm : fmt2 === 'mp4' ? mp4.concat(webm) : mp4.concat(webm);
@@ -10501,6 +10797,31 @@ const Video = (() => {
     const fq = sc.fenders.filter(f => f.kind === 'quay');
     return { L, B: s0.V.B, cx: s0.x0[0], cy: s0.x0[1], fb: s0.V.D - s0.V.T, fq, sc };
   }
+  // the light of a shot: the one chosen, or by the weather of the case: overcast in a fresh wind, storm in a strong one with high seas
+  function lookOf(s) {
+    const o = V.opts.look || 'weather'; if (o !== 'weather') return o;
+    const c = s.C && s.C.c; if (!c || !s.J || !(s.kind === 'scenario' || s.kind === 'plan' || s.kind === 'rose')) return 'day';
+    const E = s.J.pj.environment, w = c.env ? Number(c.env.Vw) || 0 : 0, h = c.scnWave != null ? Number(E.waveHs) || 0 : 0;
+    return w >= 17 || h >= 3 ? 'storm' : w >= 12 || h >= 1.5 ? 'overcast' : 'day';
+  }
+  // the camera moved back and the picture moved across so that the points given fill the part of the frame left free [x0, y0, x1, y1] (0 to 1)
+  function fitIn(cam, pts, box) {
+    const yaw = cam.yaw * Math.PI / 180, pit = cam.pitch * Math.PI / 180, th = Math.tan(20 * Math.PI / 180), asp = V.w / V.h;
+    const f = [-Math.cos(pit) * Math.cos(yaw), -Math.cos(pit) * Math.sin(yaw), -Math.sin(pit)], r = [-Math.sin(yaw), Math.cos(yaw), 0], u = [-Math.sin(pit) * Math.cos(yaw), -Math.sin(pit) * Math.sin(yaw), Math.cos(pit)];
+    const ext = d => { let a = [1e9, 1e9, -1e9, -1e9]; pts.forEach(p => { const q = [p[0] - cam.tx, p[1] - cam.ty, p[2] - cam.tz], w = d + q[0] * f[0] + q[1] * f[1] + q[2] * f[2]; if (w < 1) return;
+      const X = (q[0] * r[0] + q[1] * r[1]) / (w * th * asp), Y = (q[0] * u[0] + q[1] * u[1] + q[2] * u[2]) / (w * th); a = [Math.min(a[0], X), Math.min(a[1], Y), Math.max(a[2], X), Math.max(a[3], Y)]; }); return a; };
+    const bw = 2 * (box[2] - box[0]), bh = 2 * (box[3] - box[1]); let lo = 10, hi = 6000;
+    for (let i = 0; i < 40; i++) { const d = Math.sqrt(lo * hi), e = ext(d); if (e[2] - e[0] > bw || e[3] - e[1] > bh) lo = d; else hi = d; }
+    const e = ext(hi);
+    return Object.assign({}, cam, { dist: hi, sx: box[0] + box[2] - 1 - (e[0] + e[2]) / 2, sy: 1 - box[1] - box[3] - (e[1] + e[3]) / 2 });
+  }
+  // the ship, and the bollards her lines run to
+  function moorPts(C) {
+    const sh = C.sc.ships[0], Vs = sh.V, c = Math.cos(sh.x0[2]), n = Math.sin(sh.x0[2]), fb = Vs.D - Vs.T, on = new Set((C.sc.lines || []).map(l => Math.round(l.bx * 10)));
+    const P0 = [[0.5, 0], [-0.5, -0.45], [-0.5, 0.45], [0.3, 0.5], [0.3, -0.5]].map(([a, b]) => [sh.x0[0] + a * Vs.LOA * c - b * Vs.B * n, sh.x0[1] + a * Vs.LOA * n + b * Vs.B * c]);
+    return [].concat(...P0.map(q => [[q[0], q[1], 0], [q[0], q[1], fb + 2]]), C.sc.bollards.filter(b => on.has(Math.round(b.X * 10))).map(b => [b.X, b.Y - 2, 4]));
+  }
+  const CASEBOX = [0.215, 0.215, 0.775, 0.55];
   const CAM = {
     far: I => ({ yaw: 118, pitch: 52, dist: 5.2 * I.L, tx: I.cx, ty: 0, tz: 0 }),
     high: I => ({ yaw: 72, pitch: 34, dist: 1.9 * I.L, tx: I.cx, ty: I.cy * 0.5, tz: 2 }),
@@ -10514,7 +10835,8 @@ const Video = (() => {
     cmp2: I => ({ yaw: 106, pitch: 4.5, dist: 0.58 * I.L, tx: I.cx - 0.06 * I.L, ty: I.cy, tz: 5 }),
     top: I => ({ yaw: 90, pitch: 82, dist: 1.5 * I.L, tx: I.cx, ty: I.cy * 0.6, tz: 0 }),
     // a load case is watched from one fixed place, above the seaward side, where every line and its bollard is in view
-    caseView: I => ({ yaw: 90, pitch: 52, dist: 1.22 * I.L, tx: I.cx - 0.07 * I.L, ty: I.cy * 1.9, tz: 0 }),
+    caseView: (I, C) => { const w = V.opts.caseFrom || 'sea', b = { yaw: w === 'quay' ? -90 : 90, pitch: w === 'above' ? 80 : w === 'quay' ? 40 : 52, dist: 1.22 * I.L, tx: I.cx, ty: I.cy, tz: 0 };
+      return C ? fitIn(b, moorPts(C), CASEBOX) : b; },
     berthTop: I => ({ yaw: 90, pitch: 50, dist: 1.05 * I.L, tx: I.cx, ty: -6, tz: 0 }),
     moorTop: I => ({ yaw: 90, pitch: 70, dist: 1.0 * I.L, tx: I.cx - 0.09 * I.L, ty: I.cy * 0.9, tz: 0 }),
     fenRow: I => ({ yaw: 90, pitch: 62, dist: 0.95 * I.L, tx: I.cx, ty: 0, tz: 0 }),
@@ -10522,7 +10844,7 @@ const Video = (() => {
     berthB: I => ({ yaw: 160, pitch: 14, dist: 0.6 * I.L, tx: I.cx - 0.25 * I.L, ty: 2, tz: 2 }),
     // along the gap between hull and berth, at a fender
     // (the camera stays over the gap, looking along it and down: the hull is on one side and the berth on the other)
-    fender: (I, X, z, side, g) => ({ yaw: side > 0 ? 0 : 180, pitch: 24, dist: 13, tx: X, ty: g, tz: z }),
+    fender: (I, X, z, side, g) => ({ yaw: 90, pitch: 86, dist: 21, tx: X, ty: g, tz: z, sy: 0.24 }),   // straight down over the gap: from any slant the ship's deck, higher than the cope, would hide it
     fender2: (I, X, z, side, g) => ({ yaw: side > 0 ? -5 : 185, pitch: 40, dist: 30, tx: X, ty: g, tz: z }),
     gap: (I, X, g, side) => ({ yaw: side > 0 ? -4 : 184, pitch: 50, dist: 36, tx: X, ty: g / 2, tz: 1.5 }),
     bollard: (I, X, Y, z, side) => ({ yaw: side > 0 ? -128 : -52, pitch: 15, dist: 24, tx: X, ty: Y + 2, tz: z + 1.5 }),
@@ -10577,8 +10899,9 @@ const Video = (() => {
     const dur = Number(cd.dur) > 0 ? Number(cd.dur) : Math.max(6, Math.min(16, 4 + 1.6 * lines.length + 1.1 * rows.length + (cd.type === 'windage' ? 6 : 0)));
     return { kind: 'card', card: cd, dur, pri: 0, J, C, I, cam0, cam1, camBy: cd.type === 'bow3d' ? 0.5 : 0, anim: cd.type === 'bow3d' ? 'bow3d' : cd.empty ? 'empty' : 'rest', cut: true };
   }
+  const listOf = () => { const a = SCN.list.filter(r => !r.error), b = V.opts.vessel ? a.filter(r => r.job.vessel === V.opts.vessel) : a; return b.length ? b : a; };
   function buildShots() {
-    const list = SCN.list.filter(r => !r.error);
+    const list = listOf();
     const brief = V.opts.mode === 'summary';
     const shots = [], byV = new Map();
     list.forEach(r => { if (!byV.has(r.job.vi)) byV.set(r.job.vi, []); byV.get(r.job.vi).push(r); });
@@ -10617,7 +10940,7 @@ const Video = (() => {
     const moorShot = (J0, Cb, I) => {
       const ls = J0.pj.lines || [], bs = [...new Set(ls.map(l => String(l.bollard)).filter(Boolean))], pre = Math.max(0, ...ls.map(l => Number(l.pretension) || 0)), mb = Math.max(0, ...ls.map(l => Number(l.mbl) || 0));
       const ty = [...new Set(ls.map(l => { const t = RopeLib.get(J0.pj, l.type); return String((t && t.name) || l.type).replace(/\s*\(.*\)\s*$/, '').toLowerCase().replace(/^./, ch => ch.toUpperCase()); }).filter(Boolean))].join(', ');
-      shots.push({ kind: 'moor', dur: 9, pri: 1, I, J: J0, C: Cb, cam0: CAM.quarter(I), cam1: CAM.moorTop(I), camBy: 0.35, anim: 'moor', labels: 'moor', head: 'How she is moored',
+      shots.push({ kind: 'moor', dur: 9, pri: 1, I, J: J0, C: Cb, cam0: CAM.quarter(I), cam1: fitIn(CAM.moorTop(I), moorPts(Cb), [0.03, 0.27, 0.80, 0.70]), camBy: 0.35, anim: 'moor', labels: 'moor', head: 'How she is moored',
         lines: [`${ls.length} mooring line${ls.length === 1 ? '' : 's'} to ${bs.length} bollard${bs.length === 1 ? '' : 's'}`,
           `${ty ? ty + ', ' : ''}${ls[0] && ls[0].diam ? fmt(Number(ls[0].diam), 0) + ' mm, ' : ''}breaking load ${fmt(tonnes(mb), 0)} t`,
           pre > 0 ? `Each line is hauled to ${fmt(tonnes(pre), 0)} t before the weather is applied` : null].filter(Boolean) });
@@ -10641,7 +10964,7 @@ const Video = (() => {
       cardsAt('before:' + J0.job.vessel);
       const n0 = shots.length;
       if (mine && !few && vwant('berth')) berthShot(J0, Cb, I, nShown++);
-      if (mine && !few && !(vm.hide || []).includes('vessel')) shots.push({ kind: 'vessel', dur: 6.5, pri: 1, I, J: J0, C: Cb, cam0: CAM.berthTop(I), cam1: CAM.quarter(I), anim: 'arrive', head: J0.job.vessel,
+      if (mine && !few && !(vm.hide || []).includes('vessel')) shots.push({ kind: 'vessel', dur: 6.5, pri: 1, I, J: J0, C: Cb, cam0: CAM.berthTop(I), cam1: fitIn(CAM.quarter(I), moorPts(Cb), [0.05, 0.14, 0.95, 0.66]), anim: 'arrive', head: J0.job.vessel,
         lines: [`${fmt(Number(v.LOA), 0)} m long, ${fmt(Number(v.B), 1)} m beam`, `Draft ${cs.laden && cs.laden.draft ? fmt(Number(cs.laden.draft), 1) + ' m laden' : ''}${cs.ballast && cs.ballast.draft ? ', ' + fmt(Number(cs.ballast.draft), 1) + ' m in ballast' : ''}`,
           `${(J0.pj.lines || []).length} mooring lines`, `${rs.length} scenario${rs.length === 1 ? '' : 's'}`,
           'She is brought alongside onto the fenders'].filter(Boolean) });
@@ -10659,7 +10982,7 @@ const Video = (() => {
             let alShow = fd.alpha;
             for (; alShow > 0.5; alShow -= 0.5) { const q = -alShow * Math.PI / 180, sn = Math.sin(q), cq = Math.cos(q), Y0 = fx.hf - (fd.x * sn - Vs.B / 2 * cq);
               if (hp.every(([a, b]) => Y0 - ft.l1.Dmm / 1000 + a * sn + b * cq * 1.03 > 0.5)) break; }
-            out.push({ kind: 'berthing', dur: 10, pri: 2, rank: ft.l1.uc, cut: brief, check: { name: 'Berthing energy against the fender', val: `${fmt(fd.EA, 0)} kNm to absorb`, lim: `fender takes ${fmt(ft.l1.uc > 0 ? fd.EA / ft.l1.uc : 0, 0)} kNm`, ok: ft.ok }, J: J0, C: Cb, cam0: side > 0 ? CAM.quarter2(I) : CAM.stern(I), cam1: Object.assign(CAM.fender2(I, fx.X, z, side, g), { dist: 19, pitch: 27 }), camBy: 0.42, anim: 'berthing', fd, ft, fx, alShow, head: 'Berthing on the fenders',
+            out.push({ kind: 'berthing', dur: 10, pri: 2, rank: ft.l1.uc, cut: brief, check: { name: 'Berthing energy against the fender', val: `${fmt(fd.EA, 0)} kNm to absorb`, lim: `fender takes ${fmt(ft.l1.uc > 0 ? fd.EA / ft.l1.uc : 0, 0)} kNm`, ok: ft.ok }, J: J0, C: Cb, cam0: side > 0 ? CAM.quarter2(I) : CAM.stern(I), cam1: CAM.fender(I, fx.X, z, side, fx.hf / 2), camBy: 0.42, anim: 'berthing', fd, ft, fx, alShow, head: 'Berthing on the fenders',
               lines: [`Approach at ${fmt(fd.Vb, 2)} m/s and ${fmt(fd.alpha, 0)}° to the berth`, `Berthing energy ${fmt(fd.EN, 0)} kNm, ${fmt(fd.EA, 0)} kNm with the abnormal factor`,
                 `Fender ${fx.id} is squeezed ${fmt(ft.l1.Dmm, 0)} mm (${fmt(ft.l1.Dpct, 0)}% of its rated deflection)`, `Reaction ${kNt(ft.l1.R)}, ${fmt(ft.l1.uc * 100, 0)}% of the fender's energy capacity`,
                 ft.ok ? 'Fender check: safe' : 'Fender check: ' + ft.why.join('; ')] });
@@ -10707,11 +11030,30 @@ const Video = (() => {
           cmp = oth.length ? ` Highest line ${fmt(m.pct, 0)}% of its breaking load and bollard ${fmt(tonnes(m.bol), 0)} t, against ${oth.map(q => `${fmt(q.m.pct, 0)}% and ${fmt(tonnes(q.m.bol), 0)} t in ${q.job.scn.name}`).join(', ')}.` : '';
         }
         shots.push(Object.assign({ kind: 'scenario', dur: key || brief ? (from ? 10 : 7.5) : (from ? 7.5 : 5.5), pri: brief || key ? 1 : 2, rank: m.util, I, Tfrom: from ? from.T : null, WLfrom: from ? from.WL : null, camHold: from ? 0.4 : 0, camBy: from ? 0 : 0.5, cut: brief && few,
-          cam0: CAM.caseView(I), cam1: CAM.caseView(I), anim: 'out', mag: C.autoMag, labels: 'lines',
+          cam0: CAM.caseView(I, C), cam1: CAM.caseView(I, C), anim: 'out', mag: C.autoMag, labels: 'lines',
           check: { name: 'Mooring line tension', val: `${m.line} at ${fmt(m.pct, 0)}% of its breaking load`, lim: `allowable ${fmt(m.allow, 0)}%`, ok: m.pct <= m.allow + 1e-9 },
           cap: `${brief ? stage : J === gov ? 'The most demanding scenario for this vessel. ' : ''}The worst of ${m.cases} combinations of wind, current and wave direction.${cmp}` }, baseOf(J, C)));
         prev = { T, WL, J };
-        if (J === gov && !brief && vwant('plan')) shots.push(Object.assign({ kind: 'plan', dur: 6, pri: 4, rank: m.util, I, cam0: CAM.quarter(I), cam1: CAM.top(I), anim: 'out', mag: C.autoMag, labels: 'lines',
+        // the governing line followed from the ship to its bollard, close up from the quay
+        if (J === gov && !few && vwant('line')) {
+          const gi = C.sc.lines.findIndex(l => l.name === m.line), gl = C.sc.lines[gi], ml = gl ? C.M.lines[gl.idx] : null;
+          if (gl && ml && gl.endSi == null) {
+            const sh = C.sc.ships[0], cs2 = Math.cos(sh.pose[2]), sn2 = Math.sin(sh.pose[2]), p0 = [sh.pose[0] + gl.a * cs2 - gl.b * sn2, sh.pose[1] + gl.a * sn2 + gl.b * cs2, Vs.D - T + 1], p1 = [gl.bx, gl.by > 0.05 && gl.by <= 3 ? -gl.by : gl.by, ml.bz != null ? ml.bz : 3];
+            const T0g = C.T0 ? C.T0[gl.idx] : 0, side = p1[0] >= I.cx ? 1 : -1, mid = [(p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2, (p0[2] + p1[2]) / 2], pts = [p0, p1, [p1[0], p1[1], p1[2] - 1], [p0[0], p0[1], p0[2] + 4]], view = (yw, pt) => { const q = fitIn({ yaw: yw, pitch: pt, dist: 40, tx: mid[0], ty: mid[1], tz: mid[2] }, pts, [0.24, 0.24, 0.76, 0.62]); q.dist = Math.max(16, q.dist); return q; };
+            shots.push(Object.assign({ kind: 'line', dur: 7, pri: 2, rank: m.util, I, cut: true, cam0: view(-90 - side * 34, 14), cam1: view(-90 - side * 22, 24), camBy: 0.5, anim: 'out', mag: 1, labels: 'line', gl: { i: gi, name: gl.name, T0: T0g, T: gl.T, mbl: ml.mbl, allow: m.allow, bollard: String((J.pj.lines[gl.idx] || {}).bollard || '') },
+              check: { name: `Line ${gl.name}, the most loaded`, val: `${fmt(m.pct, 0)}% of its breaking load`, lim: `allowable ${fmt(m.allow, 0)}%`, ok: m.pct <= m.allow + 1e-9 },
+              cap: `Line ${gl.name} runs from fairlead ${gl.fl} to bollard ${(J.pj.lines[gl.idx] || {}).bollard}. ${Number((J.pj.lines[gl.idx] || {}).pretension) > 0 ? `It is hauled to ${fmt(tonnes(Number(J.pj.lines[gl.idx].pretension)), 0)} t before the weather and` : 'It'} carries ${kNt(gl.T)} in this case, against ${fmt(tonnes(ml.mbl * m.allow / 100), 0)} t allowable.` }, baseOf(J, C)));
+          }
+        }
+        // the highest line load for each direction the wind and the current come from
+        if (J === gov && !few && vwant('rose')) {
+          const cs3 = [].concat(...J.RESALL.runs.map(R => R.cases.filter(q => q.ok).map(q => ({ w: q.windHeading, c: q.currentHeading, s: q.scnWave, v: Math.max(0, ...q.lines.map(l => l.pct)) }))));
+          const by = kx => { const o = new Map(); cs3.forEach(q => { if (q[kx] != null) o.set(q[kx], Math.max(o.get(q[kx]) || 0, q.v)); }); return [...o].sort((p, q) => p[0] - q[0]); };
+          const roses = [['Wind from', by('w'), '#FFFFFF'], ['Current from', by('c'), '#7FC4EE'], ['Waves from', by('s'), '#9BE3D0']].filter(q => q[1].length > 2);
+          if (roses.length) shots.push(Object.assign({ kind: 'rose', dur: 8, pri: 4, rank: m.util, I, off: brief, roses, allow: m.allow, cut: true, cam0: CAM.high(I), cam1: Object.assign(CAM.high(I), { yaw: 84 }), anim: 'hold', mag: 1, labels: 'none',
+            cap: `The highest line load over every case, for each direction the ${roses.map(q => q[0].split(' ')[0].toLowerCase()).join(', the ').replace(/, the ([a-z]+)$/, ' and the $1')} come${roses.length > 1 ? '' : 's'} from. The dashed ring is the allowable load, and the marked direction governs.` }, baseOf(J, C)));
+        }
+        if (J === gov && !brief && vwant('plan')) shots.push(Object.assign({ kind: 'plan', dur: 6, pri: 4, rank: m.util, I, cam0: CAM.quarter(I), cam1: fitIn(CAM.top(I), moorPts(C), CASEBOX), anim: 'out', mag: C.autoMag, labels: 'lines',
             check: { name: 'Vessel movement at the berth', val: `${fmt(Math.max(m.surge, m.sway), 2)} m at most`, lim: mvLim > 0 ? `limit ${fmt(mvLim, 1)} m` : '', ok: !(mvLim > 0) || Math.max(m.surge, m.sway) <= mvLim },
             cap: `From above: in this case the vessel moves ${fmt(Math.abs(c.surge), 2)} m along the berth and ${fmt(Math.abs(c.sway), 2)} m across it${C.autoMag > 1 ? ` (the movement along the berth is shown ${C.autoMag} times larger so it can be seen)` : ''}.` }, baseOf(J, C)));
       });
@@ -10725,7 +11067,7 @@ const Video = (() => {
         const yawD = (sh.pose[2] - sh.x0[2]) * 180 / Math.PI, swayIn = sh.x0[1] - sh.pose[1], rest = h0.Y, clear = jg.m.clear;
         const where = Math.abs(yawD) < 0.03 ? 'along the flat side of the hull' : Math.abs(h1.a) < 0.12 * Vs.LOA ? 'near amidships' : h1.a > 0 ? 'at the forward end of the flat side' : 'at the after end of the flat side';
         const minC = Number(jg.pj.berth.minClearance) || 0, side = h1.X >= I.cx ? 1 : -1;
-        out.push(Object.assign({ kind: 'gap', dur: 9, pri: 2, rank: -clear, cut: true, cam0: CAM.top(I), cam1: CAM.gap(I, h1.X, Math.max(0.5, clear), side), camBy: 0.5, anim: 'out', mag: 1, labels: 'none', gapAt: { i: h1.i, where },
+        out.push(Object.assign({ kind: 'gap', dur: 9, pri: 2, rank: -clear, cut: true, cam0: CAM.top(I), cam1: Object.assign(CAM.gap(I, h1.X, Math.max(0.5, clear), side), { dist: 24, sx: -0.1, sy: 0.08 }), camBy: 0.5, anim: 'out', mag: 1, labels: 'none', gapAt: { i: h1.i, where },
           calc: [['Gap with the ship resting on the fenders', rest], [`Ship pressed ${swayIn >= 0 ? 'onto' : 'off'} the fenders`, -swayIn], [`Ship turned ${fmt(Math.abs(yawD), 1)}°, this end swings ${rest - swayIn - clear >= 0 ? 'in' : 'out'}`, -(rest - swayIn - clear)], [clear > 0.005 ? 'Clear gap left' : 'Hull past the berth face by', clear > 0.005 ? clear : -clear, true]],
           check: { name: 'Gap between the hull and the berth', val: clear > 0.005 ? `${fmt(clear, 2)} m ${where}` : `the hull hits the berth ${where}${clear < -0.005 ? ', by ' + fmt(-clear, 2) + ' m' : ''}`, lim: minC > 0 ? `at least ${fmt(minC, 2)} m` : 'the hull must not touch the berth', ok: clear > minC },
           cap: clear > 0.005 ? `The closest the hull comes to the berth face in any case of any scenario for this vessel, ${where}. The fenders hold the ship off the berth: the gap is what is left of their stand-off after they are squeezed and the ship has turned.`
@@ -10750,7 +11092,7 @@ const Video = (() => {
         if (bi >= 0 && c.bollards[bi].total > 0 && C.M.bollards[bi].si == null) {
           const B = C.M.bollards[bi], b = c.bollards[bi], side = B.X >= I.cx ? 1 : -1;
           const by = B.Y > 0.05 && B.Y <= 3 ? -B.Y : B.Y;
-          (brief && mine && !few ? shots : out).push(Object.assign({ kind: 'bollard', dur: 6, pri: 3, cut: brief, check: { name: 'Bollard load', val: `${B.id} carries ${fmt(tonnes(b.total), 0)} t`, lim: B.swl > 0 ? `safe working load ${fmt(tonnes(B.swl), 0)} t` : '', ok: !(B.swl > 0) || b.total <= B.swl }, rank: B.swl > 0 ? b.total / B.swl : 0, cam0: CAM.bollard2(I, B.X, by, B.z, side), cam1: CAM.bollard(I, B.X, by, B.z, side), anim: 'hold', mag: 1, labels: 'bollards', focus: bi,
+          (brief && mine && !few ? shots : out).push(Object.assign({ kind: 'bollard', dur: 6, pri: 3, cut: brief, check: { name: 'Bollard load', val: `${B.id} carries ${fmt(tonnes(b.total), 0)} t`, lim: B.swl > 0 ? `safe working load ${fmt(tonnes(B.swl), 0)} t` : '', ok: !(B.swl > 0) || b.total <= B.swl }, rank: B.swl > 0 ? b.total / B.swl : 0, cam0: CAM.bollard2(I, B.X, by, B.z, side), cam1: Object.assign(CAM.bollard(I, B.X, by, B.z, side), { dist: 17, sy: 0.1 }), anim: 'hold', mag: 1, labels: 'bollards', focus: bi,
             cap: `The highest bollard load for this vessel: bollard ${B.id} carries ${kNt(b.total)}${B.swl > 0 ? `, ${fmt(b.total / B.swl * 100, 0)}% of its ${fmt(tonnes(B.swl), 0)} t safe working load` : ''}.` }, baseOf(jb, C)));
         }
       }
@@ -10775,19 +11117,23 @@ const Video = (() => {
     cardsAt('end');
     // fit the running time asked for: shots are slowed or quickened a little, and where that is not enough
     // the least important ones are left out (every scenario still appears in the closing table)
-    const keep = shots.slice();
+    // every shot has a name of its own, so that one left out or given its own time in the storyboard stays so
+    const seen = new Map();
+    shots.forEach(s => { const b = [s.kind, s.card ? s.card.head || s.card.type : s.J.job.vessel, s.hud ? s.scn : ''].join('|'), n = (seen.get(b) || 0) + 1; seen.set(b, n); s.id = b + '|' + n; const c = V.opts.skip[s.id]; s.use = c != null ? !c : !s.off; s.auto = s.dur; if (Number(V.opts.secs[s.id]) > 0) { s.dur = Number(V.opts.secs[s.id]); s.fix = true; } });
+    V.all = shots;
+    const keep = shots.filter(s => s.use); if (!keep.length) keep.push(shots[shots.length - 1]);
     const total = () => keep.reduce((a, s) => a + s.dur, 0);
     const auto = !(Number(V.opts.minutes) > 0), want = auto ? total() : Math.max(20, Number(V.opts.minutes) * 60), KMIN = 0.72, KMAX = 1.8;
     V.dropped = 0;
     while (total() * KMIN > want) {
       let w = -1;
-      keep.forEach((s, i) => { if (!(s.pri > 1)) return; if (w < 0 || s.pri > keep[w].pri || (s.pri === keep[w].pri && (s.rank || 0) < (keep[w].rank || 0))) w = i; });
+      keep.forEach((s, i) => { if (!(s.pri > 1) || s.fix) return; if (w < 0 || s.pri > keep[w].pri || (s.pri === keep[w].pri && (s.rank || 0) < (keep[w].rank || 0))) w = i; });
       if (w < 0) break;
       keep.splice(w, 1); V.dropped++;
     }
     const k = Math.max(KMIN, Math.min(KMAX, want / total()));
-    let t = 0;
-    keep.forEach(s => { s.dur = Math.max(3.2, s.dur * k); s.t0 = t; t += s.dur; });
+    let t = 0; const pace = Math.max(0.5, Math.min(2, Number(V.opts.pace) || 1));
+    keep.forEach(s => { if (!s.fix) s.dur = Math.max(3.2, s.dur * k) / pace; s.t0 = t; t += s.dur; });
     V.shots = keep; V.total = t;
   }
   // the point of the hull outline nearest the berth face in a given pose (or the same point i in another pose)
@@ -10905,6 +11251,7 @@ const Video = (() => {
     return c;
   }
   function frame(t) {
+    if (V.clipFn) { V.clipFn(t); return; }
     let i = V.shots.findIndex(s => t < s.t0 + s.dur); if (i < 0) i = V.shots.length - 1;
     const s = V.shots[i], u = Math.max(0, Math.min(1, (t - s.t0) / s.dur));
     if (s.kind === 'compare') { compareFrame(s, u, i, t); V.shotIndex = i; return; }
@@ -10916,22 +11263,35 @@ const Video = (() => {
       if (s.C.c && s.now && s.now.WL != null) E.waterLevel = s.now.WL;
       try { S = scene3D(sc2); } finally { E.waterLevel = w0; }
     });
-    S.lineR = Math.max(0.05, Math.min(0.6, cam.dist * (s.kind === 'moor' || s.kind === 'scenario' ? 0.0028 : 0.0016)));
+    S.lineR = Math.max(0.05, Math.min(0.6, cam.dist * (s.kind === 'moor' || s.kind === 'scenario' ? 0.0028 : s.kind === 'line' ? 0.0022 : 0.0016)));
     S.showLabels = false; S.lines.forEach(l => { l.label = null; });
+    if (s.kind === 'scenario' && s.C.c && s.now && s.now.a > 0.3) { let g = -1; sc2.lines.forEach((l, j) => { if (g < 0 || l.pct > sc2.lines[g].pct) g = j; }); if (S.lines[g]) S.lines[g].hi = true; }
     S.arrows = arrowList(s);
     // the sea state of this case, growing as the loads come on
     const cc = s.C.c, Ev = s.J.pj.environment;
     S.wave = cc && cc.scnWave != null && Number(Ev.waveHs) > 0 ? S.waveOf(cc.scnWave, Number(Ev.waveHs) * (s.now && s.now.a != null ? 0.35 + 0.65 * s.now.a : 1), Number(Ev.wavePeriod) || 8) : null;
     if (S.wave) S.wave.slope = Math.max(S.wave.slope, 0.15);   // even a low sea is drawn so that it is seen
-    S.ghostHouse = s.kind === 'scenario' || s.kind === 'plan' || s.kind === 'moor';
+    S.ghostHouse = s.kind === 'scenario' || s.kind === 'plan' || s.kind === 'moor' || s.kind === 'line';
+    if (s.kind === 'line' && S.lines[s.gl.i]) S.lines[s.gl.i].hi = true;
+    if (s.kind === 'berthing' || (s.kind === 'fender' && !s.row)) S.ships.forEach(q => { q.noFlare = true; });
     S.cur = cc && cc.env && cc.env.Vc > 0 && cc.currentHeading != null ? { ux: Math.cos(cc.currentHeading * Math.PI / 180), uy: Math.sin(cc.currentHeading * Math.PI / 180), v: cc.env.Vc * (s.now && s.now.a != null ? 0.3 + 0.7 * s.now.a : 1) } : null;
-    Moor3D.render(S, { width: V.w, height: V.h, cam });
+    S.xray = false; S.look = lookOf(s);
+    Moor3D.render(S, { width: V.w * V.ss, height: V.h * V.ss, cam, time: t, ss: V.ss });
     const x = V.ctx;
     x.setTransform(1, 0, 0, 1, 0, 0);
-    x.drawImage($('c3d'), 0, 0, V.w, V.h);
+    x.imageSmoothingQuality = 'high'; x.drawImage($('c3d'), 0, 0, V.w, V.h);
+    if ((Moor3D.LOOKS[S.look] || {}).rain) rain(x, t);
     if (s.kind === 'map') mapOver(x, s, u);
     hud(x, s, u, i, t, S, sc2);
     V.shotIndex = i;
+  }
+
+  // rain across the picture, the same at the same moment however fast the frames are made
+  function rain(x, t) {
+    const W = V.w, H = V.h, k = H / 720, R = n => { const v = Math.sin(n * 127.1) * 43758.5453; return v - Math.floor(v); };
+    x.strokeStyle = 'rgba(235,243,248,.20)'; x.lineWidth = 1.1 * k; x.beginPath();
+    for (let i = 0; i < 220; i++) { const sp = 0.9 + 0.7 * R(i + 9), y = ((R(i) + t * sp * 1.6) % 1.15 - 0.08) * H, X = ((R(i + 500) + 1 - t * sp * 0.24) % 1 + 1) % 1 * 1.1 * W, l = (16 + 22 * R(i + 77)) * k; x.moveTo(X, y); x.lineTo(X - 0.15 * l, y + l); }
+    x.stroke();
   }
 
   /* ----- what is written over the picture ----- */
@@ -10951,7 +11311,8 @@ const Video = (() => {
     x.fillStyle = g; x.fillRect(0, 0, W, 86 * k);
     if (s.kind !== 'title' && s.kind !== 'map') text(x, V.opts.title || P.name || 'Mooring analysis', pad, 34 * k, 19, '#fff', 600);   // on the opening card the title is in the box only
     if (s.kind !== 'title' && s.kind !== 'map') text(x, s.kind === 'summary' ? 'Summary' : s.kind === 'card' ? (s.card.sub || '') : s.J.job.vessel, pad, 58 * k, 15, '#CFE1E7', 500);
-    text(x, 'TritoMoor', W - pad, 34 * k, 14, 'rgba(255,255,255,.75)', 600, 'right');
+    if (V.logo && V.logo.width) { const h = 40 * k, w = Math.min(190 * k, h * V.logo.width / V.logo.height), h2 = w * V.logo.height / V.logo.width; x.fillStyle = 'rgba(255,255,255,.92)'; x.beginPath(); if (x.roundRect) x.roundRect(W - pad - w - 16 * k, 14 * k, w + 16 * k, h2 + 12 * k, 6 * k); else x.rect(W - pad - w - 16 * k, 14 * k, w + 16 * k, h2 + 12 * k); x.fill(); x.drawImage(V.logo, W - pad - w - 8 * k, 20 * k, w, h2); }
+    else text(x, 'TritoMoor', W - pad, 34 * k, 14, 'rgba(255,255,255,.75)', 600, 'right');
 
     x.globalAlpha = Math.max(0, fade);
     if (s.kind === 'title' || s.kind === 'map') {
@@ -10968,13 +11329,16 @@ const Video = (() => {
       tl.forEach((q, j) => text(x, q, pad + 26 * k, H * 0.56 + 24 * k + (j + 0.8) * lh, fs, '#fff', 600));
       if (sub) text(x, sub, pad + 26 * k, H * 0.56 + 24 * k + tl.length * lh + 30 * k, 20, '#CFE1E7');
     } else if (s.head) {
-      const lh = 27 * k, hh = 62 * k + s.lines.length * lh;
-      panel(x, pad, H - hh - 46 * k, Math.min(W - 2 * pad, 700 * k), hh);
+      const maxP = Math.min(W - 2 * pad, (s.kind === 'vessel' || s.kind === 'berthing' ? 860 : 1000) * k); x.font = `500 ${Math.round(16.5 * k)}px ${FONT()}`;
+      const hl = [].concat(...s.lines.map(ln => wrap(x, ln, maxP - 44 * k))), pwid = Math.min(maxP, Math.max(420 * k, ...hl.map(q => x.measureText(q).width + 44 * k)));
+      const lh = 27 * k, hh = 62 * k + hl.length * lh;
+      panel(x, pad, H - hh - 46 * k, pwid, hh);
       text(x, s.head, pad + 22 * k, H - hh - 46 * k + 40 * k, 25, '#fff', 600);
-      s.lines.forEach((ln, j) => text(x, ln, pad + 22 * k, H - hh - 46 * k + 72 * k + j * lh, 16.5, j === s.lines.length - 1 && /safe$/.test(ln) ? '#8FE0C4' : '#DCE7EC'));
+      hl.forEach((ln, j) => text(x, ln, pad + 22 * k, H - hh - 46 * k + 72 * k + j * lh, 16.5, j === hl.length - 1 && /safe$/.test(ln) ? '#8FE0C4' : '#DCE7EC'));
       if (s.kind === 'vessel') sizes(x, s, W - pad - 330 * k, H - 46 * k);
       if (s.labels === 'berth' || s.labels === 'moor') tags(x, s, S, sc2);
       if (s.check) chip(x, s, pad, H - hh - 46 * k - 44 * k);
+      if (s.kind === 'berthing' && s.now && u > 0.44) gapLine(x, s.fx.X + 4.2, fenderZ(s.J, s.fx), Math.max(0, s.now.face), true);
       if (s.kind === 'berthing' && s.now) meter(x, W - pad - 300 * k, H - 196 * k, 300 * k, [
         ['Fender deflection', s.now.d * 1000, s.ft.l1.Dmm, 'mm'], ['Fender reaction', s.now.R, s.ft.l1.R, 'kN'], ['Hull to the berth face', s.now.face, s.fx.hf + 9, 'm', true]]);
     } else if (s.kind === 'card') card(x, s, u, S, sc2);
@@ -10983,7 +11347,7 @@ const Video = (() => {
     else if (s.hud) {
       // lower third: scenario, conditions and what this shot shows
       x.font = `500 ${Math.round(17 * k)}px ${FONT()}`;
-      const maxW = W - 2 * pad - 40 * k - (s.kind === 'scenario' || s.kind === 'plan' ? 330 * k : 0), cl = wrap(x, s.cap || '', maxW);
+      const maxW = W - 2 * pad - 40 * k - (s.kind === 'scenario' || s.kind === 'plan' ? 330 * k : 0), cl = V.opts.words === 'short' ? [] : wrap(x, s.cap || '', maxW);
       const hh = 70 * k + cl.length * 24 * k;
       panel(x, pad, H - hh - 40 * k, maxW + 40 * k, hh);
       text(x, s.scn, pad + 20 * k, H - hh - 40 * k + 34 * k, 22, '#fff', 600);
@@ -10991,11 +11355,11 @@ const Video = (() => {
       text(x, wrap(x, s.sub || '', maxW)[0] || '', pad + 20 * k, H - hh - 40 * k + 56 * k, 13.5, '#9FB4C2');
       cl.forEach((ln, j) => text(x, ln, pad + 20 * k, H - hh - 40 * k + 84 * k + j * 24 * k, 17, '#E9F0F3'));
       if (s.check) chip(x, s, pad, H - hh - 40 * k - 44 * k);
-      if (s.kind === 'scenario' || s.kind === 'plan') bars(x, s, sc2, W - pad - 310 * k, 96 * k, 310 * k);
+      if (s.kind === 'scenario' || s.kind === 'plan') bars(x, s, sc2, W - pad - 246 * k, 96 * k, 246 * k);
       if (s.kind === 'scenario' || s.kind === 'plan') compass(x, s, W - pad - 88 * k, H - 132 * k, 62 * k);
-      if (s.kind === 'scenario' || s.kind === 'plan') { arrows(x, s); waveMark(x, s, S); }
-      if (s.kind === 'scenario') section(x, s, sc2, pad, 92 * k, 250 * k, 150 * k);
-      if (s.kind === 'scenario' || s.kind === 'plan') moves(x, s, pad, 252 * k, 250 * k);
+      if (s.kind === 'scenario' || s.kind === 'plan') arrows(x, s);
+      if (s.kind === 'scenario') section(x, s, sc2, pad, 92 * k, 232 * k, 150 * k);
+      if (s.kind === 'scenario' || s.kind === 'plan') moves(x, s, pad, 252 * k, 232 * k);
       if (s.kind === 'scenario' && s.Tfrom != null && u < 0.45) {
         const T1 = s.C.sc.ships[0].V.T, dT = s.Tfrom - T1, msg = `Draft ${fmt(s.Tfrom, 1)} m to ${fmt(T1, 1)} m: the ship rides ${fmt(Math.abs(dT), 1)} m ${dT >= 0 ? 'higher' : 'lower'}`;
         x.globalAlpha = Math.max(0, Math.min(fade, (0.45 - u) / 0.05));
@@ -11008,6 +11372,8 @@ const Video = (() => {
         const sf = sc2.fenders.filter(q => q.kind === 'quay'), j = sf.findIndex(q => String(q.id) === String(s.C.M.fenders[s.focus].id)), f = j >= 0 ? S.fendersQuay[j] : null;
         if (f && !s.row) gapLine(x, f.X, (f.z != null ? f.z : 1) + 2.4, Math.max(0, sf[j].hf - sf[j].d)); }
       if (s.kind === 'gap') { const h = hullMin(sc2.ships[0], sc2.ships[0].pose, s.gapAt.i); gapLine(x, h.X, 1.2, Math.max(0, h.Y)); calc(x, s, W - pad - 400 * k, 96 * k, 400 * k); }
+      if (s.kind === 'line') { const g = s.gl, a2 = s.now && s.now.a != null ? s.now.a : 1, T = g.T0 + a2 * (g.T - g.T0); meter(x, W - pad - 330 * k, 96 * k, 330 * k, [['Line load (breaking load ' + fmt(tonnes(g.mbl), 0) + ' t)', tonnes(T), tonnes(g.mbl), 't', false, tonnes(g.mbl) * g.allow / 100]]); }
+      if (s.kind === 'rose') rosesOver(x, s, u);
       tags(x, s, S, sc2);
     }
     x.globalAlpha = 1;
@@ -11047,8 +11413,9 @@ const Video = (() => {
       const C = sceneOf(J, null, 0); let S = null;
       withJob(J, null, 0, () => { S = scene3D(C.sc); });
       S.lineR = Math.max(0.05, Math.min(0.6, cam.dist * (s.kind === 'moor' || s.kind === 'scenario' ? 0.0028 : 0.0016))); S.showLabels = false; S.lines.forEach(l => { l.label = null; }); S.arrows = []; S.wave = null; S.cur = null; S.waterAlpha = 0.45;     // the water is drawn part see-through, to show how deep the hull sits
-      Moor3D.render(S, { width: W, height: hh, cam });
-      x.drawImage($('c3d'), 0, 0, W, hh, 0, h * hh, W, hh);
+      S.look = lookOf(s);
+      Moor3D.render(S, { width: W * V.ss, height: hh * V.ss, cam, time: t, ss: V.ss });
+      x.drawImage($('c3d'), 0, 0, W * V.ss, hh * V.ss, 0, h * hh, W, hh);
       const sh = C.sc.ships[0], Vs = sh.V, fb = Vs.D - Vs.T, c = Math.cos(sh.x0[2]), sn = Math.sin(sh.x0[2]), sd = Math.sign(sh.x0[1]) || 1, b = sd * (Vs.B / 2 + 0.4);
       const at = (a, z) => Moor3D.project([sh.x0[0] + a * c - b * sn, sh.x0[1] + a * sn + b * c, z]);
       const Tl = Math.max(Vs.T, ...Object.values(J.pj.vessel.conditions || {}).map(q => Number(q && q.draft) || 0));
@@ -11080,11 +11447,30 @@ const Video = (() => {
   }
   function meter(x, X, Y, W, rows) {
     const k = V.k; panel(x, X, Y, W, 24 * k + rows.length * 44 * k);
-    rows.forEach(([lab, v, max, unit, inv], j) => {
+    rows.forEach(([lab, v, max, unit, inv, lim], j) => {
       const y = Y + 30 * k + j * 44 * k;
       text(x, lab, X + 16 * k, y, 13.5, '#CFE1E7'); text(x, `${fmt(v, unit === 'm' ? 1 : 0)} ${unit}`, X + W - 16 * k, y, 14.5, '#fff', 600, 'right');
       x.fillStyle = 'rgba(255,255,255,.18)'; x.fillRect(X + 16 * k, y + 7 * k, W - 32 * k, 7 * k);
       x.fillStyle = inv ? '#7FB7D6' : '#E3B23C'; x.fillRect(X + 16 * k, y + 7 * k, (W - 32 * k) * Math.max(0, Math.min(1, max > 0 ? v / max : 0)), 7 * k);
+      if (lim > 0 && max > 0) { const lx = X + 16 * k + (W - 32 * k) * lim / max; x.fillStyle = '#fff'; x.fillRect(lx - k, y + 3 * k, 2 * k, 15 * k); }
+    });
+  }
+  // the highest line load by direction, one plot for the wind, one for the current and one for the waves, bow up and the berth to starboard
+  function rosesOver(x, s, u) {
+    const k = V.k, W = V.w, n = s.roses.length, r = Math.min(135, 420 / n) * k, gap = (n > 2 ? 60 : 110) * k, wd = n * 2 * r + (n - 1) * gap, y = 270 * k, a = ease(u / 0.35);
+    panel(x, (W - wd) / 2 - 52 * k, 84 * k, wd + 104 * k, 2 * r + 104 * k, 0.86);
+    s.roses.forEach(([lab, pts, col], j) => {
+      const cx = (W - wd) / 2 + r + j * (2 * r + gap), cy = y, top = pts.reduce((p, q) => q[1] > p[1] ? q : p), full = Math.max(s.allow * 1.15, top[1] * 1.05), at = (th, v) => { const q = th * Math.PI / 180, R = r * v / full; return [cx - Math.sin(q) * R, cy - Math.cos(q) * R]; };
+      text(x, lab, cx, cy - r - 24 * k, 16, col, 700, 'center');
+      x.strokeStyle = 'rgba(255,255,255,.22)'; x.lineWidth = k; [0.33, 0.67, 1].forEach(q => { x.beginPath(); x.arc(cx, cy, r * q, 0, 7); x.stroke(); });
+      for (let d = 0; d < 360; d += 45) { const q = at(d, full); x.beginPath(); x.moveTo(cx, cy); x.lineTo(q[0], q[1]); x.stroke(); }
+      x.fillStyle = '#B9B2A3'; x.fillRect(cx + r * 0.20, cy - r * 0.34, 4 * k, r * 0.68);
+      x.fillStyle = 'rgba(238,242,243,.9)'; x.beginPath(); x.moveTo(cx, cy - r * 0.30); x.lineTo(cx + r * 0.08, cy - r * 0.16); x.lineTo(cx + r * 0.08, cy + r * 0.28); x.lineTo(cx - r * 0.08, cy + r * 0.28); x.lineTo(cx - r * 0.08, cy - r * 0.16); x.closePath(); x.fill();
+      x.strokeStyle = '#F2A093'; x.setLineDash([5 * k, 4 * k]); x.lineWidth = 1.6 * k; x.beginPath(); x.arc(cx, cy, r * s.allow / full, 0, 7); x.stroke(); x.setLineDash([]);
+      const steps = pts.map((q, i) => ((pts[(i + 1) % pts.length][0] - q[0]) % 360 + 360) % 360), whole = steps.every(q => q <= 90.01);
+      x.beginPath(); pts.forEach((q, i) => { const p = at(q[0], q[1] * a); i ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1]); }); if (whole) { x.closePath(); x.fillStyle = 'rgba(69,181,150,.30)'; x.fill(); } x.strokeStyle = '#45B596'; x.lineWidth = 2.6 * k; x.stroke();
+      pts.forEach(q => { const p = at(q[0], q[1] * a); x.fillStyle = q === top ? '#E3B23C' : '#45B596'; x.beginPath(); x.arc(p[0], p[1], (q === top ? 6 : 3) * k, 0, 7); x.fill(); });
+      text(x, `${shownDir(s.J.job.vessel, top[0])}°: ${fmt(top[1], 0)}%`, cx, cy + r + 24 * k, 15.5, '#E3B23C', 700, 'center');
     });
   }
   // every line as a bar against the allowable
@@ -11092,8 +11478,8 @@ const Video = (() => {
     const k = V.k, ls = sc2.lines || [], allow = sc2.allow || 50; if (!ls.length) return;
     const rh = Math.min(24 * k, (V.h * 0.5) / ls.length), hh = 46 * k + ls.length * rh;
     panel(x, X, Y, W, hh);
-    text(x, 'Line load, % of breaking load', X + 14 * k, Y + 26 * k, 13.5, '#CFE1E7', 600);
-    const bx = X + 64 * k, bw = W - 64 * k - 60 * k, full = Math.max(allow * 1.25, ...ls.map(l => l.pct));
+    text(x, 'Line load, % of breaking load', X + 14 * k, Y + 26 * k, 13, '#CFE1E7', 600);
+    const bx = X + 52 * k, bw = W - 52 * k - 54 * k, full = Math.max(allow * 1.25, ...ls.map(l => l.pct));
     ls.forEach((l, j) => {
       const y = Y + 40 * k + j * rh;
       text(x, String(l.name).slice(0, 7), X + 14 * k, y + rh * 0.68, 12.5, '#DCE7EC');
@@ -11113,12 +11499,15 @@ const Video = (() => {
     x.strokeStyle = 'rgba(255,255,255,.35)'; x.lineWidth = 1 * k; x.beginPath(); x.arc(cx, cy, r, 0, 7); x.stroke();
     x.fillStyle = '#B9B2A3'; x.fillRect(cx + r * 0.42, cy - r * 0.62, 5 * k, r * 1.24);
     x.fillStyle = '#EEF2F3'; x.beginPath(); x.moveTo(cx, cy - r * 0.55); x.lineTo(cx + r * 0.16, cy - r * 0.3); x.lineTo(cx + r * 0.16, cy + r * 0.5); x.lineTo(cx - r * 0.16, cy + r * 0.5); x.lineTo(cx - r * 0.16, cy - r * 0.3); x.closePath(); x.fill();
+    const put = [];
     const arrow = (th, col, lab) => {
       if (th == null) return;
       const q = th * Math.PI / 180, x0 = cx - Math.sin(q) * r, y0 = cy - Math.cos(q) * r, x1 = cx - Math.sin(q) * r * 0.36, y1 = cy - Math.cos(q) * r * 0.36, an = Math.atan2(y1 - y0, x1 - x0);
       x.strokeStyle = col; x.fillStyle = col; x.lineWidth = 3 * k; x.beginPath(); x.moveTo(x0, y0); x.lineTo(x1, y1); x.stroke();
       x.beginPath(); x.moveTo(x1, y1); x.lineTo(x1 - 10 * k * Math.cos(an - 0.45), y1 - 10 * k * Math.sin(an - 0.45)); x.lineTo(x1 - 10 * k * Math.cos(an + 0.45), y1 - 10 * k * Math.sin(an + 0.45)); x.closePath(); x.fill();
-      text(x, lab, cx - Math.sin(q) * (r + 11 * k), cy - Math.cos(q) * (r + 11 * k) + 4 * k, 11.5, col, 700, 'center');
+      if (lab) { x.font = `700 ${Math.round(11.5 * k)}px ${FONT()}`; const hw = x.measureText(lab).width / 2, m = r + 17 * k - hw, lx = Math.max(cx - m, Math.min(cx + m, cx - Math.sin(q) * (r + 11 * k))); let ly = cy - Math.cos(q) * (r + 11 * k) + 4 * k;
+        while (put.some(p => Math.abs(p[1] - ly) < 12 * k && Math.abs(p[0] - lx) < hw + p[2] + 3 * k)) ly += 12.5 * k;
+        put.push([lx, ly, hw]); text(x, lab, lx, ly, 11.5, col, 700, 'center'); }
     };
     if (c.env && c.env.Vw > 0) arrow(c.windHeading, '#FFFFFF', 'wind');
     if (c.env && c.env.Vc > 0) arrow(c.currentHeading, '#7FC4EE', c.windHeading === c.currentHeading ? '' : 'current');
@@ -11132,8 +11521,8 @@ const Video = (() => {
       x.font = `600 ${Math.round(13 * k)}px ${FONT()}`;
       const w = x.measureText(str).width + 14 * k, X = q[0] - w / 2, Y = q[1] - 30 * k;
       if (X < 4 || Y < 90 * k || X + w > V.w - 4 || Y > V.h - 150 * k) return;
-      if ((s.kind === 'scenario' || s.kind === 'plan') && X + w > V.w - 345 * k && Y < 440 * k) return;   // clear of the line load panel
-      if ((s.kind === 'scenario' || s.kind === 'plan') && X < 285 * k && Y < 425 * k) return;   // and of the draft and movement panels
+      if ((s.kind === 'scenario' || s.kind === 'plan') && X + w > V.w - 278 * k && Y < 440 * k) return;   // clear of the line load panel
+      if ((s.kind === 'scenario' || s.kind === 'plan') && X < 264 * k && Y < 425 * k) return;   // and of the draft and movement panels
       if (used.some(r => X < r[0] + r[2] && X + w > r[0] && Y < r[1] + 22 * k && Y + 22 * k > r[1])) return;
       used.push([X, Y, w]);
       x.fillStyle = 'rgba(16,28,44,.86)'; x.fillRect(X, Y, w, 22 * k); x.fillStyle = col || '#fff'; x.fillRect(X, Y, 4 * k, 22 * k);
@@ -11166,6 +11555,8 @@ const Video = (() => {
     }
     if (s.labels === 'lines') S.lines.map((l, j) => [l, sc2.lines[j]]).filter(q => q[1]).sort((p, q) => q[1].pct - p[1].pct).slice(0, 6).forEach(([l, sl], j) =>
       put([(l.p0[0] + l.p1[0]) / 2, (l.p0[1] + l.p1[1]) / 2, (l.p0[2] + l.p1[2]) / 2], `${j === 0 && s.kind === 'scenario' ? 'Governing line: ' : ''}${sl.name} ${fmt(sl.pct, 0)}%`, j === 0 && s.kind === 'scenario' ? '#E3B23C' : l.color));
+    if (s.labels === 'line' && S.lines[s.gl.i]) { const l = S.lines[s.gl.i], g = s.gl, T = g.T0 + a * (g.T - g.T0);
+      put([(l.p0[0] + l.p1[0]) / 2, (l.p0[1] + l.p1[1]) / 2, (l.p0[2] + l.p1[2]) / 2], `${g.name}: ${fmt(tonnes(T), 0)} t, ${fmt(T / g.mbl * 100, 0)}%`, '#E3B23C'); put([l.p1[0], l.p1[1], l.p1[2] + 1], g.bollard, '#7FD1E8'); }
     if (s.labels === 'fenders' && c && s.row) {
       // every fender the hull bears on, with its squeeze and the gap left to the berth face there
       let r = 0; const sfq = sc2.fenders.filter(q => q.kind === 'quay'), fid = String(M.fenders[s.focus].id);
@@ -11188,7 +11579,7 @@ const Video = (() => {
     rows.forEach(([lab, sub, v, unit, lim], j) => {
       const y = Y + 38 * k + j * 40 * k, bad = lim > 0 && v > lim + 1e-9;
       text(x, lab, X + 12 * k, y + 17 * k, 16, '#fff', 600);
-      text(x, sub + (lim > 0 ? ', limit ' + fmt(lim, 1) + ' m' : ''), X + 12 * k, y + 32 * k, 11, '#9FB4C2');
+      text(x, sub + (lim > 0 ? ', limit ' + fmt(lim, 1) + ' m' : ''), X + 12 * k, y + 32 * k, 10, '#9FB4C2');
       text(x, `${fmt(v, 2)}${unit}`, X + W - 12 * k, y + 22 * k, 19, bad ? '#F2A093' : '#fff', 700, 'right');
     });
   }
@@ -11210,29 +11601,27 @@ const Video = (() => {
     const E = s.J.pj.environment, items = [];
     if (c.env && c.env.Vw > 0 && c.windHeading != null) items.push([c.windHeading, '#FFFFFF', `Wind ${fmt(c.env.Vw, 1)} m/s`, false]);
     if (c.env && c.env.Vc > 0 && c.currentHeading != null) items.push([c.currentHeading, '#7FC4EE', `Current ${fmt(c.env.Vc, 2)} m/s`, false]);
-    if (c.scnWave != null) items.push([c.scnWave, '#9BE3D0', `Waves ${fmt(Number(E.waveHs), 1)} m high, every ${fmt(Number(E.wavePeriod) || 0, 1)} s`, true]);
-    const L = I.L, len = 0.17 * L, y0 = I.cy + I.B / 2 + 0.2 * L;
+    if (c.scnWave != null) items.push([c.scnWave, '#9BE3D0', `Waves ${fmt(Number(E.waveHs), 1)} m, every ${fmt(Number(E.wavePeriod) || 0, 1)} s`, true]);
+    // they lie on the water where the picture is free: below the ship, or beyond her when she is seen from the quay
+    const cam = s.cam1, y = cam.yaw < 0 ? 0.20 : 0.635, at = (fx, fy) => onWater(cam, 2 * fx - 1, 1 - 2 * fy), mid = at(0.5, y), px = at(0.5 + 90 / V.w * V.h / 720, y), L = I.L;
+    const len = mid && px ? Math.max(8, Math.min(0.3 * L, 1.15 * Math.hypot(px[0] - mid[0], px[1] - mid[1]))) : 0.17 * L;
     return items.map(([th, color, label, crests], j) => {
-      const q = th * Math.PI / 180, ux = Math.cos(q), uy = Math.sin(q), cx = I.cx + (j - (items.length - 1) / 2) * 0.3 * L;
-      return { p0: [cx + ux * len / 2, y0 + uy * len / 2], p1: [cx - ux * len / 2, y0 - uy * len / 2], w: 0.02 * L, color, crests, label };
+      const q = th * Math.PI / 180, ux = Math.cos(q), uy = Math.sin(q), c0 = at(0.29 + (items.length > 1 ? j * 0.40 / (items.length - 1) : 0.2), y) || [I.cx + (j - (items.length - 1) / 2) * 0.3 * L, I.cy + I.B / 2 + 0.2 * L];
+      return { p0: [c0[0] + ux * len / 2, c0[1] + uy * len / 2], p1: [c0[0] - ux * len / 2, c0[1] - uy * len / 2], w: 0.12 * len, color, crests, label };
     });
   }
-  function waveMark(x, s, S) {
-    const k = V.k, w = S && S.wave, A = arrowList(s).find(q => q.crests); if (!w || !A || !(w.hs > 0.3)) return;
-    const bx = A.p1[0] - w.ux * 0.02 * s.I.L, by = A.p1[1] - w.uy * 0.02 * s.I.L, a = Moor3D.project([bx, by, -w.hs / 2]), b = Moor3D.project([bx, by, w.hs / 2]);
-    const c0 = Moor3D.project([bx, by, 0]), c1 = Moor3D.project([bx + w.ux * w.lam, by + w.uy * w.lam, 0]);
-    x.strokeStyle = '#fff'; x.lineWidth = 2.5 * k;
-    const free = (px, py) => px > 24 * k && px < V.w - 350 * k && py > 250 * k && py < V.h - 240 * k;
-    const lab = (str, px, py) => { x.font = `700 ${Math.round(13 * k)}px ${FONT()}`; const tw = x.measureText(str).width + 12 * k; x.fillStyle = 'rgba(16,28,44,.86)'; x.fillRect(px, py - 11 * k, tw, 22 * k); x.fillStyle = '#9BE3D0'; x.textAlign = 'left'; x.fillText(str, px + 6 * k, py + 5 * k); };
-    if (a && b && Math.abs(a[1] - b[1]) > 5 * k && free(a[0], a[1])) { x.beginPath(); x.moveTo(a[0], a[1]); x.lineTo(b[0], b[1]); x.moveTo(a[0] - 7 * k, a[1]); x.lineTo(a[0] + 7 * k, a[1]); x.moveTo(b[0] - 7 * k, b[1]); x.lineTo(b[0] + 7 * k, b[1]); x.stroke(); lab(`${fmt(w.hs, 1)} m trough to crest`, a[0] + 12 * k, (a[1] + b[1]) / 2); }
-    if (c0 && c1 && Math.hypot(c1[0] - c0[0], c1[1] - c0[1]) > 60 * k && free(c0[0], c0[1]) && free(c1[0], c1[1])) { x.setLineDash([6 * k, 5 * k]); x.beginPath(); x.moveTo(c0[0], c0[1]); x.lineTo(c1[0], c1[1]); x.stroke(); x.setLineDash([]); lab(`${fmt(w.lam, 0)} m between crests`, (c0[0] + c1[0]) / 2 - 60 * k, (c0[1] + c1[1]) / 2 + 18 * k); }
+  // the point of the sea surface seen at a place in the frame (-1 to 1 each way)
+  function onWater(cam, X, Y) {
+    const yaw = cam.yaw * Math.PI / 180, pit = cam.pitch * Math.PI / 180, th = Math.tan(20 * Math.PI / 180), cp = Math.cos(pit), sp = Math.sin(pit), cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const x = (X - (Number(cam.sx) || 0)) * th * V.w / V.h, y = (Y - (Number(cam.sy) || 0)) * th, d = [-cp * cy - x * sy - y * sp * cy, -cp * sy + x * cy - y * sp * sy, -sp + y * cp], z = cam.tz + cam.dist * sp;
+    if (!(d[2] < -0.02)) return null; const t = -z / d[2];
+    return [cam.tx + cam.dist * cp * cy + d[0] * t, cam.ty + cam.dist * cp * sy + d[1] * t];
   }
   function arrows(x, s) {
     const k = V.k, used = [];
     arrowList(s).forEach(A => {
       const a0 = Moor3D.project([A.p0[0], A.p0[1], 0.5]); if (!a0) return;
-      x.font = `600 ${Math.round(13 * k)}px ${FONT()}`; const w = x.measureText(A.label).width + 14 * k; let Y = a0[1] - 30 * k, X = a0[0] - w / 2;
-      if (X + w > V.w - 350 * k && Y < 360 * k) X = V.w - 350 * k - w;      // clear of the line load panel
+      x.font = `600 ${Math.round(13 * k)}px ${FONT()}`; const w = x.measureText(A.label).width + 14 * k; const a1 = Moor3D.project([A.p1[0], A.p1[1], 0.5]) || a0; let Y = Math.min(a0[1], a1[1]) - (A.crests ? 40 : 27) * k, X = (a0[0] + a1[0]) / 2 - w / 2;
       for (let n = 0; n < 4 && used.some(u => Math.abs(u[1] - Y) < 24 * k && X < u[0] + u[2] && u[0] < X + w); n++) Y -= 26 * k;   // and of each other
       used.push([X, Y, w]);
       if (X > 4 && X + w < V.w - 4 && Y > 88 * k && Y < V.h - 150 * k) { x.fillStyle = 'rgba(16,28,44,.8)'; x.fillRect(X, Y, w, 22 * k); x.fillStyle = A.color; x.textAlign = 'left'; x.fillText(A.label, X + 7 * k, Y + 16 * k); }
@@ -11311,12 +11700,13 @@ const Video = (() => {
     });
     text(x, s.J.job.vessel + ': the highest value of each column is in amber', X0, Y0 + PH - 12 * k, 12.5, '#9FB4C2');
   }
-  function gapLine(x, X, z, gap) {
+  function gapLine(x, X, z, gap, plain) {
     const k = V.k, a = Moor3D.project([X, 0, z]), b = Moor3D.project([X, gap, z]); if (!a || !b) return;
     x.strokeStyle = '#fff'; x.lineWidth = 2.5 * k; x.beginPath(); x.moveTo(a[0], a[1]); x.lineTo(b[0], b[1]); x.stroke();
-    [a, b].forEach(q => { x.beginPath(); x.moveTo(q[0], q[1] - 9 * k); x.lineTo(q[0], q[1] + 9 * k); x.stroke(); });
-    const lab = gap > 0.005 ? `${fmt(gap, 2)} m clear` : 'The hull is on the berth', mx = (a[0] + b[0]) / 2, my = Math.min(a[1], b[1]) - 16 * k;
-    x.font = `700 ${Math.round(14 * k)}px ${FONT()}`; const w = x.measureText(lab).width + 14 * k;
+    const gl = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, tx = -(b[1] - a[1]) / gl * 9 * k, ty = (b[0] - a[0]) / gl * 9 * k, up = Math.abs(ty) < 4 * k;   // the end ticks square to the dimension
+    [a, b].forEach(q => { x.beginPath(); x.moveTo(q[0] - tx, q[1] - ty); x.lineTo(q[0] + tx, q[1] + ty); x.stroke(); });
+    const lab = gap > 0.005 ? `${fmt(gap, 2)} m${plain ? '' : ' clear'}` : 'The hull is on the berth', m0 = (a[0] + b[0]) / 2, my = up ? (a[1] + b[1]) / 2 + 6 * k : Math.min(a[1], b[1]) - 16 * k;
+    x.font = `700 ${Math.round(14 * k)}px ${FONT()}`; const w = x.measureText(lab).width + 14 * k, mx = up ? m0 + w / 2 + 16 * k : m0;
     x.fillStyle = 'rgba(16,28,44,.86)'; x.fillRect(mx - w / 2, my - 17 * k, w, 23 * k); x.fillStyle = '#fff'; x.textAlign = 'center'; x.fillText(lab, mx, my); x.textAlign = 'left';
   }
   // every vessel of the project as a bar of its length, this one picked out
@@ -11731,7 +12121,7 @@ const Video = (() => {
     if (lines.length > 2 && u > 0.6) { x.font = `600 ${Math.round(16.5 * k)}px ${FONT()}`; const q = wrap(x, lines.slice(2).join(' '), bw - 60 * k); q.forEach((t2, j) => text(x, t2, bx + 28 * k, by + bh - 20 * k - (q.length - 1 - j) * 22 * k, 16.5, '#FFD27A', 600)); }
   }
   function summary(x) {
-    const W = V.w, H = V.h, k = V.k, all = SCN.list.filter(r => !r.error), pad = 40 * k, briefT = V.opts.mode === 'summary';
+    const W = V.w, H = V.h, k = V.k, all = listOf(), pad = 40 * k, briefT = V.opts.mode === 'summary';
     const list = !briefT ? all : [...new Set(all.map(r => r.job.vi))].map(vi => all.filter(r => r.job.vi === vi).reduce((a, b) => b.m.util > a.m.util ? b : a));
     const cols = [['Vessel', 0.0], ['Scenario', 0.22], ['Line % MBL', 0.47], ['Bollard', 0.58], ['Fender', 0.70], ['Movement', 0.82], ['', 0.93]];
     const rh = Math.min(30 * k, (H - 230 * k) / Math.max(1, list.length)), X0 = pad + 24 * k, TW = W - 2 * pad - 48 * k;
@@ -11756,11 +12146,11 @@ const Video = (() => {
   }
 
   /* ----- rendered straight to a file: each frame drawn, encoded and packed into an MP4, not tied to the clock ----- */
-  const FPS = 30;
+  let FPS = 30;
   async function encoderFor(w, h) {
     if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') return null;
-    for (const codec of ['avc1.640028', 'avc1.4d0028', 'avc1.420028']) {
-      const cfg = { codec, width: w, height: h, bitrate: h >= 1080 ? 12e6 : 7e6, framerate: FPS, avc: { format: 'avc' } };
+    for (const codec of (w * h > 2100000 || FPS > 30 ? ['avc1.640034', 'avc1.640033', 'avc1.640032', 'avc1.64002a'] : []).concat(['avc1.640028', 'avc1.4d0028', 'avc1.420028'])) {
+      const cfg = { codec, width: w, height: h, bitrate: Math.round(Math.min(45e6, (3.5e6 + 4.4 * w * h) * (FPS > 30 ? 1.4 : 1))), framerate: FPS, avc: { format: 'avc' } };
       try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) return cfg; } catch (e) {}
     }
     return null;
@@ -11833,7 +12223,7 @@ const Video = (() => {
       if (fail) throw fail;
       if (!V.playing) return;
       if (!avcC || !samples.length) throw new Error('the encoder gave no picture');
-      finish(true, null, { name: `${safeName()}-mooring-video.mp4`, blob: mp4Of(samples, V.w, V.h, avcC, FPS) });
+      finish(true, null, { name: V.clipName || `${safeName()}-mooring-video.mp4`, blob: mp4Of(samples, V.w, V.h, avcC, FPS) });
     } catch (e) {
       console.error(e); try { if (enc && enc.state !== 'closed') enc.close(); } catch (e2) {}
       if (V.playing) finish(false, e.message || String(e));
@@ -11853,18 +12243,74 @@ const Video = (() => {
     if (st) st.textContent = `${V.rec ? 'Recording' : 'Playing'} ${clock(V.t)} of ${clock(V.total)}${V.paused ? ' (paused)' : ''}`;
   }
   const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-  async function start(record) {
-    const st = $('vidState');
-    if (!Moor3D.available()) { st.textContent = 'The 3D view is not available in this browser, so a video cannot be made.'; return; }
+  async function ready(st) {
     if (!SCN || SCN.part || scnStale()) {
       st.textContent = 'Running the scenarios first…';
       await runScenarios(() => { st.textContent = scnProgress; });
       renderScenarioTab();
     }
-    if (!SCN || !SCN.list.some(r => !r.error)) { st.textContent = 'No scenario could be run, so there is nothing to show. ' + ((SCN && SCN.list[0] && SCN.list[0].error) || ''); return; }
+    if (SCN && SCN.list.some(r => !r.error)) return true;
+    st.textContent = 'No scenario could be run, so there is nothing to show. ' + ((SCN && SCN.list[0] && SCN.list[0].error) || ''); return false;
+  }
+  function loadLogo() { return new Promise(res => { V.logo = null; if (!V.opts.logo) return res(); const m = new Image(); m.onload = () => { V.logo = m; res(); }; m.onerror = () => res(); m.src = V.opts.logo; }); }
+  /* ----- the storyboard: a still of every shot, to choose from before the video is made ----- */
+  const KIND = { map: 'Opening map', title: 'Opening card', berthview: 'The berth', vessel: 'The vessel comes alongside', moor: 'How she is moored', compare: 'Laden against ballast', scenario: 'Load case', line: 'Governing line, close up', rose: 'Loads by direction', plan: 'Movement from above', matrix: 'How the cases compare', gap: 'Smallest gap', fender: 'Fenders squeezed', bollard: 'Highest bollard load', berthing: 'Berthing on the fenders', summary: 'Closing table', card: 'Card' };
+  async function still(s, w, h, ss) {
+    const c = document.createElement('canvas'), sv = [V.w, V.h, V.ss, V.ctx, V.manual, V.shots, V.total]; c.width = w; c.height = h;
+    V.w = w; V.h = h; V.ss = ss || 1; V.ctx = c.getContext('2d'); V.manual = false;
+    const t0 = s.t0, one = V.shots.includes(s);
+    try { if (!one) { s.t0 = 0; V.shots = [s]; V.total = s.dur; } const u = s.kind === 'map' ? 0.42 : s.kind === 'berthing' ? 0.66 : 0.82; frame(s.t0 + u * s.dur); }
+    finally { s.t0 = t0; [V.w, V.h, V.ss, V.ctx, V.manual, V.shots, V.total] = sv; }
+    return c;
+  }
+  async function storyboard() {
+    const st = $('vidState'), box = $('vidBoard'); if (V.busy) return; V.busy = true;
+    try {
+      if (!Moor3D.available()) { st.textContent = 'The 3D view is not available in this browser, so the shots cannot be drawn.'; return; }
+      if (!await ready(st)) return;
+      V.w = 1280; V.h = 720; V.cache = new Map(); V.clipFn = null; await loadLogo();
+      buildShots(); keepOpts();
+      const cam = Moor3D.getCam(); Moor3D.animate(false); box.innerHTML = ''; box.hidden = false;
+      const tot = () => { let t = 0; V.all.forEach(s => { if (s.use) t += s.dur; }); st.textContent = `${V.all.filter(s => s.use).length} of ${V.all.length} shots, ${clock(t)} long${V.dropped ? '. To fit the length chosen, ' + V.dropped + ' less important ' + (V.dropped === 1 ? 'shot is' : 'shots are') + ' left out' : ''}. Untick a shot to leave it out, or give it its own time in seconds.`; };
+      const cells = V.all.map((s, i) => {
+        const pic = el('div', { class: 'pic' }), cell = el('figure', { class: 'shot' + (s.use ? '' : ' off') }, [pic,
+          el('figcaption', {}, [el('label', { class: 'chk' }, [el('input', { type: 'checkbox', checked: s.use, onchange: e => { s.use = e.target.checked; V.opts.skip[s.id] = !s.use; cell.classList.toggle('off', !s.use); keepOpts(); tot(); } }), ` ${i + 1}. ${KIND[s.kind] || s.kind}`]),
+            el('span', { class: 'sub', text: s.card ? s.card.head || '' : s.kind === 'summary' || s.kind === 'map' ? '' : s.J.job.vessel + (s.hud ? ', ' + s.scn : '') }),
+            el('label', { class: 'sec' }, [el('input', { type: 'number', min: 1, max: 60, step: 0.5, value: String(Math.round(s.dur * 10) / 10), 'aria-label': 'Seconds for shot ' + (i + 1), onchange: e => { const v = Number(e.target.value); if (v > 0) { s.dur = Math.max(1, Math.min(60, v)); V.opts.secs[s.id] = s.dur; } else { delete V.opts.secs[s.id]; s.dur = s.auto; e.target.value = String(s.auto); } keepOpts(); tot(); } }), ' s'])])]);
+        box.append(cell); return pic;
+      });
+      $('vidStills').hidden = false; $('vidReset').hidden = false;
+      for (let i = 0; i < V.all.length && $('videoDlg').open; i++) { st.textContent = `Drawing shot ${i + 1} of ${V.all.length}…`; await new Promise(r => setTimeout(r, 0)); try { const c = await still(V.all[i], 960, 540); c.addEventListener('click', () => c.classList.toggle('big')); c.title = 'Click to enlarge'; cells[i].append(c); } catch (e) { console.error(e); cells[i].append(el('span', { text: 'This shot could not be drawn: ' + e.message })); } }
+      tot(); Moor3D.setCam(cam); try { drawPlan(); } catch (e) {} Moor3D.animate(viewMode === '3d' && !reduceMotion);
+    } catch (e) { console.error(e); st.textContent = 'The shots could not be laid out: ' + e.message; } finally { V.busy = false; }
+  }
+  // the stills of the shots that are in, at full size, as one zip file
+  async function saveStills() {
+    const st = $('vidState'); if (V.busy || !V.all) return; V.busy = true;
+    try {
+      const [w, h] = String(V.opts.size).split('x').map(Number), use = V.all.filter(s => s.use), files = [], cam = Moor3D.getCam(); Moor3D.animate(false);
+      for (let i = 0; i < use.length; i++) { st.textContent = `Saving picture ${i + 1} of ${use.length}…`; await new Promise(r => setTimeout(r, 0)); const c = await still(use[i], w, h, h <= 1440 ? 1.5 : 1), b = await new Promise(r => c.toBlob(r, 'image/png')); files.push({ name: `${String(i + 1).padStart(2, '0')} ${(KIND[use[i].kind] || use[i].kind).replace(/[^\w ]+/g, '')}.png`, data: new Uint8Array(await b.arrayBuffer()) }); }
+      const z = MoorReport.zip(files); download(`${safeName()}-video-pictures.zip`, z, 'application/zip');
+      st.textContent = `${use.length} pictures were saved to your downloads.`; Moor3D.setCam(cam); try { drawPlan(); } catch (e) {} Moor3D.animate(viewMode === '3d' && !reduceMotion);
+    } catch (e) { console.error(e); st.textContent = 'The pictures could not be saved: ' + e.message; } finally { V.busy = false; }
+  }
+  // a short film of anything drawn by fn(t, ctx, w, h): made and saved the same way as the video
+  async function clip(name, seconds, fn, size) {
+    const [w, h] = String(size || '1920x1080').split('x').map(Number); FPS = 30;
+    const cfg = await encoderFor(w, h); if (!cfg) { showMsg('This browser cannot encode video. Use a current Chrome or Edge.'); return false; }
+    V.w = w; V.h = h; V.ss = 1; V.total = seconds; V.clipName = name; const stage = $('vidStage'); stage.width = w; stage.height = h; V.ctx = stage.getContext('2d');
+    V.clipFn = t => fn(t, V.ctx, w, h); V.saved = { cam: Moor3D.getCam(), viewMode }; Moor3D.animate(false); document.body.classList.add('vidmode'); V.rec = null; V.t = 0; V.paused = false; V.playing = true;
+    await renderFile(cfg); V.clipFn = null; V.clipName = ''; return true;
+  }
+  async function start(record) {
+    const st = $('vidState');
+    if (!Moor3D.available()) { st.textContent = 'The 3D view is not available in this browser, so a video cannot be made.'; return; }
+    if (!await ready(st)) return;
     const [w, h] = String(V.opts.size).split('x').map(Number);
-    V.w = w || 1280; V.h = h || 720; V.cache = new Map(); V.manual = V.opts.camera === 'manual'; V.userCam = null;
+    V.w = w || 1280; V.h = h || 720; V.ss = record && V.opts.sharp !== 'no' && V.h <= 1440 ? 1.5 : 1; FPS = Number(V.opts.fps) || 30; V.clipFn = null; V.clipName = '';
+    V.cache = new Map(); V.manual = V.opts.camera === 'manual'; V.userCam = null;
     if (P.berth.lat !== '' && P.berth.lat != null && P.berth.lon !== '' && P.berth.lon != null) await WorldMap.refine();
+    await loadLogo(); keepOpts();
     try { buildShots(); } catch (e) { console.error(e); st.textContent = 'The video could not be laid out: ' + e.message; return; }
     const stage = $('vidStage'); stage.width = V.w; stage.height = V.h; V.ctx = stage.getContext('2d');
     V.saved = { cam: Moor3D.getCam(), viewMode };
@@ -11883,7 +12329,7 @@ const Video = (() => {
       if (!mime || !stage.captureStream) { document.body.classList.remove('vidmode'); showMsg('This browser cannot record a canvas. Use a current Chrome, Edge or Firefox.'); return; }
       try { frame(0); } catch (e) { console.error(e); }
       const stream = stage.captureStream(30);
-      V.rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: V.h >= 1080 ? 12e6 : 7e6 });
+      V.rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: Math.round(Math.min(45e6, 3.5e6 + 4.4 * V.w * V.h)) });
       V.mime = mime;
       V.rec.ondataavailable = e => { if (e.data && e.data.size) V.chunks.push(e.data); };
       V.rec.start(1000);
@@ -11943,18 +12389,30 @@ const Video = (() => {
     if (!V.opts.client && P.report && P.report.client) V.opts.client = P.report.client;
     const grid = el('div', { class: 'fields' });
     const add = (label, node) => grid.append(el('div', { class: 'field' }, [el('label', { text: label }), el('div', { class: 'in' }, node)]));
-    const sel = (key, options) => el('select', { onchange: e => { V.opts[key] = e.target.value; } }, options.map(([v, l]) => el('option', { value: v, selected: String(V.opts[key]) === String(v) }, l)));
+    const sel = (key, options) => el('select', { onchange: e => { V.opts[key] = e.target.value; keepOpts(); if (!$('vidBoard').hidden) { $('vidBoard').hidden = true; $('vidStills').hidden = true; $('vidReset').hidden = true; $('vidState').textContent = 'The choices have changed. Show the shots again to see them.'; } } }, options.map(([v, l]) => el('option', { value: v, selected: String(V.opts[key]) === String(v) }, l)));
     add('Title on the video', el('input', { type: 'text', value: V.opts.title, oninput: e => { V.opts.title = e.target.value; } }));
     add('Client (optional)', el('input', { type: 'text', value: V.opts.client, oninput: e => { V.opts.client = e.target.value; } }));
-    add('What to show', sel('mode', [['detailed', 'Detailed: every vessel and every scenario'], ['summary', 'Summary: largest and smallest vessel, part-built stage, governing results']]));
+    add('What to show', sel('mode', [['detailed', 'Detailed: every vessel and every scenario'], ['summary', 'Summary: the governing vessels and results']]));
+    const names = [...new Set(scenarioJobs().map(j => j.vessel))]; if (V.opts.vessel && !names.includes(V.opts.vessel)) V.opts.vessel = '';
+    if (names.length > 1) add('Vessels', sel('vessel', [['', 'All of them'], ...names.map(n => [n, 'Only ' + n])]));
     add('Length, about', sel('minutes', [['auto', 'As long as it needs'], ['1', '1 minute'], ['2', '2 minutes'], ['3', '3 minutes'], ['4', '4 minutes'], ['5', '5 minutes'], ['8', '8 minutes']]));
-    add('Picture size', sel('size', [['1280x720', '1280 × 720 (HD)'], ['1920x1080', '1920 × 1080 (Full HD)']]));
+    add('Pace', sel('pace', [['0.8', 'Slower'], ['1', 'Normal'], ['1.25', 'Quicker'], ['1.5', 'Quick']]));
+    add('Light and weather', sel('look', [['weather', 'As the case: clear, overcast or storm'], ['day', 'Clear day'], ['evening', 'Evening'], ['overcast', 'Overcast'], ['storm', 'Storm'], ['night', 'Night, berth lit']]));
+    add('Load cases seen from', sel('caseFrom', [['sea', 'The sea side'], ['quay', 'The quay side'], ['above', 'Above']]));
+    add('Words on the picture', sel('words', [['full', 'Full: values and a sentence on each shot'], ['short', 'Short: values only']]));
     add('Camera', sel('camera', [['auto', 'Automatic: it flies between the views'], ['manual', 'I move it myself while it plays']]));
+    add('Picture size', sel('size', [['1280x720', '1280 × 720 (HD)'], ['1920x1080', '1920 × 1080 (Full HD)'], ['2560x1440', '2560 × 1440'], ['3840x2160', '3840 × 2160 (4K)']]));
+    add('Edges', sel('sharp', [['yes', 'Smooth (takes longer)'], ['no', 'Standard']]));
+    add('Frames a second', sel('fps', [['24', '24'], ['30', '30'], ['60', '60']]));
     add('File', sel('format', [['auto', 'MP4'], ['webm', 'WebM']]));
+    const pic = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/svg+xml,image/webp', 'aria-label': 'Logo file', onchange: e => { const q = e.target.files[0]; if (!q) return; if (q.size > 1.5e6) { $('vidState').textContent = 'That logo is over 1.5 MB. Choose a smaller picture.'; e.target.value = ''; return; } const r = new FileReader(); r.onload = () => { V.opts.logo = String(r.result); keepOpts(); clear.hidden = false; }; r.readAsDataURL(q); } });
+    const clear = el('button', { hidden: !V.opts.logo, onclick: () => { V.opts.logo = ''; pic.value = ''; clear.hidden = true; keepOpts(); } }, 'Remove logo');
+    grid.append(el('div', { class: 'field' }, [el('label', { text: 'Logo, top right (optional)' }), el('div', { class: 'in' }, [pic, clear])]));
     f.append(grid);
     const jobs = scenarioJobs();
-    $('vidNote').textContent = `The video opens on the berth, then takes each vessel in turn: berthing on the fenders, its scenarios at their governing case with the line loads on screen, a close-up of its most squeezed fender and most loaded bollard, and the movement from above. It ends on a table of every result. There ${jobs.length === 1 ? 'is 1 run' : 'are ' + jobs.length + ' runs'}; where they do not all fit the length chosen, the most demanding scenario of each vessel is kept and the rest appear in the closing table, so choose a longer video to see more of them. `
-      + 'Download video makes the file by itself, frame by frame, shows how far it is and saves it when it is done. If you move the camera yourself or choose WebM, or this browser cannot encode video, it is recorded while it plays instead, which takes as long as the video is, with this tab kept in front. Moving the camera yourself: drag to orbit, Shift-drag to pan, scroll to zoom, keys 1 to 6 for set views. Space pauses, the arrow keys skip a shot, Esc stops.';
+    $('vidNote').textContent = `Show the shots draws one picture of every shot, so you can leave shots out, set their time and save the pictures before any video is made. Download video then makes the file by itself and saves it. There ${jobs.length === 1 ? 'is 1 run' : 'are ' + jobs.length + ' runs'} to draw from. `
+      + 'If you move the camera yourself or choose WebM, it is recorded while it plays, with this tab kept in front: drag to orbit, Shift-drag to pan, scroll to zoom, keys 1 to 6 for set views, Space to pause, the arrow keys to skip a shot, Esc to stop.';
+    ['vidBoard', 'vidStills', 'vidReset'].forEach(id => { $(id).hidden = true; });
     $('vidState').textContent = SCN && !SCN.part && !scnStale() ? 'The scenarios have been run.' : 'The scenarios will be run first.';
     if (!dlg.open) dlg.showModal();
   }
@@ -11962,9 +12420,12 @@ const Video = (() => {
     wireStage();
     $('vidRecord').addEventListener('click', () => start(true));
     $('vidPreview').addEventListener('click', () => start(false));
+    $('vidShow').addEventListener('click', storyboard);
+    $('vidStills').addEventListener('click', saveStills);
+    $('vidReset').addEventListener('click', () => { V.opts.skip = {}; V.opts.secs = {}; keepOpts(); storyboard(); });
     $('vidClose').addEventListener('click', () => $('videoDlg').close());
   }
-  return { open: openDialog, init, start, stop: () => finish(false), state: V };
+  return { open: openDialog, init, start, storyboard, saveStills, clip, rain: (x, t, w, h) => { V.w = w; V.h = h; rain(x, t); }, stop: () => finish(false), state: V };
 })();
 
 /* ---------- report ---------- */
@@ -11991,7 +12452,8 @@ function captureView(kind, runIdx, caseIdx) {
     if (kind === 'plan') img = snap2jpeg($('planCanvas'));
     else if (geom && Moor3D.available()) {
       if (render3DView(geom.sc, { width: 1500, height: 860, time: 2.5 })) {
-        Moor3D.preset('default');
+        Moor3D.preset(['quay', 'top', 'side', 'top line'].includes(P.report && P.report.view3d) ? P.report.view3d : 'default', true);
+        if (P.report && P.report.view3d === 'mine') Moor3D.setCam(saved.cam);
         Moor3D.render(null, { width: 1500, height: 860, time: 2.5 });
         const base = $('c3d'), ov = $('o3d');
         const c2 = document.createElement('canvas'); c2.width = base.width; c2.height = base.height;
@@ -12367,6 +12829,8 @@ function openReportDialog() {
   [['inputs', 'Input data'], ['figures', 'Plan and 3D figures'], ['results', 'Results'], ['cases', 'Case-by-case table'], ['scenarios', 'Scenarios (when they have been run)'], ['fender', 'Fender design'], ['method', 'Method and assumptions']].forEach(([k, label]) => {
     inc.append(el('label', { class: 'chk' }, [el('input', { type: 'checkbox', checked: RM.inc[k], onchange: e => { RM.inc[k] = e.target.checked; persist(); } }), ' ' + label]));
   });
+  inc.append(el('label', { class: 'chk' }, ['3D figure seen from ', el('select', { onchange: e => { if (e.target.value) RM.view3d = e.target.value; else delete RM.view3d; persist(); } },
+    [['', 'the sea side'], ['quay', 'the quay'], ['top', 'above'], ['side', 'the side'], ['top line', 'the most loaded line'], ['mine', 'where I left the 3D view']].map(([v, l]) => el('option', { value: v, selected: (RM.view3d || '') === v }, l)))]));
   if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
 }
 function exportReport(kind) {
@@ -13388,6 +13852,7 @@ function init() {
   Moor3D.init($('c3d'), $('o3d'));
   document.querySelectorAll('#viewTabs button').forEach(b => b.addEventListener('click', () => setViewMode(b.dataset.v)));
   document.querySelectorAll('#presets button').forEach(b => b.addEventListener('click', () => Moor3D.preset(b.dataset.p)));
+  wireView3D();
   $('btnReport').addEventListener('click', openReportDialog);
   $('repDocx').addEventListener('click', () => exportReport('docx'));
   $('repPdf').addEventListener('click', () => exportReport('pdf'));

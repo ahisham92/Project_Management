@@ -1054,12 +1054,13 @@ def test_fixing_as_you_go_costs_less_and_lasts_longer(app, signed_in, demo):
         elements = query("SELECT * FROM marine_elements WHERE asset_id = ?", (asset_id,))
         both = marine_life.compare(asset, elements)
     nothing, fixing = both["nothing"]["totals"], both["fix"]["totals"]
-    # Left alone, nothing is mended: the only spend is a new quay once the berth is lost.
-    assert nothing["fixes"] == 0 and nothing["spend"] == nothing["rebuild_cost"]
+    # Left alone, nothing is mended: the only spend is a new quay once the berth is lost, and the dredging.
+    assert nothing["fixes"] == 0
+    assert nothing["spend"] == pytest.approx(nothing["rebuild_cost"] + nothing["dredge_cost"] + nothing["survey_cost"], abs=2)
     if nothing["condemned_year"] is not None:
-        assert nothing["rebuilds"] == 1 and nothing["rebuild_cost"] > 0
-    # Fixing as you go dredges the berth pocket; left alone it silts up.
-    assert fixing["dredges"] > 0 and fixing["dredge_cost"] > 0 and nothing["dredges"] == 0 and nothing["silt"] > 1
+        assert nothing["rebuilds"] >= 1 and nothing["rebuild_cost"] > 0
+    # Every way of looking after the berth dredges the pocket: MarineTwin is not credited with dredging.
+    assert fixing["dredges"] > 0 and fixing["dredge_cost"] > 0 and nothing["dredges"] > 0
     assert fixing["fixes"] > 0 and fixing["spend"] > 0
     assert fixing["cost_moves"] < nothing["cost_moves"] and both["saved_moves"] > 0
     assert fixing["service_life"] > both["fix"]["life"]

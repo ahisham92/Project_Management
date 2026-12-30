@@ -742,7 +742,8 @@ export async function startLife(ctx) {
     const { i, row, w } = at(simM);
     if (!row) return;
     const factor = row[1];
-    const condemned = run.totals.condemned_year !== null && i >= Math.round(run.totals.condemned_year * 12);
+    // Out of service while the new quay is built, then back at work.
+    const condemned = run.events.some((e) => e.kind === 'condemned' && i >= e.m && i < e.m + run.totals.rebuild_months);
     const stormy = w && w.storm > 0 && (simM % 1) < Math.min(w.storm_days / 30, 1);
     player.pace = playing ? 1 + 3 * factor : 0;
     player.working = factor > 0.05 && !condemned && !stormy;
@@ -861,7 +862,7 @@ export async function startLife(ctx) {
       for (const e of run.events) {
         if (e.m !== i || e.bannered === run) continue;
         e.bannered = run;
-        if (e.kind === 'condemned') say('BERTH OUT OF SERVICE: the front wall is no longer safe', '#ff5252');
+        if (e.kind === 'condemned') say(e.reason === 'idle' ? 'BERTH OUT OF SERVICE: it hardly works, so it is rebuilt' : 'BERTH OUT OF SERVICE: the front wall is no longer safe', '#ff5252');
         else if (e.kind === 'fix' && policy !== 'game') say(e.text.split('. Paid')[0] + ` · ${money(e.cost)}`, '#81c784');
         else if (e.kind === 'critical' && policy === 'nothing') say(e.text.split('. ')[0], '#ff7043');
         else if (e.kind === 'weather') say('Great storm: berth stopped', '#90caf9');

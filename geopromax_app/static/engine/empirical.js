@@ -7,6 +7,7 @@
 import { initialStress, layerTops } from "./settlement.js";
 import { grossPressure, foundingDepth } from "./stress.js";
 import { bearingShape } from "./bearing.js";
+import { under } from "./ground.js";
 
 const num = (v) => (Number.isFinite(+v) ? +v : 0);
 const FOR = new Set(["pad", "strip", "rect", "building", "circle"]);
@@ -22,6 +23,7 @@ function between(layers, from, to) {
  * 2.5·qc under a square and 3.5·qc under a long strip, in between by L/B.
  */
 export function schmertmann(project, l, t) {
+  project = under(project, l);
   const layers = project.layers || [], shape = bearingShape(l), Df = foundingDepth(l), wt = num(project.waterTable);
   const { B, L } = shape, k = Math.min(1, Math.max(0, (L / B - 1) / 9));
   const depth = (2 + 2 * k) * B, zp = (0.5 + 0.5 * k) * B, I0 = 0.1 + 0.1 * k;
@@ -48,6 +50,7 @@ export function schmertmann(project, l, t) {
  * of the compressibility below it.
  */
 export function burlandBurbidge(project, l, t) {
+  project = under(project, l);
   const layers = project.layers || [], { B, L } = bearingShape(l), Df = foundingDepth(l), wt = num(project.waterTable);
   const at = initialStress(layers, wt, Df), q = grossPressure(l) - at.u, zi = B < 3 ? B : B ** 0.75;
   if (!(q > 0)) return { why: "the water lifts more than it weighs" };

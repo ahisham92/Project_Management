@@ -2,7 +2,8 @@
 // from these, in the browser.
 
 import { parsePoints, equivalentRaft, grossPressure, appliedPressure, loadForce, outline, foundingDepth } from "./stress.js";
-import { initialStress, removedAt, waterSteps } from "./settlement.js";
+import { overburdenOf, removedAt, waterSteps } from "./settlement.js";
+import { under, thicknessAt } from "./ground.js";
 import { columnShare } from "./improve.js";
 
 const CLAY = (name, gamma, gammaSat, E, nu, Cc, Cr, e0, OCR, cv, Ca) => ({ name, gamma, gammaSat, E, nu, consolidating: true, Cc, Cr, e0, OCR, cv, Ca });
@@ -63,7 +64,7 @@ export const PRESET_KEYS = Object.keys(PRESETS);
 const DRAINS = { on: false, spacing: 1.5, pattern: "tri", dw: 0.066, ch: 3 };
 const COLUMNS = { on: false, spacing: 2, pattern: "tri", dia: 0.8, phi: 40, E: 100, drain: true, ch: 3 };
 const COLLAPSE = { on: false, strain: 5, at: 200, t: 1 };
-const LAYER_DEFAULTS = { stiffness: "linear", mj: 200, j: 0.5, N: null, qc: null, phi: 0, c: 0, su: 0, Einc: 0, model: "cc", mv: 0.3, Cc: 0.3, Cr: 0.05, e0: 1.0, OCR: 1, POP: 0, cv: 2, Ca: 0.01, drainage: "double" };
+const LAYER_DEFAULTS = { stiffness: "linear", mj: 200, j: 0.5, N: null, qc: null, FC: 5, phi: 0, c: 0, su: 0, Einc: 0, model: "cc", mv: 0.3, Cc: 0.3, Cr: 0.05, e0: 1.0, OCR: 1, POP: 0, cv: 2, Ca: 0.01, drainage: "double" };
 
 export function layerFrom(key, thickness = 3) {
   const p = PRESETS[key] || PRESETS.sand;
@@ -197,6 +198,18 @@ export const TEMPLATES = {
     layers: [{ ...layerFrom("siltySand", 3), N: 14, qc: 6 }, { ...layerFrom("sand", 6), N: 22, qc: 11 }, { ...layerFrom("denseSand", 8), N: 40, qc: 20 }],
     loads: padGrid({ nx: 3, ny: 3, sx: 7, sy: 7, B: 2.5, P: 1200, Df: 1.2 }),
   },
+  boreholes: {
+    // the clay thickens across the site, so a raft of even load still leans
+    name: "Raft over sloping clay, from boreholes", waterTable: 2, limits: limitsFor("frame-raft"),
+    boreholes: [{ name: "BH1", x: -20, y: -14 }, { name: "BH2", x: 20, y: -14 }, { name: "BH3", x: 20, y: 14 }, { name: "BH4", x: -20, y: 14 }],
+    layers: [{ ...layerFrom("fill", 1.5), bh: [1.5, 1.5, 2, 1.5] }, { ...layerFrom("stiffClay", 6), bh: [3, 8, 9, 4] }, { ...layerFrom("denseSand", 10), bh: [12.5, 7.5, 6, 11.5] }],
+    loads: [loadFrom("building", { name: "Office building", B: 24, L: 16, storeys: 5, Df: 1.5, net: true, rigid: true })],
+  },
+  quake: {
+    name: "Footings on sand in an earthquake", waterTable: 2.5, limits: limitsFor("frame-pads"), quake: { on: true, M: 7, amax: 0.2, fs: 1.25, wt: null, cfc: 0 },
+    layers: [{ ...layerFrom("fill", 1.5), N: 20 }, { ...layerFrom("sand", 3), N: 10, FC: 8 }, { ...layerFrom("denseSand", 12), N: 38 }],
+    loads: padGrid({ nx: 3, ny: 3, sx: 7, sy: 7, B: 2.5, P: 900, Df: 1.2 }),
+  },
   blank: {
     name: "New settlement project", waterTable: 2, limits: limitsFor("frame-pads"),
     layers: [layerFrom("sand", 3), layerFrom("stiffClay", 5), layerFrom("denseSand", 6)],
@@ -208,6 +221,10 @@ export const DEFAULTS = {
   type: "settlement",
   method: "boussinesq",
   subLayers: null, // null: refine until the answer converges
+  boreholes: [],   // { name, x, y }; each layer keeps its thickness at them in `bh`, in the same order
+  cpts: [],        // cone tests: { name, x, y, corrected, rows: [[depth m, qc MPa, fs kPa, u2 kPa]] }
+  // earthquake: magnitude, peak ground acceleration (g), safety asked for, its own water table (null: as given), fines fitting
+  quake: { on: false, M: 7.5, amax: 0.2, fs: 1.25, wt: null, cfc: 0 },
   water: [],       // later changes of the water level: { t, depth }
   t: 1,            // years: the time the plan and the cards show
   life: 50,        // years: design life, the right-hand end of the time axis
@@ -234,6 +251,12 @@ function tidy(o, list) {
 }
 const items = (a) => (Array.isArray(a) ? a.filter((o) => o && typeof o === "object") : []);
 
+/** Every layer with one thickness, or a blank, for every borehole. */
+export function fitHoles(p) {
+  for (const l of p.layers) l.bh = p.boreholes.map((_, i) => { const v = Array.isArray(l.bh) ? l.bh[i] : null; return v !== null && v !== undefined && v !== "" && Number.isFinite(+v) ? +v : null; });
+  return p;
+}
+
 /** A project with every field it needs, from whatever was saved. */
 export function complete(p = {}) {
   const tpl = TEMPLATES[p.template] || TEMPLATES.embankment;
@@ -247,14 +270,19 @@ export function complete(p = {}) {
   out.safe = { ...clone(DEFAULTS.safe), ...(out.safe || {}) };
   // a layer saved before strengths existed takes them from the typical soil it started from
   const strength = (l) => (l.phi === undefined && l.su === undefined && STRENGTH[l.preset] ? { phi: STRENGTH[l.preset][0], c: STRENGTH[l.preset][1], su: STRENGTH[l.preset][2] } : {});
-  out.layers = items(out.layers).map((l) => ({ ...LAYER_DEFAULTS, ...strength(l), ...tidy(l), drains: { ...DRAINS, ...tidy(l.drains || {}) }, columns: { ...COLUMNS, ...tidy(l.columns || {}) }, collapse: { ...COLLAPSE, ...tidy(l.collapse || {}) } }));
+  out.layers = items(out.layers).map((l) => ({ ...LAYER_DEFAULTS, ...strength(l), ...tidy(l, "bh"), drains: { ...DRAINS, ...tidy(l.drains || {}) }, columns: { ...COLUMNS, ...tidy(l.columns || {}) }, collapse: { ...COLLAPSE, ...tidy(l.collapse || {}) } }));
   out.water = items(p.water).map((w) => tidy(w));
   out.loads = items(out.loads).map((l) => ({ ...loadFrom(l.type || "rect"), ...tidy(l, "cells") }));
+  out.boreholes = items(out.boreholes).map((h) => ({ name: "", x: 0, y: 0, ...tidy(h) }));
+  fitHoles(out);
+  out.quake = { ...DEFAULTS.quake, ...tidy(out.quake || {}) };
+  out.cpts = items(p.cpts).map((c) => ({ name: "CPT", x: 0, y: 0, ...tidy(c, "rows"), rows: (Array.isArray(c.rows) ? c.rows : []).filter((r) => Array.isArray(r) && r.length >= 3 && r.every(Number.isFinite)) })).filter((c) => c.rows.length > 4);
   if (!out.name) out.name = tpl.name;
   return out;
 }
 
-export const depthOf = (p) => (p.layers || []).reduce((a, l) => a + (+l.thickness || 0), 0);
+/** How deep the soil is described: at the deepest borehole, when there are any. */
+export const depthOf = (p) => ((p.boreholes || []).length ? Math.max(...p.boreholes.map((_, i) => (p.layers || []).reduce((a, l) => a + thicknessAt(l, i), 0))) : (p.layers || []).reduce((a, l) => a + (+l.thickness || 0), 0));
 
 /** A line that says what a load is, for tables and the report. */
 export function describeLoad(l) {
@@ -300,7 +328,7 @@ export function checks(p) {
   if (!p.loads.some((l) => l.on !== false)) out.push({ level: "warning", text: "There are no loads switched on, so nothing settles." });
   p.layers.forEach((l, i) => {
     const n = l.name || `Layer ${i + 1}`;
-    if (!(+l.thickness > 0)) out.push({ level: "critical", text: `${n}: the thickness must be more than zero.` });
+    if (p.boreholes?.length ? !p.boreholes.some((_, b) => thicknessAt(l, b) > 0) : !(+l.thickness > 0)) out.push({ level: "critical", text: `${n}: the thickness must be more than zero.` });
     if (!(+l.gamma > 0) || !(+l.gammaSat > 0)) out.push({ level: "critical", text: `${n}: the unit weights must be more than zero.` });
     else if (!(+l.gammaSat >= +l.gamma)) out.push({ level: "warning", text: `${n}: the saturated unit weight is lower than the unit weight above the water table.` });
     if (+l.gammaSat > 0 && +l.gammaSat <= 9.81) out.push({ level: "warning", text: `${n}: the saturated unit weight is no more than water's, so the soil would float.` });
@@ -342,10 +370,13 @@ export function checks(p) {
     const other = p.loads.filter((l) => l.on !== false && !["pad", "strip", "rect", "building", "circle", "pilegroup"].includes(l.type)).map((l) => l.name);
     if (other.length) out.push({ level: "warning", text: `The 2 to 1 rule is for rectangles and circles. ${other.slice(0, 3).join(", ")} ${other.length > 1 ? "are" : "is"} worked out with Boussinesq instead.` });
   }
-  const ob = (z) => initialStress(p.layers, +p.waterTable || 0, z).total;
+  const ob = overburdenOf(p), holes = p.boreholes || [];
+  if (holes.length === 1) out.push({ level: "info", text: "With one borehole the soil is the same everywhere. Add a second one for the layers to slope." });
+  if (holes.length) out.push({ level: "info", text: "Layer thicknesses come from the boreholes: in between they follow flat planes, and past the outermost boreholes they stay as at the edge. The ground is taken as level." });
+  holes.forEach((h, i) => { const o = holes.findIndex((q, k) => k < i && Math.hypot(q.x - h.x, q.y - h.y) < 1e-6); if (o >= 0) out.push({ level: "warning", text: `${h.name || `Borehole ${i + 1}`} stands where ${holes[o].name || `borehole ${o + 1}`} does, so only the first of them counts.` }); });
   p.loads.forEach((l, i) => {
     if (l.on === false) return;
-    const n = l.name || `Load ${i + 1}`;
+    const n = l.name || `Load ${i + 1}`, D = holes.length ? under(p, l).layers.reduce((a, x) => a + x.thickness, 0) : depthOf(p);
     if (l.type === "polygon" && parsePoints(l.pts).length < 3) out.push({ level: "critical", text: `${n}: a shape needs at least three corners, one "x, y" per line.` });
     if (l.type === "field" && !(l.cells || []).length) out.push({ level: "critical", text: `${n}: no soil pressures have been brought in from SAFE yet.` });
     if (l.type === "ring" && !(+l.Ri < +l.R)) out.push({ level: "critical", text: `${n}: the inner radius must be smaller than the outer radius.` });

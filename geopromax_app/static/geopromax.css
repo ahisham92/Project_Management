@@ -563,7 +563,9 @@ svg.chart.tall { max-width: 640px; }
 .kpi.main.bad { border-color: var(--critical); box-shadow: 0 0 0 1px var(--critical) inset; }
 .gridform { border: 1px dashed var(--border); border-radius: 10px; padding: 6px 10px; background: var(--raised); }
 .gridform > summary { cursor: pointer; font-size: 0.8125rem; font-weight: 600; color: var(--ink-2); padding: 2px 0; }
-.gridform[open] { display: grid; gap: 8px; padding-bottom: 10px; }
+.gridform[open] { padding-bottom: 10px; }
+.gridform > :not(summary) { margin-top: 8px; }
+table.tight td:first-child { min-width: 96px; }
 .gridform .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; align-items: end; }
 .gridform .two .f { grid-template-columns: minmax(0, 1fr); gap: 3px; }
 .checks .bad-text { color: var(--critical); font-weight: 600; }

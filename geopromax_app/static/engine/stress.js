@@ -155,10 +155,10 @@ export function foundingDepth(l) {
 }
 
 /** The pressure that reaches the soil: gross, or net of the soil dug out
- *  (`overburden(z)` is the total vertical stress at depth z). */
+ *  (`overburden(z, load)` is the total vertical stress at depth z under it). */
 export function appliedPressure(l, overburden) {
   const q = grossPressure(l);
-  if (l.net && overburden && l.type !== "embankment" && l.type !== "pilegroup") return q - overburden(foundingDepth(l));
+  if (l.net && overburden && l.type !== "embankment" && l.type !== "pilegroup") return q - overburden(foundingDepth(l), l);
   return q;
 }
 
@@ -257,7 +257,7 @@ export function loadToRects(l, overburden) {
   const q = appliedPressure(l, overburden), zf = foundingDepth(l);
   if (l.type === "field") {
     // every cell carries its own pressure; net pressure takes the same soil off each
-    const h = num(l.size) / 2, off = l.net && overburden ? overburden(zf) : 0;
+    const h = num(l.size) / 2, off = l.net && overburden ? overburden(zf, l) : 0;
     for (const [x, y, p] of fieldCells(l)) if (h > 0 && p - off) out.push({ x1: x - h, x2: x + h, y1: y - h, y2: y + h, q: p - off, zf });
   } else if (l.type === "circle") {
     circleRects(num(l.x), num(l.y), num(l.R), q, zf, out);

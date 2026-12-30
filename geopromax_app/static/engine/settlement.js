@@ -10,6 +10,7 @@
 // got to by then: it swells along Cr, and it remembers the most it has carried.
 
 import { buildRects, deltaSigma, checkPoints, foundingDepth, outline, insidePolygon } from "./stress.js";
+import { profileAt, under } from "./ground.js";
 import { columnFactor, janbuStrain, janbuModulus, collapseStrain } from "./improve.js";
 
 export const GAMMA_W = 9.81;
@@ -131,10 +132,12 @@ export const waterSteps = (project) => (project.water || []).filter((w) => num(w
 export const waterAt = (project, t) => waterSteps(project).reduce((d, w) => (w.t <= t ? w.depth : d), Math.max(0, num(project.waterTable)));
 const wettings = (layers) => layers.filter((l) => l.collapse && l.collapse.on).map((l) => Math.max(0, num(l.collapse.t)));
 
+/** Total vertical stress at depth z under a load: (z, load) => kPa. */
+export const overburdenOf = (project) => (z, l) => initialStress((l ? under(project, l) : project).layers || [], Math.max(0, num(project.waterTable)), z).total;
+
 /** The stages with their rectangles, ready for computePoint. */
 export function prepare(project) {
-  const layers = project.layers || [], wt = Math.max(0, num(project.waterTable));
-  const overburden = (z) => initialStress(layers, wt, z).total;
+  const layers = project.layers || [], wt = Math.max(0, num(project.waterTable)), overburden = overburdenOf(project);
   let before = [], water = wt;
   return stagesOf(project.loads, [...waterSteps(project).map((w) => w.t), ...wettings(layers)]).map((s, i) => {
     // what this stage adds to the one before, and what it takes away
@@ -173,7 +176,7 @@ function stressAt(l, a, e) {
  * stage, and `at(t)` for the settlement at any time.
  */
 export function computePoint(project, px, py, opts = {}) {
-  const layers = project.layers || [];
+  const layers = profileAt(project, px, py);
   const method = project.method || "boussinesq";
   const wt = Math.max(0, num(project.waterTable));
   const nSub = Math.max(1, Math.round(num(opts.subLayers) || num(project.subLayers) || 10));
@@ -358,14 +361,15 @@ export const gridSubLayers = (project, found) => Math.max(4, Math.min(num(projec
 export function stressSection(project, along, at, a1, a2, depth, nx = 61, nz = 41) {
   const stages = prepare(project), rects = (stages.filter((g) => g.rects.length).at(-1) || stages.at(-1)).rects;
   const method = project.method || "boussinesq";
-  const layers = project.layers || [], tops = layerTops(layers);
-  const nuAt = (z) => { let nu = 0.3; layers.forEach((l, i) => { if (z >= tops[i]) nu = +l.nu || 0; }); return nu; };
+  // Poisson's ratio at each point: the layer it is in, where the section passes
+  const columns = Array.from({ length: nx }, (_, i) => { const u = a1 + ((a2 - a1) * i) / (nx - 1), layers = along === "y" ? profileAt(project, at, u) : profileAt(project, u, at); return { layers, tops: layerTops(layers) }; });
+  const nuAt = (z, i) => { const { layers, tops } = columns[i]; let nu = 0.3; layers.forEach((l, k) => { if (z >= tops[k] && +l.thickness > 0) nu = +l.nu || 0; }); return nu; };
   const values = new Float64Array(nx * nz);
   for (let k = 0; k < nz; k++) {
     const z = Math.max(0.02, (depth * k) / (nz - 1));
     for (let i = 0; i < nx; i++) {
       const u = a1 + ((a2 - a1) * i) / (nx - 1);
-      values[k * nx + i] = along === "y" ? deltaSigma(rects, at, u, z, method, nuAt(z)) : deltaSigma(rects, u, at, z, method, nuAt(z));
+      values[k * nx + i] = along === "y" ? deltaSigma(rects, at, u, z, method, nuAt(z, i)) : deltaSigma(rects, u, at, z, method, nuAt(z, i));
     }
   }
   return { nx, nz, x1: a1, x2: a2, depth, values };

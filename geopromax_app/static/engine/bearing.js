@@ -20,6 +20,7 @@
 // Units: m, kPa, kN.
 
 import { initialStress, layerTops, layerDegree, removedAt, waterSteps } from "./settlement.js";
+import { under } from "./ground.js";
 import { grossPressure, foundingDepth, footprintArea, outline, loadCentre, insidePolygon } from "./stress.js";
 
 const num = (v) => (Number.isFinite(+v) ? +v : 0);
@@ -88,6 +89,7 @@ export function loadsBelow(project, l) {
  * fos is Infinity when the foundation weighs no more than the soil dug out.
  */
 export function bearingCheck(project, l) {
+  project = under(project, l);
   const layers = project.layers || [], wt = highWater(project);
   const shape = bearingShape(l);
   if (l.type === "pilegroup") return pileCheck(project, l);
@@ -97,8 +99,8 @@ export function bearingCheck(project, l) {
   const Df = foundingDepth(l);
   if (Df >= D) return { checked: false, why: "it is founded below the soil profile" };
   const st = (z) => initialStress(layers, wt, Math.min(z, D));
-  const under = loadsBelow(project, l);
-  const applied = grossPressure(l) + under.reduce((a, o) => a + grossPressure(o), 0) - st(Df).total;
+  const below = loadsBelow(project, l);
+  const applied = grossPressure(l) + below.reduce((a, o) => a + grossPressure(o), 0) - st(Df).total;
   if (!(applied > 0)) return { checked: true, fos: Infinity, qult: 0, qnet: applied, mode: "compensated", layer: null, level: Df };
   let worst = null, unknown = false;
   layers.forEach((layer, i) => {
@@ -109,12 +111,12 @@ export function bearingCheck(project, l) {
     const q = st(level).eff, span = Math.max(1e-6, Math.min(B, D - level));
     const gamma = Math.max(0, (st(level + span).eff - q) / span);
     // strength gained under the loads already there, by the time this one goes on
-    const gain = layer.consolidating && num(layer.su) > 0 ? under.reduce((a, o) => a + 0.22 * layerDegree(layer, Math.max(0, num(l.t0) - num(o.t0))) * Math.max(0, grossPressure(o)), 0) : 0;
+    const gain = layer.consolidating && num(layer.su) > 0 ? below.reduce((a, o) => a + 0.22 * layerDegree(layer, Math.max(0, num(l.t0) - num(o.t0))) * Math.max(0, grossPressure(o)), 0) : 0;
     const u = netUltimate({ c: layer.c, phi: layer.phi, su: layer.consolidating && num(layer.su) > 0 ? num(layer.su) + gain : 0 }, B, L, level, q, gamma);
     if (!u) { unknown = true; return; }
     const qnet = (applied * shape.B * shape.L) / (B * L);
     const fos = u.qnet / qnet;
-    if (!worst || fos < worst.fos) worst = { checked: true, fos, qult: u.qnet, qnet, mode: u.mode, layer: layer.name, level, stacked: under.length, gain };
+    if (!worst || fos < worst.fos) worst = { checked: true, fos, qult: u.qnet, qnet, mode: u.mode, layer: layer.name, level, stacked: below.length, gain };
   });
   if (!worst) return { checked: false, why: unknown ? "the soil under it has no strength given" : "it is founded below the soil profile" };
   return { ...worst, partial: unknown };
@@ -192,6 +194,7 @@ export function pileCapacity(project, top, length, diameter, install = "bored") 
  * failing as one pier (in clay), whichever is less, against the load on the group.
  */
 export function pileCheck(project, l) {
+  project = under(project, l);
   const n = Math.max(1, Math.round(num(l.nPiles))), d = num(l.pileD), Lp = num(l.Lp), Df = Math.max(0, num(l.Df)), Q = num(l.Q);
   if (!(d > 0) || !(Lp > 0)) return { checked: false, why: "the piles have no diameter or length" };
   const one = pileCapacity(project, Df, Lp, d, l.install);

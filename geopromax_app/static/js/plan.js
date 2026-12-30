@@ -180,6 +180,23 @@ export function drawPlan(canvas, project, grid, opts = {}) {
     ctx.textAlign = "right"; ctx.fillText("A′", bx, by);
   }
 
+  // boreholes and cone tests
+  ctx.font = "600 10px system-ui, sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  const mark = (o, i, cone) => {
+    const x = F.X(+o.x || 0), y = F.Y(+o.y || 0), r = 5, label = o.name || `${cone ? "CPT" : "BH"}${i + 1}`;
+    if (x < F.ox || x > F.ox + F.w || y < F.oy || y > F.oy + F.h) return;
+    ctx.fillStyle = css("--surface"); ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    if (cone) { ctx.moveTo(x - r, y - r * 0.8); ctx.lineTo(x + r, y - r * 0.8); ctx.lineTo(x, y + r); ctx.closePath(); } else ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    if (!cone) { ctx.fillStyle = css("--ink"); ctx.beginPath(); ctx.moveTo(x, y); ctx.arc(x, y, r, 0, Math.PI / 2); ctx.closePath(); ctx.moveTo(x, y); ctx.arc(x, y, r, Math.PI, Math.PI * 1.5); ctx.closePath(); ctx.fill(); }
+    const w = ctx.measureText(label).width + 6;
+    ctx.fillStyle = css("--surface"); ctx.globalAlpha = 0.85; ctx.fillRect(x + 8, y - 7, w, 14); ctx.globalAlpha = 1;
+    ctx.fillStyle = css("--ink"); ctx.fillText(label, x + 11, y);
+  };
+  (project.boreholes || []).forEach((h, i) => mark(h, i, false));
+  (project.cpts || []).forEach((c, i) => mark(c, i, true));
+
   // query point
   if (opts.query) {
     const x = F.X(+opts.query.x), y = F.Y(+opts.query.y);

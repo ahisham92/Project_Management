@@ -4,6 +4,7 @@
 import { boussinesqCorner, westergaardCorner, buildRects, deltaSigma, equivalentRaft } from "./stress.js";
 import { factors, netUltimate, bearingCheck, pileCapacity, alphaClay } from "./bearing.js";
 import { priebe, columnFactor, janbuStrain } from "./improve.js";
+import { CONE, BLOWS, liquefactionAt, cleanSand, csr, rd } from "./liquefaction.js";
 import { schmertmann, burlandBurbidge } from "./empirical.js";
 import { degreeOfConsolidation, computePoint, computeConverged, settlementAt, radialDegree, layerDegree, foundationSummary } from "./settlement.js";
 
@@ -233,6 +234,24 @@ export function runChecks() {
     const dq = 182, Ip = 0.5 + 0.1 * Math.sqrt(dq / 36), area = (0.1 + Ip) / 2 + 1.5 * Ip;
     add("Sand tests", "Schmertmann, 2 m footing, qc = 10 MPa, after 10 years", "C1·C2·Δq·ΣIz·Δz / (2.5·qc)", ((1 - 9 / dq) * 1.4 * dq * area) / 25000, schmertmann(p, pad, 10).s, 2e-5, "m");
     add("Sand tests", "Burland and Burbidge, the same footing, N = 20, after 30 years", "(q' − ⅔σ'v0)·B^0.7·1.71/N^1.4·1.5", ((200 - 12) * 2 ** 0.7 * 1.71 * 1.5) / 20 ** 1.4 / 1000, burlandBurbidge(p, pad, 30).s, 1e-6, "m");
+  }
+  {
+    // clay 2 m thick at one borehole and 6 m at the other: 3 m a quarter of the way, Δσ = 50 kPa, mv = 0.4 m²/MN
+    const p = { waterTable: 0, subLayers: 4, boreholes: [{ x: 0, y: 0 }, { x: 20, y: 0 }], layers: [clay({ model: "mv", mv: 0.4, bh: [2, 6] })], loads: [wide(50)] };
+    add("Boreholes", "Clay 2 m thick at one borehole and 6 m at another, a quarter of the way", "mv·Δσ·3 m", (0.4 / 1000) * 50 * 3, computePoint(p, 5, 0).primary, 1e-6, "m");
+  }
+  {
+    // the SPT and the cone forms were fitted apart, and meet through relative density: Dr = √(N/46) = 0.478·q^0.264 − 1.063
+    const N = 14, q = ((Math.sqrt(N / 46) + 1.063) / 0.478) ** (1 / 0.264);
+    add("Liquefaction", "Resistance at the same density, cone against SPT (N1,60 = 14)", "Boulanger and Idriss (2014), their SPT curve", BLOWS.crr(N), CONE.crr(q), 0.012);
+    add("Liquefaction", "Limiting shear strain at the same density", "Idriss and Boulanger (2008), 1.859·(1.1 − √(N/46))³", 1.859 * (1.1 - Math.sqrt(N / 46)) ** 3, CONE.limit(q), 0.002);
+    // σ'v = 1 atm and M = 7.5: no corrections, so the safety factor is the curve over the stress ratio
+    const z = 5, sv = 90, se = 60;
+    add("Liquefaction", "Stress ratio at 5 m, 0.25 g, M 7.5", "0.65·(σv/σ'v)·a·rd", 0.65 * 1.5 * 0.25 * rd(z, 7.5), csr(z, sv, se, 0.25, 7.5), 1e-9);
+    const loose = { waterTable: 0, quake: { M: 7.5, amax: 0.5 }, layers: [{ name: "Sand", thickness: 4, gamma: 19, gammaSat: 19, N: 5, FC: 0, consolidating: false }] };
+    // far below a safety of 1 the shear strain is over 8%, so each slice strains by 1.5·exp(−0.369·√N1)·0.08
+    const hand = Array.from({ length: 16 }, (_, i) => { const s = Math.max(1, (19 - 9.81) * (i + 0.5) * 0.25); return 1.5 * Math.exp(-0.369 * Math.sqrt(cleanSand(BLOWS, 5, s, 0))) * 0.08 * 0.25; }).reduce((a, b) => a + b, 0);
+    add("Liquefaction", "4 m of very loose sand, strongly shaken", "Σ 1.5·exp(−0.369·√N1)·8%·Δz", hand, liquefactionAt(loose, 0, 0).s, 1e-6, "m");
   }
   return out;
 }

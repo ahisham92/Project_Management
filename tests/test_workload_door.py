@@ -124,8 +124,12 @@ def test_signed_in_here_is_signed_in_there(site, tmp_path):
     # The shared kit: kit.css between video.css and polish.css, kit.js between pocket.js and pick.js.
     assert body.index('href="video.css') < body.index('href="kit.css') < body.index('href="polish.css')
     assert body.index('src="pocket.js') < body.index('src="kit.js') < body.index('src="pick.js')
+    # Report a problem: fixit.js between kit.js and pick.js, fixit.css between kit.css and polish.css.
+    assert body.index('src="kit.js') < body.index('src="fixit.js') < body.index('src="pick.js')
+    assert body.index('href="kit.css') < body.index('href="fixit.css') < body.index('href="polish.css')
     for name in ("dates.js", "sheet.js", "subs.js", "sheet.css", "focus.js", "focus.css", "office3d.js",
-                 "video.js", "video.css", "pick.js", "polish.css", "kit.js", "kit.css"):
+                 "video.js", "video.css", "pick.js", "polish.css", "kit.js", "kit.css",
+                 "fixit.js", "fixit.css"):
         assert site.get(f"/workload/{name}").status_code == 200
     # The logo is served from under the mount too.
     assert site.get("/workload/logo.svg").status_code == 200
@@ -209,6 +213,8 @@ def test_access_is_given_to_somebody_who_signs_in_here(app, site, mounted):
     # The member page carries the shared kit too: kit.css after sheet.css, kit.js after pocket.js.
     assert page.index('href="sheet.css') < page.index('href="kit.css')
     assert page.index('src="pocket.js') < page.index('src="kit.js')
+    assert page.index('src="kit.js') < page.index('src="fixit.js')
+    assert page.index('href="kit.css') < page.index('href="fixit.css')
     # Their own figures and nothing else: the unit itself stays shut.
     assert osama.get("/workload/api/projects").status_code == 403
     assert osama.get("/workload/api/units").json["read_only"] is True
@@ -362,7 +368,12 @@ def test_bringing_in_a_first_upload_needs_a_sign_in(site):
                          ("PUT", "/workload/api/submissions/1/prep"),
                          ("POST", "/workload/api/planner/hours"),
                          ("GET", "/workload/api/plan-book"),
-                         ("GET", "/workload/api/video")):
+                         ("GET", "/workload/api/video"),
+                         ("GET", "/workload/api/problems"),
+                         ("POST", "/workload/api/problems"),
+                         ("GET", "/workload/api/problems/1"),
+                         ("PUT", "/workload/api/problems/1"),
+                         ("POST", "/workload/api/problems/1/notes")):
         answer = site.open(path, method=method, json=None if method == "GET" else {})
         assert answer.status_code == 401, (method, path)
         assert answer.json["error"] == "Sign in to use Selecao+."
@@ -389,3 +400,37 @@ def test_only_the_ahm_admin_changes_official_holidays(site, mounted):
     assert added.status_code == 200, text(added)
     undone = site.post("/workload/api/official-holidays/EG/2026-12-24/undo", json={})
     assert undone.status_code == 200, text(undone)
+
+
+def test_only_the_ahm_admin_reads_everyones_problem_reports(site, mounted):
+    """Anybody signed in can report a problem and see their own reports.
+    The AHM administrator reads everybody's and says where each stands."""
+    sign_in(site)
+    theirs = colleague(site, mounted)
+    sent = theirs.post("/workload/api/problems",
+                       json={"kind": "wrong", "impact": "slows", "what": "The made-up chart is blank."})
+    assert sent.status_code == 200, text(sent)
+    report = sent.json["report"]["id"]
+
+    own = theirs.get("/workload/api/problems")
+    assert own.status_code == 200, text(own)
+    assert own.json["can_read_all"] is False and "all" not in own.json
+    assert [r["id"] for r in own.json["mine"]] == [report]
+    refused = theirs.put(f"/workload/api/problems/{report}", json={"status": "done"})
+    assert refused.status_code == 403, text(refused)
+    assert "administrator" in refused.json["error"]
+
+    every = site.get("/workload/api/problems")
+    assert every.status_code == 200, text(every)
+    assert every.json["can_read_all"] is True
+    assert report in [r["id"] for r in every.json["all"]]
+    assert site.get(f"/workload/api/problems/{report}").status_code == 200
+    noted = site.post(f"/workload/api/problems/{report}/notes", json={"text": "Which tab?"})
+    assert noted.status_code == 200, text(noted)
+    looked = site.put(f"/workload/api/problems/{report}", json={"status": "looking"})
+    assert looked.status_code == 200, text(looked)
+
+    # The administrator's own report stays out of the colleague's sight.
+    mine = site.post("/workload/api/problems", json={"kind": "idea", "what": "A made-up idea."})
+    assert mine.status_code == 200, text(mine)
+    assert theirs.get(f"/workload/api/problems/{mine.json['report']['id']}").status_code == 404

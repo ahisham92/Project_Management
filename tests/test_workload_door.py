@@ -127,9 +127,12 @@ def test_signed_in_here_is_signed_in_there(site, tmp_path):
     # Report a problem: fixit.js between kit.js and pick.js, fixit.css between kit.css and polish.css.
     assert body.index('src="kit.js') < body.index('src="fixit.js') < body.index('src="pick.js')
     assert body.index('href="kit.css') < body.index('href="fixit.css') < body.index('href="polish.css')
+    # Options: options.js between fixit.js and pick.js, options.css between fixit.css and polish.css.
+    assert body.index('src="fixit.js') < body.index('src="options.js') < body.index('src="pick.js')
+    assert body.index('href="fixit.css') < body.index('href="options.css') < body.index('href="polish.css')
     for name in ("dates.js", "sheet.js", "subs.js", "sheet.css", "focus.js", "focus.css", "office3d.js",
                  "video.js", "video.css", "pick.js", "polish.css", "kit.js", "kit.css",
-                 "fixit.js", "fixit.css"):
+                 "fixit.js", "fixit.css", "options.js", "options.css"):
         assert site.get(f"/workload/{name}").status_code == 200
     # The logo is served from under the mount too.
     assert site.get("/workload/logo.svg").status_code == 200
@@ -378,7 +381,10 @@ def test_bringing_in_a_first_upload_needs_a_sign_in(site):
                          ("PUT", "/workload/api/problems/1/mine"),
                          ("POST", "/workload/api/problems/1/take-back"),
                          ("POST", "/workload/api/problems/1/verdict"),
-                         ("POST", "/workload/api/problems/1/me-too")):
+                         ("POST", "/workload/api/problems/1/me-too"),
+                         ("POST", "/workload/api/tasks/move"),
+                         ("PUT", "/workload/api/grade-targets"),
+                         ("PUT", "/workload/api/needs/possible")):
         answer = site.open(path, method=method, json=None if method == "GET" else {})
         assert answer.status_code == 401, (method, path)
         assert answer.json["error"] == "Sign in to use Selecao+."

@@ -120,11 +120,11 @@
       <label class="field"><span class="field-label">Address</span>
         <span class="mt-copy"><input type="text" readonly value="{{ endpoint }}" id="mt-feed-url"><button type="button" class="btn btn-ghost btn-sm" data-copy="mt-feed-url">Copy</button></span></label>
       <label class="field"><span class="field-label">Key</span>
-        <span class="mt-copy"><input type="text" readonly value="{{ key }}" id="mt-feed-key"><button type="button" class="btn btn-ghost btn-sm" data-copy="mt-feed-key">Copy</button></span></label>
+        <span class="mt-copy"><input type="text" readonly value="{{ key or 'Only people who can edit this asset see the key' }}" id="mt-feed-key"><button type="button" class="btn btn-ghost btn-sm" data-copy="mt-feed-key">Copy</button></span></label>
     </div>
     <details class="mt-more" style="margin-top:10px"><summary>What the logger sends</summary>
 <pre class="mt-code">POST {{ endpoint }}
-Authorization: Bearer {{ key }}
+Authorization: Bearer {{ key or '…' }}
 Content-Type: application/json
 
 {"device": "cabinet-1", "readings": [

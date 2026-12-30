@@ -2,7 +2,8 @@
 {% from "partials/tile.html" import tile %}
 {% from "partials/bits.html" import empty %}
 {% from "cdt/_kit.html" import empty_state, utilization, info_tip, dropdown, properties, status_dot, outcome %}
-{% from "marine/_macros.html" import state_badge, health, ur, asset_tabs %}
+{% from "marine/_macros.html" import state_badge, health, ur, asset_tabs, repair_options %}
+{% set units_name = marine_units(asset) %}
 {% from "marine/_photos.html" import gallery %}
 {% block title %}{{ element['name'] }} · {{ asset['name'] }} · MarineTwin{% endblock %}
 
@@ -56,7 +57,7 @@
 <div class="card" style="margin-bottom:16px">
   <div class="card-head"><div><h2>What to do</h2></div></div>
   <div class="card-body"><ul class="marine-advice">
-    {% for one in mine['advice'] %}<li>{{ state_badge(one['state']) }} {{ one['text'] }}</li>{% endfor %}
+    {% for one in mine['advice'] %}<li>{{ state_badge(one['state']) }} {{ one['text'] }}{{ repair_options(one, asset, units_name) }}</li>{% endfor %}
   </ul></div>
 </div>
 {% endif %}

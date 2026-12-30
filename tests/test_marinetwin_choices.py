@@ -166,3 +166,9 @@ def test_element_options_watch_a_warning_and_mend_a_critical():
     assert {r["act"] for r in crit["rows"]} >= {"fix", "quick", "better", "night", "watch"}
     assert marine_life.element_options("crane_rail", "critical", rates, 8, 50)["best"] == "fix"
     assert marine_life.element_options("ladder", "critical", rates, 8, 50) is None
+
+
+def test_operations_actions_carry_ways_to_handle_them(signed_in, berth):
+    demo, _, _ = berth
+    page = signed_in.get(demo + "/operations").get_data(as_text=True)
+    assert "Ways to handle it" in page and "Shift each ship" in page

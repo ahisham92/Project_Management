@@ -43,12 +43,18 @@
     {% if ops['actions'] %}
     <ul class="marine-advice">
       {% for one in ops['actions'][:6] %}
-        <li>{{ state_badge(one['state']) }} <strong>{{ one['area'] }}</strong>{% if one['when'] %} <span class="muted">· {{ one['when'] }}</span>{% endif %}<br>{{ one['text'] }}</li>
+        <li>{{ state_badge(one['state']) }} <strong>{{ one['area'] }}</strong>{% if one['when'] %} <span class="muted">· {{ one['when'] }}</span>{% endif %}<br>{{ one['text'] }}{% if one.get('options') %}
+          <details class="mt-options"><summary>Ways to handle it · best: {{ (one['options'] | selectattr('best') | map(attribute='title') | first) | lower }}</summary>
+            <ul class="mt-choices">{% for o in one['options'] %}<li{% if o['best'] %} class="mt-options-best"{% endif %}><strong>{{ o['title'] }}</strong>{% if o['best'] %} <span class="badge good">Best</span>{% endif %}. {{ o['what'] }}</li>{% endfor %}</ul>
+          </details>{% endif %}</li>
       {% endfor %}
     </ul>
     {% if ops['actions'] | length > 6 %}<details class="mt-more"><summary>Show {{ ops['actions'] | length - 6 }} more</summary><ul class="marine-advice">
       {% for one in ops['actions'][6:] %}
-        <li>{{ state_badge(one['state']) }} <strong>{{ one['area'] }}</strong>{% if one['when'] %} <span class="muted">· {{ one['when'] }}</span>{% endif %}<br>{{ one['text'] }}</li>
+        <li>{{ state_badge(one['state']) }} <strong>{{ one['area'] }}</strong>{% if one['when'] %} <span class="muted">· {{ one['when'] }}</span>{% endif %}<br>{{ one['text'] }}{% if one.get('options') %}
+          <details class="mt-options"><summary>Ways to handle it · best: {{ (one['options'] | selectattr('best') | map(attribute='title') | first) | lower }}</summary>
+            <ul class="mt-choices">{% for o in one['options'] %}<li{% if o['best'] %} class="mt-options-best"{% endif %}><strong>{{ o['title'] }}</strong>{% if o['best'] %} <span class="badge good">Best</span>{% endif %}. {{ o['what'] }}</li>{% endfor %}</ul>
+          </details>{% endif %}</li>
       {% endfor %}
     </ul></details>{% endif %}
     {% else %}

@@ -779,7 +779,6 @@ export async function startLife(ctx) {
     vessel.visible = player.working && factor > 0.3 && sx !== null;
     if (sx !== null) vessel.position.x = sx;
     vessel.position.y = water.position.y;
-    vessel.rotation.x = 0.004 * Math.sin(visualT * 0.6);
     site.cranes.forEach((c, n) => {
       const u = c.userData;
       if (u.boom) {

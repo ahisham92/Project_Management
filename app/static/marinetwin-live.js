@@ -23,6 +23,48 @@ const cargoFill = (h, from, to) => {
   return h < mid ? 1 - 0.85 * clamp((h - from) / Math.max(mid - from, 0.1), 0, 1) : 0.15 + 0.75 * clamp((h - mid) / Math.max(to - mid, 0.1), 0, 1);
 };
 
+
+// Dock workers, many at once: legs in work trousers that swing as they walk, a hi-vis vest, a
+// face and a hard hat, each part one instanced mesh for the whole crowd. place(i, x, y, z, heading,
+// stride): stride is the walking phase in radians (0 for standing still).
+function makeCrowd(THREE, scene, n) {
+  const legGeo = new THREE.BoxGeometry(0.16, 0.85, 0.18).translate(0, -0.425, 0);      // hangs from the hip
+  const parts = {
+    legL: new THREE.InstancedMesh(legGeo, new THREE.MeshStandardMaterial({ color: 0x23304a, roughness: 0.9 }), n),
+    legR: new THREE.InstancedMesh(legGeo, new THREE.MeshStandardMaterial({ color: 0x23304a, roughness: 0.9 }), n),
+    torso: new THREE.InstancedMesh(new THREE.BoxGeometry(0.26, 0.62, 0.46).translate(0, 0.31, 0),
+      new THREE.MeshStandardMaterial({ color: 0xff7a00, roughness: 0.6, emissive: 0x3a1c00 }), n),
+    head: new THREE.InstancedMesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshStandardMaterial({ color: 0x8d5a3b, roughness: 0.7 }), n),
+    hat: new THREE.InstancedMesh(new THREE.SphereGeometry(0.15, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0xf4f4f0, roughness: 0.35 }), n),
+  };
+  for (const m of Object.values(parts)) { m.castShadow = true; m.frustumCulled = false; scene.add(m); }
+  const m4 = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const swing = new THREE.Quaternion();
+  const e = new THREE.Euler();
+  const v = new THREE.Vector3();
+  const one = new THREE.Vector3(1, 1, 1);
+  const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+  return {
+    place(i, x, y, z, heading, stride) {
+      q.setFromEuler(e.set(0, heading, 0));
+      const hip = y + 0.88;
+      const a = Math.sin(stride) * 0.45;
+      const bob = Math.abs(Math.cos(stride)) * 0.04 * (stride ? 1 : 0);
+      for (const [mesh, side, k] of [[parts.legL, -0.1, 1], [parts.legR, 0.1, -1]]) {
+        swing.setFromEuler(e.set(0, 0, a * k)).premultiply(q);
+        v.set(0, 0, side).applyQuaternion(q);
+        mesh.setMatrixAt(i, m4.compose(v.set(x + v.x, hip + bob, z + v.z), swing, one));
+      }
+      parts.torso.setMatrixAt(i, m4.compose(v.set(x, hip + bob, z), q, one));
+      parts.head.setMatrixAt(i, m4.compose(v.set(x, hip + bob + 0.76, z), q, one));
+      parts.hat.setMatrixAt(i, m4.compose(v.set(x, hip + bob + 0.8, z), q, one));
+    },
+    hide(i) { for (const m of Object.values(parts)) m.setMatrixAt(i, zero); },
+    done() { for (const m of Object.values(parts)) m.instanceMatrix.needsUpdate = true; },
+  };
+}
+
 export async function startLive(ctx) {
   const { THREE, view, scene, camera, controls, frame, site, rng, focus, radius, water, sky, sunLight, hemi, REAL } = ctx;
   // Every plan after the first is asked for at the first one's "now", so that its hours line up with
@@ -200,15 +242,12 @@ export async function startLive(ctx) {
     ropes.setMatrixAt(ropesUsed++, mm);
   }
   const MEN = 64;
-  const menBody = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.3, 0.26, 1.4, 6), new THREE.MeshStandardMaterial({ color: 0xff7a00, emissive: 0x442200 }), MEN);
-  const menHead = new THREE.InstancedMesh(new THREE.SphereGeometry(0.24, 8, 6), new THREE.MeshStandardMaterial({ color: 0xffffff }), MEN);
-  scene.add(menBody, menHead);
+  const men = makeCrowd(THREE, scene, MEN);
   let menUsed = 0;
   const mm = new THREE.Matrix4();
   function linesman(x, z) {
     if (menUsed >= MEN) return;
-    menBody.setMatrixAt(menUsed, mm.makeTranslation(x, frame.top + 0.7, z));
-    menHead.setMatrixAt(menUsed, mm.makeTranslation(x, frame.top + 1.6, z));
+    men.place(menUsed, x, frame.top, z, (menUsed * 2.39) % (2 * Math.PI), 0);
     menUsed++;
   }
   // A line is made fast on the model's nearest bollard to where it would land (within 120 m), one
@@ -249,11 +288,8 @@ export async function startLive(ctx) {
   }
   // Tugs: two on each ship near her berth, towing ahead and astern in the fairway, then on her
   // seaward side pushing her on (or pulling her off) the berth.
-  const tugMat = new THREE.MeshStandardMaterial({ color: 0xc62828, roughness: 0.5 });
   const tugs = Array.from({ length: 16 }, () => {
-    const g = new THREE.Group();
-    g.add(ctx.box(28, 4, 9, tugMat, 0, 1, 0));
-    g.add(ctx.box(9, 5, 7, REAL.white, -2, 5, 0));
+    const g = ctx.tug();
     g.visible = false;
     scene.add(g);
     return g;
@@ -286,8 +322,8 @@ export async function startLive(ctx) {
   function endFrame() {
     for (let i = ropesUsed; i < ROPES; i++) ropes.setMatrixAt(i, mm.makeScale(0, 0, 0));
     ropes.instanceMatrix.needsUpdate = true;
-    for (let i = menUsed; i < MEN; i++) { menBody.setMatrixAt(i, mm.makeScale(0, 0, 0)); menHead.setMatrixAt(i, mm); }
-    menBody.instanceMatrix.needsUpdate = menHead.instanceMatrix.needsUpdate = true;
+    for (let i = menUsed; i < MEN; i++) men.hide(i);
+    men.done();
   }
 
   function shipCalls() {
@@ -544,15 +580,11 @@ export async function startLive(ctx) {
 
   // --- people on the apron -----------------------------------------------------------------
   const PEOPLE = 70;
-  const bodies = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.28, 0.24, 1.3, 6), new THREE.MeshStandardMaterial({ color: 0xff7a00, roughness: 0.6, emissive: 0x331800 }), PEOPLE);
-  const heads = new THREE.InstancedMesh(new THREE.SphereGeometry(0.22, 8, 6), new THREE.MeshStandardMaterial({ color: 0xf5f5f5, roughness: 0.4 }), PEOPLE);
-  bodies.castShadow = heads.castShadow = true;
-  scene.add(bodies, heads);
+  const crowd = makeCrowd(THREE, scene, PEOPLE);
   const people = Array.from({ length: PEOPLE }, (_, i) => ({
     x: frame.minX + rng() * (frame.maxX - frame.minX), z: frame.front + 4 + rng() * 45, tx: 0, tz: 0, wait: rng() * 60,
-    lasher: i < 24, walk: 1.1 + rng() * 0.5,
+    lasher: i < 24, walk: 1.1 + rng() * 0.5, heading: rng() * 6.28, stride: 0,
   }));
-  const pm = new THREE.Matrix4();
   function movePeople(dt, alongside) {
     for (const [i, p] of people.entries()) {
       if (p.wait > 0) { p.wait -= dt; } else {
@@ -570,12 +602,14 @@ export async function startLive(ctx) {
         } else {
           const step = Math.min(d, p.walk * dt);
           p.x += (dx / d) * step; p.z += (dz / d) * step;
+          p.heading = Math.atan2(-dz, dx);          // facing the way they walk (their +x)
+          p.stride += step * 3.6;                   // a step about every 0.9 m
         }
       }
-      pm.makeTranslation(p.x, frame.top + 0.65, p.z); bodies.setMatrixAt(i, pm);
-      pm.makeTranslation(p.x, frame.top + 1.5, p.z); heads.setMatrixAt(i, pm);
+      const walking = p.wait <= 0 && Math.hypot(p.tx - p.x, p.tz - p.z) >= 0.5;
+      crowd.place(i, p.x, frame.top, p.z, p.heading, walking ? p.stride || 0.001 : 0);
     }
-    bodies.instanceMatrix.needsUpdate = heads.instanceMatrix.needsUpdate = true;
+    crowd.done();
   }
 
   // --- rain, mist, cloud and wind ----------------------------------------------------------
@@ -973,6 +1007,7 @@ export async function startLive(ctx) {
     }
     const pace = playing ? Math.min(speed, VISUAL_PACE) : 0;
     player.pace = pace;
+    player.speed = playing ? speed : 0;          // how much faster than real time the clock runs (the ships' true speeds)
     visualT += dt * pace;
     const w = at(simH);
     const extraRain = ctx.eventRain ? ctx.eventRain() : 0;          // a cloudburst the event brings

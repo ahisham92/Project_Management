@@ -96,3 +96,19 @@ def test_the_lifecycle_page_shows_best_value(signed_in, berth):
     assert "Best value" in page
     run = signed_in.get(demo + "/lifecycle.json?policy=smart").get_json()
     assert run["policy"] == "smart" and run["finished"]
+
+
+def test_a_berth_that_hardly_works_is_rebuilt_not_left_idle_for_years(berth):
+    _, asset, elements = berth
+    nothing = marine_life.run(asset, elements, "nothing")
+    rebuilt = [e for e in nothing["events"] if e["kind"] == "condemned"]
+    months = nothing["totals"]["rebuild_months"]
+    # Outside the months a new quay is being built, the berth never works under the idle share for a year.
+    building = {m for e in rebuilt for m in range(e["m"], e["m"] + months + 1)}
+    run_ = 0
+    for row in nothing["rows"]:
+        if row[0] in building:
+            run_ = 0
+            continue
+        run_ = run_ + 1 if row[1] < marine_life.IDLE_SHARE else 0
+        assert run_ <= marine_life.IDLE_MONTHS

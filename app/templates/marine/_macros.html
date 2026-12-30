@@ -60,7 +60,7 @@
       <span class="mt-value-how">How?</span></summary>
     <div class="mt-value-body">
       <div><b>{{ vmoney(v['wear']) }}</b> from finding wear early and fixing as you go, instead of leaving it
-        (<a href="{{ url_for('marine.lifecycle', asset_id=asset['id']) }}">Lifecycle</a>): {{ v['units'] }} not lost, the berth not condemned{% if v['dredges'] %}, the pocket dredged {{ v['dredges'] }} times before ships come in light{% endif %}.</div>
+        (<a href="{{ url_for('marine.lifecycle', asset_id=asset['id']) }}">Lifecycle</a>): {{ v['units'] }} not lost, the berth not condemned. Dredging is counted the same both ways, since a port dredges whether or not it has MarineTwin.</div>
       <div><b>{{ vmoney(v['risk_saving']) }}</b> from knowing early in {{ v['events'] }} extreme events: of the {{ vmoney(v['risk_blind']) }} they are expected to cost over the life
         (<a href="{{ url_for('marine.risks', asset_id=asset['id']) }}">Risks</a>). Worst met blind:
         {% for w in v['worst'] %}{{ w['name'] }} {{ vmoney(w['blind']) }} against {{ vmoney(w['known']) }} knowing early{{ '; ' if not loop.last else '.' }}{% endfor %}</div>

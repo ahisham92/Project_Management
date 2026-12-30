@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping
 
 from flask import g
@@ -55,13 +55,18 @@ PURPOSES = ("For information", "For review and comment", "For tender", "For cons
 EDITING_FOR = timedelta(minutes=30)
 
 
+def _utcnow() -> datetime:
+    """Now in UTC, naive, as the stored timestamps are (utcnow() is deprecated)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 def _user_id() -> int | None:
     user = g.get("user")
     return user["id"] if user is not None else None
 
 
 def _now() -> str:
-    return datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    return _utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
 
 # --- the team ---------------------------------------------------------------------
@@ -762,7 +767,7 @@ def start_editing(row_id: int) -> list[dict]:
 def editing(row_id: int) -> list[dict]:
     """The others who have this section open in the editor now."""
     user = g.get("user")
-    cutoff = (datetime.utcnow() - EDITING_FOR).strftime("%Y-%m-%d %H:%M:%S")
+    cutoff = (_utcnow() - EDITING_FOR).strftime("%Y-%m-%d %H:%M:%S")
     return [dict(r) for r in query(
         "SELECT * FROM spec_editing WHERE row_id = ? AND since >= ? AND user_id != ? ORDER BY since",
         (row_id, cutoff, user["id"] if user is not None else -1))]
@@ -779,7 +784,7 @@ def minutes_ago(stamp: str) -> str:
         then = datetime.strptime(stamp[:19], "%Y-%m-%d %H:%M:%S")
     except ValueError:
         return stamp
-    minutes = int((datetime.utcnow() - then).total_seconds() // 60)
+    minutes = int((_utcnow() - then).total_seconds() // 60)
     if minutes < 1:
         return "just now"
     if minutes < 60:

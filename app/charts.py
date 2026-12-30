@@ -90,7 +90,7 @@ def _empty(message: str) -> Markup:
 
 
 def _chart(body: str, legend: str = "", view_w: int = 800, view_h: int = 300,
-           natural: bool = False) -> Markup:
+           natural: bool = False, label: str = "Chart") -> Markup:
     """A chart, sized to its container.
 
     `natural` caps the width at the drawing's own, so a diagram of boxes is not
@@ -104,7 +104,7 @@ def _chart(body: str, legend: str = "", view_w: int = 800, view_h: int = 300,
         style += f";max-width:{view_w}px"
     return Markup(
         f'<div class="chart" style="{style}">{legend}'
-        f'<svg viewBox="0 0 {view_w} {view_h}" role="img" preserveAspectRatio="xMidYMid meet">{body}</svg>'
+        f'<svg viewBox="0 0 {view_w} {view_h}" role="img" aria-label="{escape(label)}" preserveAspectRatio="xMidYMid meet">{body}</svg>'
         f'<div class="chart-tip" hidden></div></div>'
     )
 
@@ -219,7 +219,7 @@ def s_curve(points: Sequence[Mapping[str, Any]], data_date: str) -> Markup:
         f'stroke-width="1" visibility="hidden"/>'
     )
 
-    return _chart("".join(parts), _legend([("Planned", PLANNED), ("Earned", EARNED)]), w, h)
+    return _chart("".join(parts), _legend([("Planned", PLANNED), ("Earned", EARNED)]), w, h, label="Planned and earned progress over time (S-curve)")
 
 
 # --- the hours: planned against booked --------------------------------------
@@ -327,7 +327,7 @@ def hours_curve(weeks: Sequence[Mapping[str, Any]]) -> Markup:
                  f'stroke="{AXIS}" stroke-width="1" visibility="hidden"/>')
 
     return _chart("".join(parts),
-                  _legend([("Planned hours", PLANNED), ("Booked hours", EARNED)]), w, h)
+                  _legend([("Planned hours", PLANNED), ("Booked hours", EARNED)]), w, h, label="Hours booked against hours earned, week by week")
 
 
 def week_shape(weeks: Sequence[Mapping[str, Any]], per_week: float) -> Markup:
@@ -377,7 +377,7 @@ def week_shape(weeks: Sequence[Mapping[str, Any]], per_week: float) -> Markup:
             f'{escape(_axis_label(points[index]["week"], True))}</text>')
     parts.append(f'<line x1="{left}" y1="{top + plot_h:.1f}" x2="{w - right}" '
                  f'y2="{top + plot_h:.1f}" stroke="{AXIS}" stroke-width="1"/>')
-    return _chart("".join(parts), "", w, h)
+    return _chart("".join(parts), "", w, h, label="Hours planned per week")
 
 
 # --- grouped bars: planned vs earned per trade ------------------------------
@@ -443,7 +443,7 @@ def trade_progress(trades: Sequence[Mapping[str, Any]]) -> Markup:
         f'<line x1="{left}" y1="{top + plot_h:.1f}" x2="{w - right}" y2="{top + plot_h:.1f}" '
         f'stroke="{AXIS}" stroke-width="1"/>'
     )
-    return _chart("".join(parts), _legend([("Planned", PLANNED), ("Earned", EARNED)], mark="dot"), w, h)
+    return _chart("".join(parts), _legend([("Planned", PLANNED), ("Earned", EARNED)], mark="dot"), w, h, label="Planned and earned progress by trade")
 
 
 # --- horizontal bars: share of scope ---------------------------------------
@@ -481,7 +481,7 @@ def trade_weight(trades: Sequence[Mapping[str, Any]]) -> Markup:
             f"{_fmt_pct(trade['scope_weight_pct'])}</text>"
         )
     # A single measure per row, directly labelled, so no legend is needed.
-    return _chart("".join(parts), "", w, h)
+    return _chart("".join(parts), "", w, h, label="Weight of each trade")
 
 
 # --- stacked horizontal bars: hours against budget -------------------------
@@ -565,7 +565,7 @@ def budget_hours(trades: Sequence[Mapping[str, Any]]) -> Markup:
     legend = _legend(
         [("Booked", PLANNED), ("Remaining budget", GRID), ("Over budget", CRITICAL)], mark="dot"
     )
-    return _chart("".join(parts), legend, w, h)
+    return _chart("".join(parts), legend, w, h, label="Hours used against budget by trade")
 
 
 # --- the plan --------------------------------------------------------------
@@ -797,7 +797,7 @@ def gantt(tasks: Sequence[Mapping[str, Any]], first: str, last: str, data_date: 
                  f' fill="{CRITICAL}">today</text>')
 
     legend = _gantt_legend()
-    return _chart("".join(parts), legend, view_w=left + width + 20, view_h=height)
+    return _chart("".join(parts), legend, view_w=left + width + 20, view_h=height, label="Programme (Gantt chart)")
 
 
 def _gantt_legend() -> str:
@@ -975,7 +975,7 @@ def network(tasks: Sequence[Mapping[str, Any]], links: Sequence[Mapping[str, Any
     where = f' data-links="{escape(links_url)}"' if links_url else ""
     body = (f'<g class="net" data-box-w="{box_w}" data-box-h="{box_h}"{where}>'
             f'{"".join(parts)}</g>')
-    return _chart(body, legend, view_w=int(width), view_h=int(height), natural=True)
+    return _chart(body, legend, view_w=int(width), view_h=int(height), natural=True, label="Network of deliverables and their links")
 
 
 # The two kinds that hang on the predecessor's start rather than its finish,

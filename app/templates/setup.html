@@ -220,19 +220,19 @@
         <tbody>
           {% for step in steps %}
             <tr>
-              <td><input form="save-workflow" name="step_{{ step['id'] }}_name" value="{{ step['name'] }}" {{ 'disabled' if not can_edit }}></td>
+              <td><input form="save-workflow" name="step_{{ step['id'] }}_name" aria-label="Step name" value="{{ step['name'] }}" {{ 'disabled' if not can_edit }}></td>
               <td class="right">
-                <input form="save-workflow" type="number" name="step_{{ step['id'] }}_percent" min="0" max="100" step="1"
+                <input form="save-workflow" type="number" name="step_{{ step['id'] }}_percent" aria-label="Percent complete for {{ step['name'] }}" min="0" max="100" step="1"
                        class="right w-sm" value="{{ (step['percent'] * 100) | round | int }}" {{ 'disabled' if not can_edit }}>
               </td>
               <td>
-                <select form="save-workflow" name="step_{{ step['id'] }}_anchor" class="w-md" {{ 'disabled' if not can_edit }}>
+                <select form="save-workflow" name="step_{{ step['id'] }}_anchor" aria-label="Planned from, for {{ step['name'] }}" class="w-md" {{ 'disabled' if not can_edit }}>
                   <option value="start" {{ 'selected' if step['anchor'] == 'start' }}>Start date</option>
                   <option value="submission" {{ 'selected' if step['anchor'] == 'submission' }}>Submission date</option>
                 </select>
               </td>
               <td class="right">
-                <input form="save-workflow" type="number" name="step_{{ step['id'] }}_offset" step="1" class="right w-sm"
+                <input form="save-workflow" type="number" name="step_{{ step['id'] }}_offset" aria-label="Offset in days for {{ step['name'] }}" step="1" class="right w-sm"
                        value="{{ step['offset_days'] | round | int }}" {{ 'disabled' if not can_edit }}>
               </td>
               <td class="small muted">
@@ -626,9 +626,9 @@
         <ul class="list">
           {% for s in sections %}
             <li class="inline-form">
-              <input form="{{ F }}" name="section_{{ s['id'] }}_code" value="{{ s['code'] }}"
+              <input form="{{ F }}" name="section_{{ s['id'] }}_code" value="{{ s['code'] }}" aria-label="Section code"
                      placeholder="code" class="w-sm" {{ 'disabled' if not can_edit }}>
-              <input form="{{ F }}" name="section_{{ s['id'] }}_name" value="{{ s['name'] }}"
+              <input form="{{ F }}" name="section_{{ s['id'] }}_name" value="{{ s['name'] }}" aria-label="Section name"
                      class="flex1" {{ 'disabled' if not can_edit }}>
               {% if can_edit %}
                 <button form="setup-remove" type="submit" name="target" value="section:{{ s['id'] }}"

@@ -47,7 +47,7 @@
   {% set state = 'over' if r > limit else 'warn' if r >= warning * limit else 'ok' %}
   {% set span = [limit * 1.25, r] | max %}
   <div class="cdt-util {{ state }}{{ ' compact' if compact or not label }}" role="meter" aria-valuemin="0"
-       aria-valuemax="{{ limit }}" aria-valuenow="{{ '%.3f' % r }}"{% if label %} aria-label="{{ label }}"{% endif %}>
+       aria-valuemax="{{ limit }}" aria-valuenow="{{ '%.3f' % r }}"{% if label %} aria-label="{{ label }}"{% else %} aria-label="{{ text if text is not none else '%.0f%%' % (r * 100) }} used"{% endif %}>
     {% if label %}<span class="cdt-util-label" title="{{ label }}">{{ label }}</span>{% endif %}
     <span class="cdt-util-track">
       <span class="cdt-util-fill" style="width: {{ '%.1f' % (100 * r / span) }}%"></span>
@@ -71,4 +71,4 @@
 {%- endmacro %}
 
 {# BusyDots, for a bar that is working. #}
-{% macro busy() -%}<span class="cdt-busy" aria-label="Working"><i></i><i></i><i></i></span>{%- endmacro %}
+{% macro busy() -%}<span class="cdt-busy" role="status" aria-label="Working"><i></i><i></i><i></i></span>{%- endmacro %}

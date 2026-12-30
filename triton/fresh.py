@@ -81,12 +81,15 @@ def _settings_left_out(project: Project) -> dict:
     out: dict = {"joints": True, "construction_joints": True}  # the latter in the elements' own parts
     if project.design.reinforcement.slab_min_bar_spacing is None:
         out["reinforcement"] = {"slab_min_bar_spacing"}
+    if project.design.partial_factors.national_annex == "eurocode":
+        out["partial_factors"] = {"national_annex"}
     return out
 
 
 SLAB_BARS_RULE = "additional bars inside the mesh"
 SLAB_ADSEC_RULE = "deck strength counts the compression bars; crack width by AdSec's outer-layer method"
 SLAB_SECOND_PASS_RULE = "deck strips failing the check with both faces' bars get more bars"
+SLAB_Y_DEPTH_RULE = "the Y bars sit inside the X layer's largest bar, not their own size"
 PILE_LINKS_RULE = "pile links: pitch 100, 150 or 200; least link steel of the sizes that pass"
 BEAM_BARS_RULE = "beam bars: even, top as many as bottom; layers behind: same count, half or 2"
 BEAM_N_RULE = "beam N: the peak node's own N x the design width, as the office sheets"
@@ -150,6 +153,8 @@ def fingerprint(project: Project, section: Section, workbook: dict[str, Any] | N
                 z.pop("land", None)  # no land side: walls stored before it keep their hash
         if own.get("target_utilisation") == 1.0:
             own.pop("target_utilisation")  # the default: designs made before it keep their hash
+        if own.get("link_utilisation") == 1.0:
+            own.pop("link_utilisation")
         if not own.get("main_bars"):
             own.pop("main_bars", None)
         if own.get("positive_moment") == "project":
@@ -192,6 +197,9 @@ def fingerprint(project: Project, section: Section, workbook: dict[str, Any] | N
             # More bars where the check with both faces' own bars fails: decks designed before ask for
             # a redesign.
             value = [value, SLAB_SECOND_PASS_RULE]
+            # The Y bars' depth from the X bars they lie on, not their own size (2026-12-30): decks designed
+            # before ask for a redesign.
+            value = [value, SLAB_Y_DEPTH_RULE]
         if isinstance(element, PileInput):
             # Link pitches of 100, 150 or 200 mm only, and the size with the least link steel
             # (Ahmed, 2026-09-27): piles designed before ask for a redesign.
@@ -209,10 +217,22 @@ def fingerprint(project: Project, section: Section, workbook: dict[str, Any] | N
         parts[APPROACH] = _hash(
             [
                 project.approach.model_dump(mode="json"),
-                rear.model_dump(mode="json") if rear is not None else None,
+                _rear_for_approach(rear) if rear is not None else None,
             ]
         )
     return parts
+
+
+def _rear_for_approach(rear: BeamInput) -> dict:
+    """The rear beam as the approach slab's part reads it. Beam options added later are left out at
+    their defaults, so approach slabs designed before them keep their hash."""
+    d = rear.model_dump(mode="json")
+    for key in ("target_utilisation", "link_utilisation"):
+        if d.get(key) == 1.0:
+            d.pop(key)
+    if not d.get("main_bars"):
+        d.pop("main_bars", None)
+    return d
 
 
 SUPPORTS = "piles and walls under it"

@@ -407,3 +407,63 @@ export function givenSurface(P, given, opt = {}) {
   for (const [sx, sy] of slip) depth = Math.max(depth, yAt(P.ground, sx) - sy);
   return { kind: circle ? "circle" : "polyline", circle, cut, results, method: opt.method, F: valueOf(results, opt.method || "mp"), depth, given: true, trials: [], xe: slip[0][0], xx: slip[slip.length - 1][0] };
 }
+
+/**
+ * Planar sliding along a joint set (Hoek and Bray 1981): straight surfaces at the joint
+ * dip, daylighting on the face or in front of the toe and rising into the slope until
+ * they meet the ground (or a tension crack). The lowest is refined and solved exactly.
+ * dip in degrees, out of the face (engine frame: descending towards the toe on the right).
+ */
+export function jointSearch(P, dip, opt = {}) {
+  const method = opt.method || "mp", n = opt.slices || 40;
+  const lim = limits(P, opt);
+  const t = Math.tan(dip * DEG);
+  if (!(dip > 0.5 && dip < 89.5)) return null;
+  const [xc] = P.face.crest, [xt] = P.face.toe;
+  const plane = (xx) => {
+    const yx = yAt(P.ground, xx);
+    // walk left until the plane, rising at the dip, reaches the ground
+    const line = (x) => yx + (xx - x) * t;
+    let a = xx - 1e-3, b = null;
+    const step = Math.max(0.05, (P.xmax - P.xmin) / 800);
+    for (let x = xx - step; x >= P.xmin; x -= step) { if (line(x) >= yAt(P.ground, x)) { b = x; break; } a = x; }
+    if (b === null) return null;
+    for (let k = 0; k < 50; k++) { const m = (a + b) / 2; if (line(m) >= yAt(P.ground, m)) b = m; else a = m; }
+    const xe = (a + b) / 2;
+    if (xx - xe < 0.2) return null;
+    const slip = [];
+    for (let i = 0; i <= 8; i++) { const x = xe + (xx - xe) * i / 8; slip.push([x, line(x)]); }
+    slip[0][1] = yAt(P.ground, xe);
+    let depth = 0;
+    for (const [x, y] of slip) depth = Math.max(depth, yAt(P.ground, x) - y);
+    if (depth < lim.minDepth) return null;
+    if (lim.strict && (xe < lim.entry[0] - 1e-6 || xe > lim.entry[1] + 1e-6 || xx < lim.exit[0] - 1e-6 || xx > lim.exit[1] + 1e-6)) return null;
+    for (let i = 1; i < slip.length - 1; i++) if (slip[i][1] > yAt(P.ground, slip[i][0]) + 1e-6 || slip[i][1] < P.bottom) return null;
+    return { slip, depth, xe, xx };
+  };
+  const evalAt = (xx, exact) => {
+    const s = plane(xx);
+    if (!s) return { F: Infinity };
+    const cut = buildSlices(P, s.slip, { n: exact ? n : 24, exact });
+    if (!cut) return { F: Infinity };
+    const F = quickF(P, cut, null, method === "bishop" || method === "ordinary" ? "spencer" : method);
+    return { F: Number.isFinite(F) && F > 0 ? F : Infinity, s, cut };
+  };
+  const x0 = xc + 0.01 * (xt - xc), x1 = Math.min(P.xmax - 0.01, xt + Math.max(2, 0.5 * lim.H));
+  let best = { F: Infinity }, bx = null;
+  for (let i = 0; i <= 60; i++) {
+    const xx = x0 + (x1 - x0) * i / 60, r = evalAt(xx, false);
+    if (r.F < best.F) { best = r; bx = xx; }
+  }
+  if (bx === null) return null;
+  // golden-section refinement around the best exit
+  let a = Math.max(x0, bx - (x1 - x0) / 60), b = Math.min(x1, bx + (x1 - x0) / 60);
+  for (let k = 0; k < 30; k++) {
+    const m1 = b - 0.618 * (b - a), m2 = a + 0.618 * (b - a);
+    if (evalAt(m1, false).F < evalAt(m2, false).F) b = m2; else a = m1;
+  }
+  const r = evalAt((a + b) / 2, true).F <= evalAt(bx, true).F ? evalAt((a + b) / 2, true) : evalAt(bx, true);
+  if (!r.cut) return null;
+  const results = factors(P, r.cut, null);
+  return { kind: "joint", circle: null, cut: r.cut, results, method, F: valueOf(results, method), depth: r.s.depth, xe: r.s.xe, xx: r.s.xx, trials: [], dip };
+}

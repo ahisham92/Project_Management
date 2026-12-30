@@ -35,6 +35,11 @@ export function asMaterial(soil, undrained) {
   if (soil.cR !== undefined) m.cR = soil.cR;
   if (soil.phiR !== undefined) m.phiR = soil.phiR;
   if (soil.drains !== undefined) m.drains = soil.drains;
+  // a set of joints (or bedding, or any weak direction): bases within ±range of its dip
+  // take the joint's c', φ' instead of the mass strength (an anisotropic, "weak plane" model)
+  if (Number.isFinite(soil.jointDip) && (soil.jointPhi > 0 || soil.jointC > 0)) {
+    m.joint = { dip: soil.jointDip, c: soil.jointC || 0, phi: soil.jointPhi || 0, range: soil.jointRange > 0 ? soil.jointRange : 5 };
+  }
   return m;
 }
 function material(soil, undrained) {
@@ -51,7 +56,7 @@ function material(soil, undrained) {
 export function soilFrom(spec) {
   const base = PRESETS[spec?.preset] || PRESETS.sand;
   const out = { kRatio: 1, ...base, preset: spec?.preset || "sand" };
-  for (const k of ["gamma", "gsat", "c", "phi", "su", "suGrad", "suMax", "suRatio", "GSI", "mi", "sci", "D", "k", "kRatio", "cR", "phiR"]) {
+  for (const k of ["gamma", "gsat", "c", "phi", "su", "suGrad", "suMax", "suRatio", "jointDip", "jointC", "jointPhi", "jointRange", "GSI", "mi", "sci", "D", "k", "kRatio", "cR", "phiR"]) {
     const v = spec?.[k];
     if (v !== undefined && v !== null && v !== "" && Number.isFinite(+v)) out[k] = +v;
   }

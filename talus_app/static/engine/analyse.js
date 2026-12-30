@@ -1,7 +1,7 @@
 // Talus — runs every load case of a project and reports in the user's frame.
 
 import { prepare, sliceForces, valueOf, METHODS, METHOD_NAMES, DEG, buildSlices, brent, refineHB } from "./lem.js";
-import { criticalCircle, optimiseNonCircular, blockSearch, quickF, circleSlip, givenSurface } from "./search.js";
+import { criticalCircle, optimiseNonCircular, blockSearch, jointSearch, quickF, circleSlip, givenSurface } from "./search.js";
 import { buildCases, complete, faceOf, parsePoints } from "./project.js";
 import { soilFrom } from "./materials.js";
 import { stagedSearch } from "./drawdown.js";
@@ -58,6 +58,12 @@ function critical(P, opt) {
   if (best && opt.noncircular) {
     const nc = optimiseNonCircular(P, best, { method: opt.method, slices: opt.slices, minDepth: opt.minDepth });
     if (nc && nc.F < best.F) best = { ...nc, trials: best.trials, fromCircle: best.F };
+  }
+  // planar sliding along each joint set that dips out of the face
+  const dips = [...new Set(P.layers.map((L) => L.mat.joint?.dip).filter((d) => d > 0.5 && d < 89.5))];
+  for (const dip of dips) {
+    const j = jointSearch(P, dip, opt);
+    if (j && Number.isFinite(j.F) && (!best || !(best.F <= j.F))) best = { ...j, trials: best?.trials || [], fromCircle: best?.F };
   }
   if (opt.block) {
     const bl = blockSearch(P, { method: opt.method, slices: opt.slices, minDepth: opt.minDepth });

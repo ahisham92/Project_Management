@@ -17,7 +17,7 @@
 // The base is fixed, the ends are on rollers. Reinforcement is not modelled here.
 
 import { yAt } from "./geometry.js";
-import { prepare, layerAt, strength, column, DEG } from "./lem.js";
+import { prepare, layerAt, strength, column, DEG, stripQ } from "./lem.js";
 import { hbEquivalent } from "./materials.js";
 import { buildCases } from "./project.js";
 
@@ -213,7 +213,7 @@ export function femModel(P, opt = {}) {
       let fx = 0, fy = 0;
       const pw = gw * Math.max(0, piezoAt(x) - y);
       if (pw > 0) { fx += pw * dys; fy += -pw * dxs; }      // -p n dl, n dl = (-dy, dx)
-      for (const st of P.strips) if (x >= st.x1 && x <= st.x2) fy -= st.q * Math.abs(dxs);
+      for (const st of P.strips) if (x >= st.x1 && x <= st.x2) fy -= stripQ(st, x) * Math.abs(dxs);
       [a, m, b].forEach((k, i) => {
         const ix = eq[2 * k], iy = eq[2 * k + 1];
         if (ix >= 0) loads[ix] += Ns[i] * fx * wt;

@@ -6,7 +6,7 @@
 // within the spread that the reference software itself reports.
 
 import { prepare, buildSlices, factors, valueOf } from "./lem.js";
-import { criticalCircle, circleSlip } from "./search.js";
+import { criticalCircle, circleSlip, jointSearch } from "./search.js";
 import { arcY, mirror } from "./geometry.js";
 import { rockArmour, accropode, concreteUnit, shoaling, toe, vanDerMeerNs, waveParams } from "./armour.js";
 import { newmark } from "./analyse.js";
@@ -277,6 +277,20 @@ export const CHECKS = [
     run() {
       const a = accropode({ Hs: 4, Tp: 10, h: 12, cot: 4 / 3, rhoC: 2400, rhoW: 1025, unit: "accropode1" });
       return { expected: 2.7, rows: [["Talus Ns", a.Ns]], tol: 0.01 };
+    },
+  },
+  {
+    id: "plane-joint", group: "Limit equilibrium",
+    title: "Plane failure along a joint set (Hoek and Bray)",
+    source: "20 m face at 60°, joints dipping 35° out of it with c' 20 kPa and φ' 30°, γ 25 kN/m³, dry: F = (c A + W cos ψp tan φ) / (W sin ψp) with A = H / sin ψp and W = ½ γ H² (cot ψp − cot ψf) = 1.1104; the rock between the joints is strong (c' 300 kPa, φ' 45°)",
+    run() {
+      const D = Math.PI / 180, H = 20, pf = 60, pp = 35, g = 25, c = 20, phi = 30, xc = 20 + H / Math.tan(pf * D);
+      const P = prepare({ ground: [[0, 0], [20, 0], [xc, H], [90, H]], bottom: -15, face: { toe: [20, 0], crest: [xc, H] },
+        layers: [{ top: null, mat: { name: "Rock", gamma: g, gsat: g, kind: "drained", c: 300, phi: 45, joint: { dip: pp, c, phi, range: 1 } } }] });
+      const j = jointSearch(P, pp, { method: "spencer", slices: 40 });
+      const A = H / Math.sin(pp * D), W = 0.5 * g * H * H * (1 / Math.tan(pp * D) - 1 / Math.tan(pf * D));
+      const F = (c * A + W * Math.cos(pp * D) * Math.tan(phi * D)) / (W * Math.sin(pp * D));
+      return { expected: F, rows: [["Talus Spencer", valueOf(j.results, "spencer")], ["Talus Morgenstern-Price", valueOf(j.results, "mp")], ["Talus Janbu simplified", valueOf(j.results, "janbu")]], tol: 1e-6 };
     },
   },
   {

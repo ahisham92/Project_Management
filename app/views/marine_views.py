@@ -911,7 +911,8 @@ def equipment(asset_id: int):
     asset = _asset_or_404(asset_id)
     twin = marine.assess_asset(get_db(), asset)
     return render_template("marine/equipment.html", asset=asset, twin=twin,
-                           upkeep=marine_facility.maintenance(asset), today_date=date.today(), **_context())
+                           upkeep=marine_facility.maintenance(asset), renewals=marine_facility.renewals(asset),
+                           today_date=date.today(), **_context())
 
 
 @bp.get("/assets/<int:asset_id>/environment")
@@ -938,6 +939,7 @@ def carbon(asset_id: int):
     asset = _asset_or_404(asset_id)
     co2 = marine_facility.carbon(asset)
     return render_template("marine/carbon.html", asset=asset, co2=co2, chart=carbon_months(co2["months"]),
+                           levers=marine_facility.levers(asset, co2),
                            rules=marine_facility.compliance(asset), **_context())
 
 

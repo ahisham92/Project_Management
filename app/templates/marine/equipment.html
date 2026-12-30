@@ -89,5 +89,24 @@
   </div>
 </div>
 </section>
+
+<section class="mt-panel" data-tab="Renewal choices" data-slug="renewals">
+<div class="card">
+  <div class="card-head"><div><h2>When each kind reaches the end of its life</h2>
+    <p class="small muted" style="margin-top:2px">The ways to renew each kind of equipment, judged on its oldest unit, with what each costs a unit a year. Near the end of its life an overhaul or running on become choices too. Prices are indicative.</p></div></div>
+  <div class="card-body table-scroll">
+    <table class="table mt-renewals">
+      <thead><tr><th>Equipment</th><th>Ways to renew it</th><th class="right">Up front, a unit</th><th class="right">A unit, a year</th></tr></thead>
+      <tbody>{% for r in renewals %}{% for o in r['options'] %}
+        <tr{% if o['best'] %} class="mt-options-best"{% endif %}>
+          {% if loop.first %}<td rowspan="{{ r['options'] | length }}"><strong>{{ r['kind'] }}</strong><div class="small muted">{{ r['units'] }} unit{{ 's' if r['units'] > 1 }}; oldest {{ r['oldest'] }}, {% if r['years_left'] %}{{ '%g' | format(r['years_left']) }} years left{% else %}at the end of its life{% endif %}</div></td>{% endif %}
+          <td><strong>{{ o['title'] }}</strong>{% if o['best'] %} <span class="badge good">Best</span>{% endif %}<br><small class="muted">{{ o['what'] }}</small></td>
+          <td class="right tabular">{{ '$' ~ '{:,}'.format(o['upfront']) if o['upfront'] else '—' }}</td>
+          <td class="right tabular">${{ '{:,}'.format(o['a_year']) }}</td></tr>{% endfor %}{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+</section>
 </div>
 {% endblock %}

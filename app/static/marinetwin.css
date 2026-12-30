@@ -428,3 +428,4 @@
 .mt-options-best td { background: rgba(67, 160, 71, .08); }
 .mt-choices { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
 .mt-choices li { padding: 4px 8px; border-radius: 6px; }
+.mt-renewals td[rowspan] { background: none; vertical-align: top; }

@@ -115,3 +115,19 @@ def test_a_choice_with_its_own_place_is_finished_in_the_box(app, signed_in):
     assert "spec-fill.js" in page
     story = signed_in.get(f"/specs/sets/{set_id}/story").get_data(as_text=True)
     assert "spec-fill.js" in story
+
+
+def test_more_same_words():
+    for a, b in [("(1.21 mm), minimum", "1.21 mm, minimum"), ("ASTM A615/A615M, (Grade 420)", "ASTM A615/A615M (Grade 420)"),
+                 ("and the following Procedures:", "and the following Procedures")]:
+        assert same_words(a) == same_words(b), (a, b)
+
+
+def test_choice_labels():
+    from app.specs_questions import choice_label
+
+    assert str(choice_label("or BS EN 450-1")) == '<span class="spec-pill-join">…or</span> BS EN 450-1'
+    assert str(choice_label(". A computer system shall be available")) == "A computer system shall be available"
+    assert "Nothing more" in str(choice_label("."))
+    assert str(choice_label("Orange <b>")) == "Orange &lt;b&gt;"
+    assert str(choice_label("and/or sealant")) == '<span class="spec-pill-join">…and/or</span> sealant'

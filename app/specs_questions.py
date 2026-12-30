@@ -18,6 +18,8 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from markupsafe import Markup
+
 from . import specs, specs_blanks
 from .db import get_db, query
 
@@ -490,7 +492,7 @@ def _balanced(text: str) -> str:
 def same_words(text: str) -> str:
     """A choice as compared with the others: case, spacing, a closing full
     stop and trailing zeros ("0. 35", "0.40") make no other answer."""
-    t = re.sub(r"[\"“”‘’]", "", (text or "").lower())
+    t = re.sub(r"[\"“”‘’()]", "", (text or "").lower()).replace(",", " ")
     t = re.sub(r"(?<=\w)-(?=[\w ]|$)|(?<=\w)-\B", " ", t).replace("#", "# ")
     t = re.sub(r"\s+([)\],.;:])", r"\1", " ".join(t.split()))
     t = re.sub(r"\s*/\s*", "/", t)
@@ -498,7 +500,26 @@ def same_words(text: str) -> str:
     t = re.sub(r"(\d\.\d*?)0+\b", r"\1", t)
     t = re.sub(r"(\d)\.(?!\d)", r"\1", t)
     t = re.sub(r"(\d)\s+(?=[a-z%°³²])", r"\1", t).replace("³", "3").replace("²", "2")
-    return t.strip(" .;,")
+    return t.strip(" .;,:")
+
+
+JOIN = re.compile(r"^(and|or|and/or)\s+(?=\S)", re.I)
+
+
+def choice_label(text: str) -> Markup:
+    """A choice as its button reads: one that only goes on from the words
+    before it ("or BS EN 450-1") shows its "or" muted, a stray full stop the
+    master left at its start is not shown, and a choice that is only a full
+    stop ends the sentence there. The value written into the text is the
+    master's, unchanged."""
+    words = (text or "").strip()
+    if not re.search(r"\w", words):
+        return Markup('<span class="spec-pill-join">Nothing more</span> (end the sentence there)')
+    words = re.sub(r"^[.,;:]\s+(?=\w)", "", words)
+    m = JOIN.match(words)
+    if m:
+        return Markup('<span class="spec-pill-join">…{}</span> {}').format(m.group(1), words[m.end():])
+    return Markup("{}").format(words)
 
 
 def unique_choices(choices: list[str], prefer: Any = None) -> list[str]:

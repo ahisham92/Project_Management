@@ -422,6 +422,11 @@ dialog::backdrop{background:var(--scrim);backdrop-filter:blur(1.5px)}
 .dlg h2{margin-top:0;font-size:17px}
 .dlg h3{font-size:13px;margin:16px 0 6px;color:var(--t0)}
 .dlg .rowbtns{justify-content:flex-end;margin-top:18px;padding-top:12px;border-top:1px solid var(--stroke)}
+.study{position:relative;max-width:760px;margin:8px 0 14px}.study svg{display:block;width:100%;height:auto;--s1c:#2a78d6;--s2c:#eb6834;--s3c:#1baf7a;--s4c:#eda100}
+html[data-theme=dark] .study svg,html[data-theme=dark] .study .tip3d{--s1c:#3987e5;--s2c:#d95926;--s3c:#199e70;--s4c:#c98500}.study .tip3d{--s1c:#3987e5;--s2c:#d95926;--s3c:#199e70;--s4c:#c98500}
+.study text{font:11px var(--ui);fill:var(--t2)}.study .grid{stroke:var(--stroke)}.study .lim{stroke:var(--bad);stroke-width:1.5;stroke-dasharray:6 4}.study .limt{fill:var(--bad)}.study .base,.study .cross{stroke:var(--t3);stroke-dasharray:2 3}
+.study path{fill:none;stroke-width:2;stroke-linejoin:round}.study .s1{stroke:var(--s1c)}.study .s2{stroke:var(--s2c)}.study path.s2{stroke-dasharray:8 5}.study .s3{stroke:var(--s3c)}.study .s4{stroke:var(--s4c)}.study .lead{stroke-width:1.5}.study circle{fill:var(--s1);stroke-width:2}
+.study i{display:inline-block;width:12px;height:3px;margin-right:6px;vertical-align:middle}.study i.s1{background:var(--s1c)}.study i.s2{background:var(--s2c)}.study i.s3{background:var(--s3c)}.study i.s4{background:var(--s4c)}
 .board{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;max-height:46vh;overflow:auto;margin:8px 0;padding:2px}
 .board .shot{margin:0;border:1px solid var(--stroke);border-radius:var(--r-s);overflow:hidden;background:var(--s2)}
 .board .shot.off .pic{opacity:.3;filter:grayscale(1)}
@@ -689,6 +694,10 @@ html[data-theme=dark] .tablewrap.ropechart{background:var(--paper)}
       <div class="rgroup"><div class="ritems">
         <button id="btnReport" class="rbig" title="A Word or PDF report of the inputs and results" data-kt="E"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M6 3h8.5L19 7.5V21H6z"/><path d="M14 3v5h5M9 12h7M9 15.5h7M9 19h4"/></svg>Export report</button>
         <button id="btnVideo" class="rbig" title="A video that walks through the berth, each vessel and each scenario, with the results on screen" data-kt="V"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10.5l5-3v9l-5-3z"/></svg>Export video</button>
+        <div class="rstack">
+          <button id="btnXlsx" class="rsmall" title="An Excel workbook of the inputs and results"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M2 6h12M2 9.7h12M6 6v7.5"/></svg>Excel</button>
+          <button id="btnDxf" class="rsmall" title="The plan as a DXF drawing in metres, for AutoCAD"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 13.5L8 2.5l5.5 11zM5 9h6"/></svg>DXF drawing</button>
+        </div>
       </div><div class="rlabel">Output</div></div>
       <div class="rgroup"><div class="ritems">
         <button class="rbig" data-palette="1" title="Find a command or a tab (Ctrl+K)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg>Find</button>
@@ -724,6 +733,8 @@ html[data-theme=dark] .tablewrap.ropechart{background:var(--paper)}
     <div class="tab" id="tab-gen"></div>
     <div class="tab" id="tab-fend"></div>
     <div class="tab" id="tab-results"></div>
+    <div class="tab" id="tab-study"></div>
+    <div class="tab" id="tab-cmp"></div>
     <div class="tab" id="tab-motion"></div>
     <div class="tab" id="tab-method"></div>
     <div class="tab" id="tab-defs"></div>
@@ -785,6 +796,7 @@ html[data-theme=dark] .tablewrap.ropechart{background:var(--paper)}
     <div class="rowbtns">
       <button id="vidShow" title="Draws a picture of every shot, to choose from before the video is made">Show the shots</button>
       <button id="vidStills" hidden title="Saves the pictures of the ticked shots as one zip file">Save the pictures</button>
+      <button id="vidPptx" hidden title="A PowerPoint file with one ticked shot on each slide">Save as PowerPoint</button>
       <button id="vidReset" hidden title="Every shot back in, each at its own length">Reset the shots</button>
       <button id="vidRecord" class="primary" title="Makes the video file and saves it to your downloads">Download video</button>
       <button id="vidPreview">Play it here first</button>
@@ -4618,7 +4630,7 @@ const MoorReport = (() => {
   /* ---------------- ZIP (stored, no compression) ---------------- */
   const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
   function crc32(u8) { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
-  function zip(files) {                                    // files: [{name, data: Uint8Array|string}]
+  function zip(files, type) {                                    // files: [{name, data: Uint8Array|string}]
     const parts = [], central = [];
     let offset = 0;
     const now = new Date();
@@ -4643,7 +4655,7 @@ const MoorReport = (() => {
     const end = new DataView(new ArrayBuffer(22));
     end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
     end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
-    return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: type || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
   }
 
   // relative column widths from content length (shared by both writers)
@@ -5408,10 +5420,10 @@ function changed(redrawTabs) {
 /* ---------- tabs ---------- */
 const TABS = [
   ['vessel', 'Vessel'], ['berth', 'Berth'], ['lt', 'Line & fender types'],
-  ['lines', 'Mooring lines'], ['env', 'Environment & criteria'], ['scn', 'Scenarios & video'], ['gen', 'Generate lines'], ['fend', 'Fender design'], ['results', 'Results'], ['motion', 'Vessel motion'], ['method', 'Method'], ['defs', 'Definitions']
+  ['lines', 'Mooring lines'], ['env', 'Environment & criteria'], ['scn', 'Scenarios & video'], ['study', 'What-if study'], ['cmp', 'Compare with OptiMoor'], ['gen', 'Generate lines'], ['fend', 'Fender design'], ['results', 'Results'], ['motion', 'Vessel motion'], ['method', 'Method'], ['defs', 'Definitions']
 ];
 let activeTab = 'vessel';
-const NAV = [['Inputs', ['vessel', 'berth', 'lt', 'lines', 'env']], ['Design', ['gen', 'fend']], ['Analysis', ['scn', 'results', 'motion']], ['Reference', ['method', 'defs']]];
+const NAV = [['Inputs', ['vessel', 'berth', 'lt', 'lines', 'env']], ['Design', ['gen', 'fend']], ['Analysis', ['scn', 'results', 'study', 'cmp', 'motion']], ['Reference', ['method', 'defs']]];
 // the StepIndicator above the inputs: a step is ticked once it has what the analysis needs
 const STEPS = [
   ['vessel', 'Vessel', () => !!(P.vessel && (P.vessel.LOA > 0 || P.vessel.name))],
@@ -5460,6 +5472,8 @@ function setTab(id) {
   });
   drawSteps();
   if (id === 'motion') enterMotion();
+  if (id === 'study') renderStudyTab();
+  if (id === 'cmp') renderCompareTab();
   if (id === 'results') { const c = $('chkPanel'); if (c) c.replaceWith(checkPanel()); }
 }
 function markTabs() { $('tb-results').classList.toggle('stale', !!(RES && stale)); drawSteps(); }
@@ -8230,7 +8244,7 @@ function renderResults() {
   ct.addEventListener('click', e => { const t = e.target.closest('[data-k]'); if (t) selectCase(+t.dataset.k); });
   box.append(ct);
   box.append(el('p', { class: 'note', text: `Environmental loads are in the axes of vessel 1. Offsets are the movement of ${M.moveAt === 'midships' ? 'midships' : 'each vessel\'s target point on its side towards the berth (' + M.ships.map((sh, i) => (M.nShips > 1 ? 'V' + (i + 1) + ' ' : '') + (sh.targetA ? fmt(sh.targetA, 1) + ' m ' + (sh.targetA > 0 ? 'forward of' : 'aft of') + ' midships' : 'midships')).join(', ') + '), as OptiMoor reports them,'} measured from ${M.moveFrom === 'tended' ? 'where it settled once the lines were tended' : 'its target position with the fenders just touching, before any load, as OptiMoor does'}, in its own axes: surge positive forward, sway positive to port (off the berth when alongside), yaw positive bow to port. Governing use is the highest ratio of any check to its limit.` }));
-  box.append(el('div', { class: 'rowbtns' }, el('button', { onclick: exportCSV }, 'Export results (CSV)')));
+  box.append(el('div', { class: 'rowbtns' }, [el('button', { class: 'primary', onclick: exportXLSX }, 'Export to Excel'), el('button', { onclick: exportCSV }, 'Export results (CSV)'), el('button', { onclick: () => setTab('study') }, 'What-if study…'), el('button', { onclick: () => setTab('cmp') }, 'Compare with OptiMoor…')]));
 }
 function tableBox(html, cls) {
   const w = el('div', { class: 'tablewrap' });
@@ -9035,7 +9049,7 @@ function drawPlan() {
     ctx.beginPath(); ctx.arc(px, py, r, 0, 2 * Math.PI); ctx.fill();
     if (hov) { ctx.beginPath(); ctx.arc(px, py, r + 4, 0, 2 * Math.PI); ctx.strokeStyle = tool === 'bollards' ? '#B7372A' : '#2F7D68'; ctx.lineWidth = 2.5; ctx.stroke(); }
     geom.bollards.push({ id: b.id, px, py, X: b.X, Y: b.Y });
-    bLabels.push({ x: px, text: b.id + (useRes ? ' ' + fmt(b.load) + ' kN' : ''), color: '#16283D', weight: '600' });
+    bLabels.push({ x: px, text: b.id + (useRes && b.load > 0.5 ? ' ' + fmt(b.load) + ' kN' : ''), color: '#16283D', weight: '600' });
   });
 
   if (hover && hover.kind === 'place') {
@@ -10434,7 +10448,7 @@ async function runJob(job, lines, quick, opts = {}) {
       await tick();
     }
     out.loss = L;
-  } else if (!quick && mode !== 'off') {
+  } else if (!quick && !opts.noLoss && mode !== 'off') {
     const rows = new Map(); let D = null;
     for (const pr of (pairs.length ? pairs : [null])) {
       if (scnStop) break;
@@ -10632,7 +10646,7 @@ function renderScenarioTab() {
   });
   tbl.append(tb);
   const w = el('div', { class: 'tablewrap' }); w.append(tbl); t.append(w);
-  t.append(el('div', { class: 'rowbtns' }, el('button', { onclick: exportScenarioCSV }, 'Export scenario results (CSV)')));
+  t.append(el('div', { class: 'rowbtns' }, [el('button', { class: 'primary', onclick: exportXLSX }, 'Export to Excel'), el('button', { onclick: exportScenarioCSV }, 'Export scenario results (CSV)')]));
 
   // per vessel: the fender berthing check and how much of each line is used over every scenario
   t.append(el('h2', { text: 'Each vessel: berthing on the fenders, and use of the lines' }));
@@ -10688,6 +10702,367 @@ function openScenarioResult(k) {
   RESALL = r.RESALL; RESALL.fp = inputPrint(P); stale = false; setRun(r.m.run); sel = r.m.case;
   renderResults(); markTabs(); setTab('results'); setupSlider(); drawPlan();
   showMsg(`Showing ${D.name}. ` + (many > 1 ? `The results cover its ${many} current and wave directions; the Environment tab shows the governing pair.` : 'The Environment tab carries its loading and weather for now.'), 'info');
+}
+
+/* ---------- what-if study ----------
+   One scenario run again and again with one input moved through a range, to see how much is in hand and where the
+   mooring stops meeting its criteria. The project itself is not changed. */
+const WHAT = {
+  wind: { label: 'Wind speed', unit: 'm/s', key: 'windSpeed', mode: 'windMode', lo: 0.6, hi: 1.5, d: 1 },
+  current: { label: 'Current speed', unit: 'm/s', key: 'currentSpeed', mode: 'currentMode', lo: 0.5, hi: 2, d: 2 },
+  hs: { label: 'Wave height Hs', unit: 'm', key: 'waveHs', mode: 'waveMode', lo: 0.5, hi: 1.5, d: 2 },
+  tz: { label: 'Wave period Tz', unit: 's', key: 'wavePeriod', mode: 'waveMode', lo: 0.6, hi: 1.4, d: 1 },
+  level: { label: 'Water level', unit: 'm CD', key: 'waterLevel', add: 1.5, d: 2 },
+  pre: { label: 'Pretension, all lines', unit: '% of entered', pct: true, lo: 0.5, hi: 1.5, d: 0 }
+};
+const STUDY_KEYS = [['line', 'Mooring lines', 's1'], ['bol', 'Bollards', 's2'], ['fen', 'Fenders', 's3'], ['move', 'Movement', 's4']];
+const STOPT = { run: 0, kind: 'one', x: 'wind', y: 'hs', from: '', to: '', n: '7' };
+let STUDY = null;
+function studyBase(job, k) {
+  const W = WHAT[k]; if (W.pct) return 100;
+  const E = scenarioProject(job).environment;
+  if (W.mode && (!E[W.mode] || E[W.mode] === 'off')) return null;
+  if ((k === 'tz') && !(Number(E.waveHs) > 0)) return null;
+  const v = Number(E[W.key]); return Number.isFinite(v) && (k === 'level' || v > 0) ? v : null;
+}
+function studyRange(job, k) {
+  const W = WHAT[k], b = studyBase(job, k); if (b == null) return null;
+  const r = v => Number(v.toFixed(W.d));
+  return W.add ? [r(b - W.add), r(b + W.add)] : [r(b * W.lo), r(b * W.hi)];
+}
+// the scenario with some inputs replaced; the lines are given back when their pretension is changed
+function studyJob(job, set) {
+  const s = Object.assign({}, job.scn, { auto: undefined }); if (job.scn.auto) s.cond = '';
+  let lines = null;
+  Object.entries(set).forEach(([k, v]) => {
+    if (WHAT[k].pct) lines = (fleetList().find(q => q.i === job.vi).pj.lines || []).map(l => Object.assign({}, l, { pretension: Number(l.pretension) * v / 100 }));
+    else s[WHAT[k].key] = v;
+  });
+  return [Object.assign({}, job, { scn: s }), lines];
+}
+function studyRead(r) {
+  const m = r.m, E = r.pj.environment, a = Number(E.maxSurge) > 0 ? m.surge / Number(E.maxSurge) : 0, b = Number(E.maxSway) > 0 ? m.sway / Number(E.maxSway) : 0;
+  const moves = Number(E.maxSurge) > 0 || Number(E.maxSway) > 0;
+  return { line: m.pct / m.allow, bol: m.bolSwl > 0 ? m.bolU : null, fen: m.fenRated > 0 ? m.fenD / m.fenRated : null, move: moves ? Math.max(a, b) : null,
+    pct: m.pct, lineId: m.line, bolKN: m.bol, bolId: m.bolId, fenKN: m.fen, fenId: m.fenId, surge: m.surge, sway: m.sway, util: m.util, pass: m.pass, bad: m.bad, why: m.gov ? m.gov.text : '' };
+}
+async function runStudy(onStep) {
+  if (scnBusy) return null;
+  const jobs = scenarioJobs(), job = jobs[Math.min(STOPT.run, jobs.length - 1)]; if (!job) return null;
+  const k = STOPT.x, y = STOPT.y, n = Math.max(3, Math.min(15, Number(STOPT.n) || 7)), of = P;
+  const seq = (kk, lo, hi, m) => [...new Set([...Array(m)].map((_, i) => Number((lo + (hi - lo) * i / (m - 1)).toFixed(WHAT[kk].d + 1))))];
+  scnBusy = true; scnStop = false; showMsg('');
+  const say = t => { scnProgress = t; if (onStep) onStep(); };
+  const one = async set => { const [j, l] = studyJob(job, set); return studyRead(await runJob(j, l, false, { noLoss: true })); };
+  const out = { kind: STOPT.kind, x: k, y, name: `${job.vessel}, ${job.scn.name}`, fp: '', rows: [] };
+  try {
+    fleetRefresh(); out.fp = scenarioPrint();
+    if (STOPT.kind === 'all') {
+      const ks = Object.keys(WHAT).filter(q => studyBase(job, q) != null);
+      say('Running it as it is'); await tick(); out.base = await one({});
+      for (let i = 0; i < ks.length && !scnStop; i++) {
+        const b = studyBase(job, ks[i]), dv = WHAT[ks[i]].add ? 0.5 : Math.abs(b) * 0.1; say(`${WHAT[ks[i]].label} (${i + 1} of ${ks.length})`); await tick();
+        const lo = await one({ [ks[i]]: b - dv }); await tick(); const hi = await one({ [ks[i]]: b + dv });
+        if (!scnStop) out.rows.push({ k: ks[i], b, dv, lo, hi });
+      }
+      out.rows.sort((p, q) => Math.max(Math.abs(q.lo.util - out.base.util), Math.abs(q.hi.util - out.base.util)) - Math.max(Math.abs(p.lo.util - out.base.util), Math.abs(p.hi.util - out.base.util)));
+    } else {
+      const R = studyRange(job, k); if (!R) throw new Error(`${WHAT[k].label} is not applied in this scenario, so it cannot be varied.`);
+      const lo = STOPT.from === '' ? R[0] : Number(STOPT.from), hi = STOPT.to === '' ? R[1] : Number(STOPT.to);
+      if (!(hi > lo)) throw new Error('The end of the range must be above its start.');
+      if (k !== 'level' && lo < 0) throw new Error('The range cannot start below zero.');
+      out.b = studyBase(job, k);
+      if (STOPT.kind === 'two') {
+        if (y === k) throw new Error('Choose two different inputs.');
+        const Q = studyRange(job, y); if (!Q) throw new Error(`${WHAT[y].label} is not applied in this scenario, so it cannot be varied.`);
+        out.by = studyBase(job, y); out.xs = seq(k, lo, hi, Math.min(n, 9)); out.ys = seq(y, Q[0], Q[1], Math.min(n, 9)); out.grid = [];
+        for (const b of out.ys) { const row = []; for (const a of out.xs) { if (scnStop) break; say(`Run ${out.grid.length * out.xs.length + row.length + 1} of ${out.xs.length * out.ys.length}`); await tick(); row.push(await one({ [k]: a, [y]: b })); } if (scnStop) break; out.grid.push(row); }
+        if (!out.grid.length) return null; out.ys = out.ys.slice(0, out.grid.length);
+      } else {
+        const all = seq(k, lo, hi, n), near = (hi - lo) / (n - 1) * 0.15, in1 = out.b >= lo && out.b <= hi, xs = in1 ? [...all.filter((v, i) => i === 0 || i === all.length - 1 ? Math.abs(v - out.b) > 1e-6 : Math.abs(v - out.b) > near), out.b].sort((p, q) => p - q) : all;
+        for (let i = 0; i < xs.length && !scnStop; i++) { say(`Run ${i + 1} of ${xs.length}`); await tick(); const r = await one({ [k]: xs[i] }); if (!scnStop) out.rows.push(Object.assign({ v: xs[i] }, r)); }
+        if (out.rows.length < 2) return null;
+      }
+    }
+    out.stopped = scnStop; if (P === of) STUDY = out; return out;
+  } catch (e) { showMsg('The study could not be run. ' + e.message); return null; }
+  finally { scnBusy = false; scnProgress = ''; }
+}
+// where the use of the governing limit crosses 100%, read between neighbouring runs
+function studyLimits(S) {
+  const o = []; for (let i = 1; i < S.rows.length; i++) { const a = S.rows[i - 1], b = S.rows[i]; if (a.pass !== b.pass) { const w = (1 - a.util) / ((b.util - a.util) || 1); o.push({ v: a.v + (b.v - a.v) * (w >= 0 && w <= 1 ? w : 0.5), up: a.pass, why: (a.pass ? b : a).why }); } }
+  return o;
+}
+function studyWords(S) {
+  const W = WHAT[S.x], f = v => W.pct ? `${fmt(v, W.d)}% of the entered pretension` : `${fmt(v, W.d)} ${W.unit}`, L = studyLimits(S), lo = S.rows[0], hi = S.rows[S.rows.length - 1];
+  if (!L.length) return S.rows.every(r => r.pass) ? `Every criterion is met over the whole range, ${f(lo.v)} to ${f(hi.v)}. The most used is ${studyUse(Math.max(...S.rows.map(r => r.util)))} of its limit.` : `The criteria are not met anywhere from ${f(lo.v)} to ${f(hi.v)}: ${S.rows[0].why}.`;
+  return L.map(q => q.up ? `The criteria are met up to about ${f(q.v)}. Above it: ${q.why}.` : `The criteria are met from about ${f(q.v)} up. Below it: ${q.why}.`).join(' ') + (S.b != null ? ` The scenario has ${f(S.b)}.` : '') + ' The limit is read between two runs; narrow the range for a closer value.';
+}
+function studyChart(S) {
+  const W = WHAT[S.x], w0 = 640, H = 300, L = 46, R = 96, T = 14, B = 38, rows = S.rows, keys = STUDY_KEYS.filter(([k]) => rows.some(r => r[k] != null));
+  const x0 = rows[0].v, x1 = rows[rows.length - 1].v, top = Math.max(1.1, ...rows.flatMap(r => keys.map(([k]) => r[k] || 0))) * 1.06, cap = Math.min(top, 3);
+  const X = v => L + (v - x0) / (x1 - x0) * (w0 - L - R), Y = v => H - B - Math.min(v, cap) / cap * (H - T - B), stp = cap > 2 ? 0.5 : 0.25;
+  let g = ''; for (let v = 0; v <= cap; v += stp) g += `<line x1="${L}" x2="${w0 - R}" y1="${Y(v)}" y2="${Y(v)}" class="grid"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${Math.round(v * 100)}%</text>`;
+  const every = Math.ceil(rows.length / 9); rows.forEach((r, i) => { if (i % every === 0) g += `<text x="${X(r.v)}" y="${H - B + 16}" text-anchor="middle">${fmt(r.v, W.d)}</text>`; });
+  // names at the ends of the lines, moved apart where they would meet
+  const ends = keys.map(([k, n, c]) => ({ k, n, c, y: Y(rows[rows.length - 1][k] || 0) })).sort((a, b) => a.y - b.y); ends.forEach((e, i) => { e.t = Math.max(e.y, i ? ends[i - 1].t + 14 : T); }); const over = ends.length ? ends[ends.length - 1].t - (H - B) : 0; if (over > 0) ends.forEach(e => { e.t -= over; });
+  const box = el('div', { class: 'study' });
+  box.innerHTML = `<svg viewBox="0 0 ${w0} ${H}" role="img" aria-label="Use of each limit against ${lowLabel(S.x)}">${g}
+    <line x1="${L}" x2="${w0 - R}" y1="${Y(1)}" y2="${Y(1)}" class="lim"/><text x="${L + 4}" y="${Y(1) - 5}" class="limt">Limit</text>
+    ${S.b != null && S.b >= x0 && S.b <= x1 ? `<line x1="${X(S.b)}" x2="${X(S.b)}" y1="${T}" y2="${H - B}" class="base"/><text x="${X(S.b) + 4}" y="${T + 9}">as set</text>` : ''}
+    ${keys.map(([k, , c]) => `<path class="${c}" d="${rows.map((r, i) => (i ? 'L' : 'M') + X(r.v).toFixed(1) + ' ' + Y(r[k] || 0).toFixed(1)).join('')}"/>`).join('')}
+    ${ends.map(e => `<line x1="${w0 - R + 2}" y1="${e.y}" x2="${w0 - R + 12}" y2="${e.t}" class="${e.c} lead"/><text x="${w0 - R + 15}" y="${e.t + 4}">${e.n}</text>`).join('')}
+    ${top > cap ? `<text x="${w0 - R}" y="${T - 3}" text-anchor="end">values over ${Math.round(cap * 100)}% are drawn at the top</text>` : ''}<text x="${(L + w0 - R) / 2}" y="${H - 4}" text-anchor="middle">${W.label} (${W.unit})</text>
+    <line class="cross" y1="${T}" y2="${H - B}" visibility="hidden"/><g class="dots"></g><rect class="hit" x="${L - 8}" y="0" width="${w0 - L - R + 16}" height="${H - B}" fill="transparent"/></svg><div class="tip3d" hidden></div>`;
+  const svg = box.querySelector('svg'), tip = box.querySelector('.tip3d'), cr = box.querySelector('.cross'), dots = box.querySelector('.dots');
+  const off = () => { tip.hidden = true; cr.setAttribute('visibility', 'hidden'); dots.innerHTML = ''; };
+  box.querySelector('.hit').addEventListener('pointermove', e => {
+    const b = svg.getBoundingClientRect(), px = (e.clientX - b.left) / b.width * w0, r = rows.reduce((p, q) => Math.abs(X(q.v) - px) < Math.abs(X(p.v) - px) ? q : p);
+    cr.setAttribute('x1', X(r.v)); cr.setAttribute('x2', X(r.v)); cr.setAttribute('visibility', 'visible');
+    dots.innerHTML = keys.map(([k, , c]) => `<circle class="${c}" cx="${X(r.v)}" cy="${Y(r[k] || 0)}" r="4"/>`).join('');
+    tip.innerHTML = `<b>${fmt(r.v, W.d)} ${W.unit}</b><br>` + keys.map(([k, n, c]) => `<i class="${c}"></i>${n} <b>${studyUse(r[k])}</b>`).join('<br>'); tip.hidden = false;
+    const left = X(r.v) / w0 * b.width; tip.style.left = (left > b.width * 0.55 ? left - tip.offsetWidth - 12 : left + 12) + 'px'; tip.style.top = '24px';
+  });
+  box.querySelector('.hit').addEventListener('pointerleave', off);
+  return box;
+}
+function studyTable(S) {
+  const use = studyUse, bg = v => v == null ? '' : ` style="background:${heatBg(v * 100, 100)}"`, res = r => r.pass ? '<span class="flag ok">met</span>' : `<span class="flag bad">${esc(r.bad ? r.bad + ' not converged' : r.why)}</span>`;
+  if (S.kind === 'all') {
+    const f = v => signed(v * 100, 1);
+    return tableBox(`<thead><tr><th>Input</th><th class="n">As set</th><th class="n">Change tried</th><th class="n">Governing use, lower</th><th class="n">Governing use, higher</th><th class="n">Line load, lower to higher</th></tr></thead><tbody>${S.rows.map(r => { const W = WHAT[r.k]; return `<tr><td>${W.label}</td><td class="n">${fmt(r.b, W.d)} ${W.unit}</td><td class="n">± ${fmt(r.dv, Math.max(1, W.d))}</td><td class="n"${bg(r.lo.util)}>${use(r.lo.util)} <span class="note">${f(r.lo.util - S.base.util)}</span></td><td class="n"${bg(r.hi.util)}>${use(r.hi.util)} <span class="note">${f(r.hi.util - S.base.util)}</span></td><td class="n">${fmt(r.lo.pct, 1)} to ${fmt(r.hi.pct, 1)}% MBL</td></tr>`; }).join('')}</tbody>`);
+  }
+  if (S.kind === 'two') {
+    const A = WHAT[S.x], C = WHAT[S.y];
+    return tableBox(`<thead><tr><th>${C.label} (${C.unit})</th>${S.xs.map(v => `<th class="n">${fmt(v, A.d)}</th>`).join('')}</tr></thead><tbody>${S.ys.map((v, j) => `<tr><td><b>${fmt(v, C.d)}</b></td>${S.grid[j].map((r, i) => `<td class="n" style="background:${heatBg(r.pass ? Math.min(r.util * 100, 100) : 101, 100)}" title="${esc(`${A.label} ${fmt(S.xs[i], A.d)} ${A.unit}, ${C.label} ${fmt(v, C.d)} ${C.unit}: line ${fmt(r.pct, 1)}% MBL, bollard ${fmt(r.bolKN, 0)} kN. ${r.pass ? 'Criteria met' : r.why}`)}">${r.pass ? '' : '✕ '}${use(r.util)}</td>`).join('')}</tr>`).join('')}</tbody>`);
+  }
+  const W = WHAT[S.x];
+  return tableBox(`<thead><tr><th class="n">${W.label} (${W.unit})</th><th class="n">Highest line (% MBL)</th><th class="n">Of allowable</th><th class="n">Highest bollard (kN)</th><th class="n">Of SWL</th><th class="n">Fender deflection, of rated</th><th class="n">Surge (m)</th><th class="n">Sway (m)</th><th>Criteria</th></tr></thead><tbody>${S.rows.map(r => `<tr${Math.abs(r.v - S.b) < 1e-6 ? ' style="font-weight:600"' : ''}><td class="n">${fmt(r.v, W.d)}</td><td class="n">${fmt(r.pct, 1)} <span class="note">${esc(r.lineId)}</span></td><td class="n"${bg(r.line)}>${use(r.line)}</td><td class="n">${fmt(r.bolKN, 0)} <span class="note">${esc(r.bolId)}</span></td><td class="n"${bg(r.bol)}>${use(r.bol)}</td><td class="n"${bg(r.fen)}>${use(r.fen)}</td><td class="n">${fmt(r.surge, 2)}</td><td class="n">${fmt(r.sway, 2)}</td><td>${res(r)}</td></tr>`).join('')}</tbody>`);
+}
+const lowLabel = k => WHAT[k].label.charAt(0).toLowerCase() + WHAT[k].label.slice(1), studyUse = v => v == null ? '–' : v > 9.99 ? 'over 999%' : fmt(v * 100, 0) + '%', signed = (v, d) => { const t = fmt(Math.abs(v), d); return (Number(t.replace(/,/g, '')) === 0 ? '' : v > 0 ? '+' : '−') + t; };
+const studyStale = () => !!(STUDY && STUDY.fp !== scenarioPrint());
+function renderStudyTab() {
+  const t = $('tab-study'); if (!t) return; t.innerHTML = '';
+  t.append(el('h2', { text: 'What-if study' }));
+  t.append(el('p', { class: 'note', text: 'Runs one scenario many times with an input moved through a range, to show how much is in hand and where the criteria stop being met. Nothing in the project is changed.' }));
+  const jobs = scenarioJobs(); if (!jobs.length) { t.append(el('p', { class: 'note flag warn', text: 'There is no scenario to run. Add one on the Scenarios tab.' })); return; }
+  STOPT.run = Math.min(STOPT.run, jobs.length - 1); const job = jobs[STOPT.run];
+  const g = el('div', { class: 'fields' }), add = (l, n) => g.append(el('div', { class: 'field' }, [el('label', { text: l }), el('div', { class: 'in' }, n)]));
+  const sel = (k, opts, num) => el('select', { 'aria-label': k, disabled: scnBusy, onchange: e => { STOPT[k] = num ? Number(e.target.value) : e.target.value; if (k === 'x' || k === 'run') STOPT.from = STOPT.to = ''; renderStudyTab(); } }, opts.map(([v, l, d]) => el('option', { value: String(v), selected: String(STOPT[k]) === String(v), disabled: !!d }, l)));
+  let has = {}; try { Object.keys(WHAT).forEach(k => { has[k] = studyRange(job, k); }); } catch (e) { t.append(el('p', { class: 'note flag bad', text: e.message })); return; }
+  if (!has[STOPT.x]) STOPT.x = 'pre'; if (!has[STOPT.y] || STOPT.y === STOPT.x) STOPT.y = Object.keys(WHAT).find(k => has[k] && k !== STOPT.x) || STOPT.y;
+  const ins = Object.entries(WHAT).map(([k, W]) => [k, W.label + (has[k] ? '' : ' (not applied)'), !has[k]]);
+  add('Scenario', sel('run', jobs.map((j, i) => [i, `${j.vessel}, ${j.scn.name}`]), true));
+  add('Study', sel('kind', [['one', 'One input through a range'], ['two', 'Two inputs together'], ['all', 'Which input matters most']]));
+  if (STOPT.kind !== 'all') {
+    const R = has[STOPT.x]; add(STOPT.kind === 'two' ? 'Across' : 'Input', sel('x', ins)); if (STOPT.kind === 'two') add('Down', sel('y', ins.map(q => [q[0], q[1], q[2] || q[0] === STOPT.x])));
+    [['from', 'From', 0], ['to', 'To', 1]].forEach(([k, l, i]) => add(`${l} (${WHAT[STOPT.x].unit})`, el('input', { type: 'number', step: 'any', 'aria-label': l, value: STOPT[k], placeholder: fmt(R[i], WHAT[STOPT.x].d), oninput: e => { STOPT[k] = e.target.value === '' ? '' : Number(e.target.value); } })));
+    add('Runs', sel('n', [['5', '5'], ['7', '7'], ['9', '9'], ['13', '13']]));
+  }
+  t.append(g);
+  const prog = el('span', { class: 'note', id: 'stuProg', text: scnProgress }), upd = () => { const p = $('stuProg'); if (p) p.textContent = scnProgress; };
+  t.append(el('div', { class: 'rowbtns' }, [el('button', { class: 'primary', id: 'stuRun', disabled: scnBusy, onclick: async () => { const j = runStudy(upd); renderStudyTab(); await j; renderStudyTab(); } }, 'Run the study'), scnBusy ? el('button', { onclick: () => { scnStop = true; } }, 'Stop') : null, prog]));
+  const S = STUDY; if (!S) return;
+  t.append(el('h2', { text: S.kind === 'all' ? `What matters most: ${S.name}` : S.kind === 'two' ? `${WHAT[S.x].label} with ${lowLabel(S.y)}: ${S.name}` : `${WHAT[S.x].label}: ${S.name}` }));
+  if (studyStale()) t.append(el('p', { class: 'note flag warn', text: 'The inputs have changed since this study. Run it again to update it.' }));
+  if (S.stopped) t.append(el('p', { class: 'note flag warn', text: 'Stopped early: only the runs that finished are shown.' }));
+  if (S.kind === 'one') { t.append(el('p', { text: studyWords(S) })); t.append(studyChart(S)); }
+  if (S.kind === 'two') t.append(el('p', { class: 'note', text: `${WHAT[S.x].label} (${WHAT[S.x].unit}) runs across. Each cell is the use of the governing limit; ✕ marks a combination that does not meet the criteria.` }));
+  if (S.kind === 'all') t.append(el('p', { class: 'note', text: `Each input moved by 10% (the water level by 0.5 m) while the rest stay as set. The scenario as it is uses ${fmt(S.base.util * 100, 0)}% of its governing limit. The input at the top changes it most.` }));
+  t.append(studyTable(S));
+}
+
+/* ---------- compare with another program ----------
+   Peak loads from OptiMoor (or any other program or hand check) entered beside TritoMoor's, per scenario. They are
+   kept with the project in P.compare and take no part in the analysis. */
+let cmpRun = '';
+const CUNIT = { t: ['t', 9.80665], kN: ['kN', 1] };
+function cmpRuns() {
+  const o = [];
+  if (RESALL && RESALL.analysis === 'design' && !P.designEnv) o.push({ key: (P.vessel.name || 'Vessel') + '|', name: `${P.vessel.name || 'Vessel'}, analysis on the Results tab`, RA: RESALL, stale });
+  if (SCN) SCN.list.forEach(r => { if (!r.error) o.push({ key: r.job.vessel + '|' + r.job.scn.name, name: `${r.job.vessel}, ${r.job.scn.name}`, RA: r.RESALL, stale: scnStale() }); });
+  return o;
+}
+function cmpPeaks(RA) {
+  const M = RA.runs[0].M, o = [], hit = (get) => { let b = -Infinity; RA.runs.forEach(R => R.cases.forEach(c => { const v = get(c); if (v > b) b = v; })); return Math.max(0, b); };
+  M.lines.forEach((l, i) => o.push({ g: 'Line', id: String(l.name), kN: hit(c => c.lines[i].T), pct: hit(c => c.lines[i].pct) }));
+  M.bollards.forEach((b, i) => { if (M.lines.some(l => l.bi === i)) o.push({ g: 'Bollard', id: String(b.id), kN: hit(c => c.bollards[i].total) }); });
+  M.fenders.forEach((f, i) => o.push({ g: 'Fender', id: String(f.id), kN: hit(c => c.fenders[i].R) }));
+  o.push({ g: 'Movement', id: 'Surge', v: hit(c => Math.abs(c.surge)), u: 'm' }, { g: 'Movement', id: 'Sway', v: hit(c => Math.abs(c.sway)), u: 'm' }, { g: 'Movement', id: 'Yaw', v: hit(c => Math.abs(c.yaw)), u: '°' });
+  return o;
+}
+// the difference, allowing for the rounding of the figure typed in (half its last digit)
+function cmpDiff(p, raw, C) {
+  const s = String(raw ?? '').trim(); if (!s) return null;
+  const pc = /%$/.test(s) && p.pct != null, t = parseFloat(s.replace(/%$/, '')); if (!Number.isFinite(t)) return null;
+  const ours = p.v != null ? p.v : pc ? p.pct : p.kN / CUNIT[C.unit][1], dec = (s.replace(/%$/, '').split('.')[1] || '').length, d = ours - t, tol = Number(C.tol) >= 0 ? Number(C.tol) : 1;
+  return { ours, t, d, pct: t ? d / Math.abs(t) * 100 : null, ok: Math.abs(d) <= Math.abs(t) * tol / 100 + 0.5 * Math.pow(10, -dec) + 1e-9, pc };
+}
+function cmpSummary() {
+  const C = P.compare; if (!C || !C.runs) return [];
+  return cmpRuns().map(r => { const e = C.runs[r.key]; if (!e) return null; const all = cmpPeaks(r.RA).map(p => Object.assign({ p }, cmpDiff(p, e[p.g + ' ' + p.id], C))).filter(q => q.t !== undefined); if (!all.length) return null;
+    const top = g => { const a = all.filter(q => q.p.g === g && !q.pc); return a.length ? a.reduce((x, y) => y.t > x.t ? y : x) : null; }, off = all.filter(q => !q.ok);
+    return { r, n: all.length, ok: all.length - off.length, line: top('Line') || all.filter(q => q.p.g === 'Line').sort((a, b) => b.t - a.t)[0] || null, bol: top('Bollard'), worst: off.filter(q => q.pct != null).sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct))[0] || null }; }).filter(Boolean);
+}
+// a table pasted as text: a name and a value on each row. Names are matched to the lines, bollards and fenders.
+function cmpPaste(text, peaks, e) {
+  let n = 0; const miss = [], by = new Map(peaks.map(p => [p.id.toLowerCase(), p]));
+  String(text).split(/\r?\n/).forEach(row => { const m = row.trim().match(/^(.+?)[\s,;:=]+([-+]?\d*\.?\d+\s*%?)\s*(?:t|te|tonnes?|kN|m|°|deg)?$/i); if (!m) { if (row.trim()) miss.push(row.trim().slice(0, 24)); return; } const p = by.get(m[1].trim().toLowerCase()); if (!p) { miss.push(m[1].trim().slice(0, 24)); return; } e[p.g + ' ' + p.id] = m[2].replace(/\s+/g, ''); n++; });
+  return { n, miss };
+}
+/* An OptiMoor text report (.txt, or .rtf as it saves them): the highest tension of each line and the largest
+   movements over every batch run in the file. Lines are matched by their number, and checked by their bollard. */
+function cmpReport(raw, peaks, lines, e) {
+  let s = String(raw);
+  if (/^\s*\{\\rtf/.test(s)) s = s.replace(/\\'([0-9a-f]{2})/gi, (m, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\par[d]?\b ?|\\line\b ?/g, m => /pard/.test(m) ? '' : '\n').replace(/\\tab\b ?/g, '   ').replace(/\\[a-z]+-?\d* ?/gi, '').replace(/[{}]/g, '');
+  const T = {}, bol = {}; let m, n = 0; const re = /^\s*(\d+)-(\S+)\s+-?[\d.]+\s+[\d.]+\s+-?\d+\s*\D?\s+\d+\s*\D?\s+([\d.]+)\s+(\d+)\s*%/gm;
+  while ((m = re.exec(s))) { const i = Number(m[1]) - 1, v = Number(m[3]); if (!(i in T) || v > T[i].v) T[i] = { v, raw: m[3] }; bol[i] = m[2]; n++; }
+  if (!n) return { n: 0, runs: 0, warn: [] };
+  const warn = []; let k = 0; Object.keys(T).forEach(i => { const l = lines[i]; if (!l) { warn.push(`line ${Number(i) + 1} is not in this project`); return; } if (String(l.bollard) !== bol[i]) warn.push(`line ${Number(i) + 1} runs to ${bol[i]} in the report and to ${l.bollard} here`); e['Line ' + l.name] = T[i].raw; k++; });
+  const mv = [0, 0, 0]; let any = false; const q = /at its \w+ Target\s+(-?[\d.]+) \(\w+\)\s+(-?[\d.]+) \(\w+\)\s+(-?[\d.]+)\s*\D? \(\w+\)/g;
+  while ((m = q.exec(s))) { any = true; for (let i = 0; i < 3; i++) mv[i] = Math.max(mv[i], Math.abs(Number(m[i + 1]))); }
+  if (any) ['Surge', 'Sway', 'Yaw'].forEach((a, i) => { e['Movement ' + a] = i < 2 ? mv[i].toFixed(2) : String(mv[i]); });
+  return { n: k, runs: (s.match(/Batch Run \d+:/g) || []).length || 1, warn };
+}
+function renderCompareTab() {
+  const t = $('tab-cmp'); if (!t) return; t.innerHTML = '';
+  t.append(el('h2', { text: 'Compare with OptiMoor' }));
+  t.append(el('p', { class: 'note', text: 'Enter the highest loads another program gives for the same scenario, to see the difference on each line, bollard and fender. The figures are kept with the project and do not change the analysis.' }));
+  const runs = cmpRuns();
+  if (!runs.length) { t.append(el('p', { class: 'note flag warn', text: P.designEnv ? 'Run the scenarios first, or go back to the design environment and run the analysis.' : 'There are no results to compare yet. Run the analysis or the scenarios first.' })); return; }
+  const C = Object.assign({ unit: 't', tol: 1, runs: {} }, P.compare || {}), r = runs.find(q => q.key === cmpRun) || runs[runs.length > 1 && runs[0].key.endsWith('|') ? 1 : 0]; cmpRun = r.key;
+  const e = Object.assign({}, C.runs[r.key] || {}), peaks = cmpPeaks(r.RA), keep = () => { C.runs[r.key] = e; P.compare = C; persist(); };
+  const g = el('div', { class: 'fields' }), add = (l, n) => g.append(el('div', { class: 'field' }, [el('label', { text: l }), el('div', { class: 'in' }, n)]));
+  add('Results', el('select', { 'aria-label': 'Results to compare', onchange: ev => { cmpRun = ev.target.value; renderCompareTab(); } }, runs.map(q => el('option', { value: q.key, selected: q.key === r.key }, q.name))));
+  add('Loads are in', el('select', { 'aria-label': 'Unit', onchange: ev => { C.unit = ev.target.value; keep(); renderCompareTab(); } }, [['t', 'tonnes'], ['kN', 'kN']].map(([v, l]) => el('option', { value: v, selected: C.unit === v }, l))));
+  add('Agreement within (%)', el('input', { type: 'number', min: 0, step: 'any', 'aria-label': 'Agreement within', value: C.tol, onchange: ev => { C.tol = Math.max(0, Number(ev.target.value) || 0); keep(); renderCompareTab(); } }));
+  t.append(g);
+  if (r.stale) t.append(el('p', { class: 'note flag warn', text: 'The inputs have changed since these results. Run them again before comparing.' }));
+  const note = el('p', { class: 'note', id: 'cmpNote', 'aria-live': 'polite' });
+  const area = el('textarea', { rows: 5, id: 'cmpPaste', 'aria-label': 'Loads to paste', placeholder: 'L1  17.2\nL2  18.0\nB1-02  34.5\nF03  12', style: 'width:100%;max-width:420px' });
+  const file = el('input', { type: 'file', accept: '.txt,.rtf', 'aria-label': 'OptiMoor report', hidden: true, onchange: async ev => { const f = ev.target.files[0]; if (!f) return; const q = cmpReport(new TextDecoder('windows-1252').decode(await f.arrayBuffer()), peaks, r.RA.runs[0].M.lines, e); if (q.n) keep(); renderCompareTab(); $('cmpNote').textContent = q.n ? `${q.n} lines read from ${f.name}, the highest over ${q.runs} run${q.runs === 1 ? '' : 's'}.${q.warn.length ? ' Check: ' + q.warn.join('; ') + '.' : ''}` : `No line loads were found in ${f.name}. It must be an OptiMoor text report with its table of mooring lines; otherwise paste the values.`; } });
+  t.append(el('details', { open: !Object.keys(e).length }, [el('summary', { text: 'Fill in from a table or an OptiMoor report' }), el('p', { class: 'note', text: 'Paste a name and a value on each row, as copied from Excel. Add % to give a line load as a share of its breaking load. Surge, Sway and Yaw can be given the same way.' }), area,
+    el('div', { class: 'rowbtns' }, [el('button', { id: 'cmpUse', onclick: () => { const q = cmpPaste(area.value, peaks, e); if (q.n) keep(); renderCompareTab(); $('cmpNote').textContent = `${q.n} value${q.n === 1 ? '' : 's'} filled in.` + (q.miss.length ? ` Not recognised: ${q.miss.slice(0, 6).join(', ')}${q.miss.length > 6 ? ' and more' : ''}.` : ''); } }, 'Fill in'), el('button', { onclick: () => file.click() }, 'Read an OptiMoor report…'), file])]));
+  t.append(note);
+  const tb = el('tbody'), head = el('p', { style: 'font-weight:600' }), un = CUNIT[C.unit][0];
+  const total = () => { const a = peaks.map(p => cmpDiff(p, e[p.g + ' ' + p.id], C)).filter(Boolean), k = a.filter(q => q.ok).length; head.textContent = a.length ? `${k} of ${a.length} values agree within ${fmt(C.tol, 1)}%.` : ''; };
+  peaks.forEach(p => {
+    const key = p.g + ' ' + p.id, dg = p.v != null ? 2 : 1, a = el('td', { class: 'n' }), b = el('td', { class: 'n' }), c = el('td', { class: 'n' }), d = el('td');
+    const upd = () => { const q = cmpDiff(p, e[key], C); a.textContent = q && q.pc ? fmt(q.ours, 1) + '% MBL' : p.v != null ? `${fmt(p.v, dg)} ${p.u}` : `${fmt(p.kN / CUNIT[C.unit][1], dg)} ${un}`; b.textContent = q ? signed(q.d, dg) : ''; c.textContent = q && q.pct != null ? signed(q.pct, 1) + '%' : ''; d.innerHTML = !q ? '' : q.ok ? '<span class="flag ok">agrees</span>' : '<span class="flag bad">differs</span>'; };
+    const inp = el('input', { type: 'text', inputmode: 'decimal', value: e[key] ?? '', 'aria-label': 'Other program, ' + key, style: 'width:84px;text-align:right;border:1px solid var(--stroke2);border-radius:var(--r-s);padding:3px 6px;background:var(--s2);color:var(--t0)', onchange: ev => { const v = ev.target.value.trim(); if (v) e[key] = v; else delete e[key]; upd(); total(); keep(); } });
+    upd(); tb.append(el('tr', {}, [el('td', { text: p.g }), el('td', { text: p.id }), a, el('td', { class: 'n' }, inp), b, c, d]));
+  });
+  total(); t.append(head);
+  const tbl = el('table'); tbl.innerHTML = '<thead><tr><th></th><th>Name</th><th class="n">TritoMoor, highest</th><th class="n">OptiMoor, highest</th><th class="n">Difference</th><th class="n">In %</th><th>Result</th></tr></thead>'; tbl.append(tb); const w = el('div', { class: 'tablewrap' }); w.append(tbl); t.append(w);
+  t.append(el('p', { class: 'note', text: 'A value agrees when the difference is within the percentage above plus half the last digit entered, which is the rounding of the figure itself.' }));
+  t.append(el('div', { class: 'rowbtns' }, el('button', { onclick: () => { delete C.runs[r.key]; P.compare = C; persist(); renderCompareTab(); } }, 'Clear these values')));
+  const S = cmpSummary();
+  if (S.length > 1) {
+    const f = q => q ? `${esc(q.p.id)} ${fmt(q.ours, 1)} / ${fmt(q.t, 1)}${q.pc ? '%' : ' ' + un} <span class="note">${q.pct == null ? '' : signed(q.pct, 1) + '%'}</span>` : '–';
+    t.append(el('h2', { text: 'Every run compared so far' }));
+    t.append(tableBox(`<thead><tr><th>Run</th><th class="n">Highest line, ours / theirs</th><th class="n">Highest bollard, ours / theirs</th><th class="n">Agree</th><th>Largest difference outside</th></tr></thead><tbody>${S.map(s => `<tr><td>${esc(s.r.name)}</td><td class="n">${f(s.line)}</td><td class="n">${f(s.bol)}</td><td class="n">${s.ok} of ${s.n}</td><td>${s.worst ? `${esc(s.worst.p.g)} ${esc(s.worst.p.id)}, ${signed(s.worst.pct, 1)}%` : '<span class="flag ok">none</span>'}</td></tr>`).join('')}</tbody>`));
+  }
+}
+
+/* ---------- Excel workbook: inputs and results with real numbers, one sheet for each table ---------- */
+const XL = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+function exportXLSX() {
+  const sheets = [], r2 = (v, d = 2) => v == null || !Number.isFinite(Number(v)) || v === '' ? '' : Number(Number(v).toFixed(d)), yes = b => b ? { v: 'met', s: 'ok' } : { v: 'NOT MET', s: 'bad' };
+  const add = (name, head, rows, note) => { if (rows.length) sheets.push({ name, head, rows, note }); };
+  const info = [['Project', P.name || ''], ['Vessel in work', P.vessel.name || ''], ['Berth', ({ med: 'Mediterranean', sts: 'Ship-to-ship', pontoon: 'Floating pontoon' })[P.berth.type] || 'Alongside'], ['Allowable line load (% MBL)', r2(P.environment.allowable)], ['Made', new Date().toLocaleString('en-GB')], ['Loads', 'kN unless a column says otherwise; 1 t = 9.80665 kN']];
+  if (RESALL) info.push(['Analysis', ANALYSIS_KIND[RESALL.analysis] || RESALL.analysis], ...(P.designEnv ? [['Results shown for', P.designEnv.name]] : []), ...(stale ? [['Warning', { v: 'The inputs changed after the analysis', s: 'bad' }]] : []));
+  if (SCN && scnStale()) info.push(['Warning', { v: 'The inputs changed after the scenarios were run', s: 'bad' }]);
+  add('Project', ['Item', 'Value'], info);
+  if (SCN) {
+    const ok = SCN.list.filter(q => !q.error);
+    add('Scenarios', ['Vessel', 'Scenario', 'Cases', 'Highest line', '% MBL', 'Allowable % MBL', 'Highest bollard', 'Bollard kN', 'Bollard t', '% SWL', 'Highest fender', 'Fender kN', 'Deflection mm', 'Surge m', 'Sway m', 'Use of governing limit %', 'Criteria', 'Governing', 'With one line lost'],
+      SCN.list.map(q => { const m = q.m; return q.error ? [q.job.vessel, q.job.scn.name, { v: 'could not run: ' + q.error, s: 'bad' }] : [q.job.vessel, q.job.scn.name, m.cases, m.line, r2(m.pct), r2(m.allow), m.bolId, r2(m.bol, 1), r2(tonnes(m.bol), 1), m.bolSwl > 0 ? r2(m.bolU * 100, 1) : '', m.fenId, r2(m.fen, 1), r2(m.fenD * 1000, 0), r2(m.surge, 3), r2(m.sway, 3), r2(m.util * 100, 1), yes(m.pass), m.gov ? m.gov.text : '', q.loss ? yes(q.loss.pass) : 'not checked']; }));
+    add('Scenario peaks', ['Vessel', 'Scenario', 'Item', 'Name', 'Highest kN', 'Highest t', '% MBL'], ok.flatMap(q => cmpPeaks(q.RESALL).filter(p => p.kN != null).map(p => [q.job.vessel, q.job.scn.name, p.g, p.id, r2(p.kN, 1), r2(tonnes(p.kN)), p.pct == null ? '' : r2(p.pct)])));
+  }
+  if (RESALL) {
+    const st = R => (R.state && R.state.name) || R.M.V.label, A = RESALL.runs.map(R => [R, aggregate(R)]), M0 = RESALL.runs[0].M;
+    add('Lines', ['State', 'Line', 'Fairlead', 'Runs to', 'Type', 'Tail', 'MBL kN', 'Pretension kN', 'No load kN', 'Highest kN', 'Highest t', '% MBL', 'Case'], A.flatMap(([R, a]) => a.lines.map(x => [st(R), x.l.name, x.l.fairlead, x.l.bollard || 'FL ' + x.l.toFairlead, x.l.type, x.l.tail || '', r2(x.l.mbl, 1), r2(x.l.Tp, 1), r2(x.pre, 1), r2(x.max, 1), r2(tonnes(x.max)), { v: r2(x.pct), s: x.pct > a.allow ? 'bad' : '' }, x.hi >= 0 ? caseLabel(R.cases[x.hi]) : ''])));
+    add('Bollards', ['State', 'Bollard', 'Lines', 'SWL kN', 'Highest kN', 'Highest t', 'Horizontal kN', 'Uplift kN', '% SWL', 'Case'], A.flatMap(([R, a]) => a.bollards.filter(b => b.nl).map(b => [st(R), b.b.id, b.nl, r2(b.b.swl, 1), r2(b.max, 1), r2(tonnes(b.max)), r2(b.at && b.at.H, 1), r2(b.at && b.at.V, 1), b.b.swl ? { v: r2(b.max / b.b.swl * 100, 1), s: b.max > b.b.swl ? 'bad' : '' } : '', b.hi >= 0 ? caseLabel(R.cases[b.hi]) : ''])));
+    add('Fenders', ['State', 'Fender', 'X m', 'Type', 'Highest kN', 'Highest t', 'Deflection mm', 'Rated mm', 'Hull pressure kPa', 'Case'], A.flatMap(([R, a]) => a.fenders.map(f => [st(R), f.f.id, r2(f.f.X), f.f.ft.name, r2(f.maxR, 1), r2(tonnes(f.maxR)), r2(f.maxD * 1000, 0), r2(f.f.ft.rated, 0), r2(f.maxP, 1), f.hi >= 0 ? caseLabel(R.cases[f.hi]) : ''])));
+    add('Every case', ['State', 'Case', 'Wind from', 'Wind m/s', 'Current from', 'Current m/s', 'Fx kN', 'Fy kN', 'Mz kNm', 'Surge m', 'Sway m', 'Yaw deg', 'Hull clearance m', 'Converged', 'Criteria', ...M0.lines.map(l => l.name + ' kN'), ...M0.anchors.map(a => a.id + ' kN'), ...M0.bollards.map(b => b.id + ' kN'), ...M0.fenders.map(f => f.id + ' kN')],
+      RESALL.runs.flatMap(R => R.cases.map(c => [st(R), caseLabel(c), c.windHeading ?? 'off', r2(c.env.Vw), c.currentHeading ?? 'off', r2(c.env.Vc), r2(c.env.Fx, 1), r2(c.env.Fy, 1), r2(c.env.Mz, 0), r2(c.surge, 4), r2(c.sway, 4), r2(c.yaw, 4), r2(c.clearance, 3), c.ok ? 'yes' : { v: 'NO', s: 'bad' }, yes(c.check && c.check.pass), ...c.lines.map(l => r2(l.T, 1)), ...c.anchors.map(l => r2(l.T, 1)), ...c.bollards.map(b => r2(b.total, 1)), ...c.fenders.map(f => r2(f.R, 1))])));
+    if (RESALL.damaged) add('One line lost', ['Line lost', 'State', 'Peak % MBL', 'Governing', 'Case', 'Criteria'], RESALL.damaged.rows.map(x => x.ok ? [x.removed, x.state, r2(x.peak), x.gov, x.govCase, yes(x.pass && x.converged)] : [x.removed, x.state, '', x.error || 'did not run', '', yes(false)]));
+  }
+  if (STUDY && STUDY.kind === 'one') { const W = WHAT[STUDY.x]; add('What-if', [`${W.label} (${W.unit})`, 'Highest line', '% MBL', '% of allowable', 'Highest bollard', 'Bollard kN', 'Bollard % SWL', 'Fender % of rated', 'Surge m', 'Sway m', 'Criteria'], STUDY.rows.map(q => [r2(q.v, 3), q.lineId, r2(q.pct), r2(q.line * 100, 1), q.bolId, r2(q.bolKN, 1), q.bol == null ? '' : r2(q.bol * 100, 1), q.fen == null ? '' : r2(q.fen * 100, 1), r2(q.surge, 3), r2(q.sway, 3), yes(q.pass)]), STUDY.name); }
+  if (STUDY && STUDY.kind === 'two') { const W = WHAT[STUDY.x], Q = WHAT[STUDY.y]; add('What-if', [`${Q.label} (${Q.unit}) \\ ${W.label} (${W.unit})`, ...STUDY.xs.map(v => fmt(v, W.d))], STUDY.ys.map((v, j) => [r2(v, 3), ...STUDY.grid[j].map(q => ({ v: r2(q.util * 100, 1), s: q.pass ? '' : 'bad' }))]), STUDY.name + ': use of the governing limit, %'); }
+  if (STUDY && STUDY.kind === 'all') add('What-if', ['Input', 'As set', 'Change tried', 'Governing use, lower %', 'Governing use, higher %'], STUDY.rows.map(q => [WHAT[q.k].label, r2(q.b, 3), r2(q.dv, 3), r2(q.lo.util * 100, 1), r2(q.hi.util * 100, 1)]), STUDY.name);
+  if (P.compare) { const C = P.compare; add('Comparison', ['Run', 'Item', 'Name', 'Unit', 'TritoMoor', 'Other program', 'Difference', 'Difference %', 'Result'], cmpRuns().flatMap(q => cmpPeaks(q.RA).map(p => [p, cmpDiff(p, (C.runs[q.key] || {})[p.g + ' ' + p.id], C)]).filter(z => z[1]).map(([p, d]) => [q.name, p.g, p.id, d.pc ? '% MBL' : p.u || C.unit, r2(d.ours, 3), d.t, r2(d.d, 3), r2(d.pct), d.ok ? { v: 'agrees', s: 'ok' } : { v: 'differs', s: 'bad' }]))); }
+  const num = v => v === '' || v == null || !Number.isFinite(Number(v)) ? (v ?? '') : Number(v);
+  add('In lines', ['Line', 'Fairlead', 'Bollard', 'Type', 'Tail', 'Tail m', 'Pretension kN', 'Winch'], P.lines.map(l => [String(l.name), String(l.fairlead), String(l.bollard || 'FL ' + l.toFairlead), l.type, l.tail || '', num(l.tailLength), num(l.pretension), l.winch || '']));
+  add('In fairleads', ['Fairlead', 'x from midships m', 'Offset to starboard m', 'Height above keel m'], P.fairleads.map(f => [String(f.id), num(f.a), num(f.offset), num(f.zk)]));
+  add('In bollards', ['Bollard', 'X m', 'Y m', 'Level m CD', 'SWL kN'], P.bollards.map(b => [String(b.id), num(b.X), num(b.Y), num(b.level), num(b.swl)]));
+  add('In fenders', ['Fender', 'X m', 'Face offset m', 'Type'], P.fenders.map(f => [String(f.id), num(f.X), num(f.face), f.type || '']));
+  download(safeName() + '_results.xlsx', xlsxOf(sheets), XL);
+}
+function xlsxOf(sheets) {
+  const x = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ''), H = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', NS = 'http://schemas.openxmlformats.org/', M = `${NS}spreadsheetml/2006/main`;
+  const col = i => { let s = ''; for (i++; i; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + (i - 1) % 26) + s; return s; }, ST = { ok: 2, bad: 3, head: 1, note: 4 };
+  const files = [], put = (name, data) => files.push({ name, data });
+  put('[Content_Types].xml', `${H}<Types xmlns="${NS}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${XL}.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((s, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`);
+  put('_rels/.rels', `${H}<Relationships xmlns="${NS}package/2006/relationships"><Relationship Id="r1" Type="${NS}officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`);
+  put('xl/workbook.xml', `${H}<workbook xmlns="${M}" xmlns:r="${NS}officeDocument/2006/relationships"><sheets>${sheets.map((s, i) => `<sheet name="${x(s.name.slice(0, 31))}" sheetId="${i + 1}" r:id="r${i + 1}"/>`).join('')}</sheets></workbook>`);
+  put('xl/_rels/workbook.xml.rels', `${H}<Relationships xmlns="${NS}package/2006/relationships">${sheets.map((s, i) => `<Relationship Id="r${i + 1}" Type="${NS}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rs" Type="${NS}officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`);
+  const font = (c, b) => `<font>${b ? '<b/>' : ''}<sz val="10"/><color rgb="FF${c}"/><name val="Arial"/></font>`;
+  put('xl/styles.xml', `${H}<styleSheet xmlns="${M}"><fonts count="5">${font('16283D')}${font('FFFFFF', 1)}${font('2F7D68', 1)}${font('B7372A', 1)}${font('4B5D70')}</fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF147165"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5">${[0, 1, 2, 3, 4].map(i => `<xf numFmtId="0" fontId="${i}" fillId="${i === 1 ? 2 : 0}" borderId="0" xfId="0" applyFont="1" applyFill="1"${i === 1 ? ' applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf>' : '/>'}`).join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`);
+  sheets.forEach((s, i) => {
+    let n = 0; const wd = [], cell = (c, j, st) => { const o = c && typeof c === 'object' ? c : { v: c }, q = st || ST[o.s] || 0, v = o.v; if (v === '' || v == null) return ''; const ref = col(j) + n; if (st !== 4) wd[j] = Math.max(wd[j] || 8, Math.min(44, String(v).length * (st === 1 ? 0.8 : 1) + 2)); return typeof v === 'number' ? `<c r="${ref}" s="${q}"><v>${v}</v></c>` : `<c r="${ref}" s="${q}" t="inlineStr"><is><t xml:space="preserve">${x(v)}</t></is></c>`; }, row = (a, st) => { n++; return `<row r="${n}">${a.map((c, j) => cell(c, j, st)).join('')}</row>`; };
+    const pre = s.note ? row([s.note], 4) : '', hr = n + 1, hd = row(s.head, 1), bd = s.rows.map(a => row(a)).join('');
+    put(`xl/worksheets/sheet${i + 1}.xml`, `${H}<worksheet xmlns="${M}"><sheetViews><sheetView workbookViewId="0"${i ? '' : ' tabSelected="1"'}><pane ySplit="${hr}" topLeftCell="A${hr + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${s.head.map((h, j) => `<col min="${j + 1}" max="${j + 1}" width="${(wd[j] || 10).toFixed(1)}" customWidth="1"/>`).join('')}</cols><sheetData>${pre}${hd}${bd}</sheetData>${s.rows.length > 1 && i ? `<autoFilter ref="A${hr}:${col(s.head.length - 1)}${n}"/>` : ''}</worksheet>`);
+  });
+  return MoorReport.zip(files, XL);
+}
+
+/* ---------- DXF: the plan as a drawing in metres, on named layers, for AutoCAD and other CAD programs ---------- */
+function exportDXF() {
+  let sc; const pv = preview, tl = tool; try { preview = null; tool = 'view'; sc = buildScene(); } catch (e) { showMsg('The drawing could not be made. ' + e.message); return; } finally { preview = pv; tool = tl; }
+  const o = [], put = (...a) => { for (let i = 0; i < a.length; i += 2) o.push(String(a[i]), typeof a[i + 1] === 'number' && a[i] >= 10 && a[i] < 60 ? a[i + 1].toFixed(4) : String(a[i + 1])); };
+  const tx = s => String(s).replace(/°/g, '%%d').replace(/²/g, '2').replace(/[–—]/g, '-').replace(/[^\x20-\x7E]/g, '?');
+  const line = (l, a, b) => put(0, 'LINE', 8, l, 10, a[0], 20, a[1], 30, 0, 11, b[0], 21, b[1], 31, 0), circ = (l, c, r) => put(0, 'CIRCLE', 8, l, 10, c[0], 20, c[1], 30, 0, 40, r);
+  const poly = (l, p, shut) => { put(0, 'POLYLINE', 8, l, 66, 1, 70, shut ? 1 : 0, 10, 0, 20, 0, 30, 0); p.forEach(q => put(0, 'VERTEX', 8, l, 10, q[0], 20, q[1], 30, 0)); put(0, 'SEQEND', 8, l); };
+  const text = (l, p, h, s, mid) => { put(0, 'TEXT', 8, l, 10, p[0], 20, p[1], 30, 0, 40, h, 1, tx(s)); if (mid) put(72, 1, 11, p[0], 21, p[1], 31, 0); };
+  const LAY = [['QUAY', 8], ['DECK', 9], ['BOLLARDS', 1], ['FENDERS', 5], ['VESSEL', 7], ['VESSEL-CL', 8], ['FAIRLEADS', 4], ['LINES', 3], ['TEXT-LINES', 3], ['TEXT-BERTH', 7], ['DIMS', 6], ['NOTES', 7]];
+  const g = (si, a, b) => MoorEngine.toGlobal(sc.ships[si].pose, a, b), hs = sc.ships.map((s, i) => s.hull.map(([a, b]) => g(i, a, b))), all = [...hs.flat(), ...sc.bollards.map(b => [b.X, b.Y])], x0 = Math.min(...all.map(q => q[0])), x1 = Math.max(...all.map(q => q[0])), y1 = Math.max(...all.map(q => q[1])), y0 = Math.min(0, ...all.map(q => q[1]));
+  put(0, 'SECTION', 2, 'HEADER', 9, '$ACADVER', 1, 'AC1009', 9, '$INSUNITS', 70, 6, 9, '$EXTMIN', 10, x0 - 20, 20, y0 - 30, 9, '$EXTMAX', 10, x1 + 20, 20, y1 + 20, 0, 'ENDSEC');
+  put(0, 'SECTION', 2, 'TABLES', 0, 'TABLE', 2, 'LTYPE', 70, 1, 0, 'LTYPE', 2, 'CONTINUOUS', 70, 0, 3, 'Solid line', 72, 65, 73, 0, 40, 0, 0, 'ENDTAB', 0, 'TABLE', 2, 'LAYER', 70, LAY.length); LAY.forEach(([n, c]) => put(0, 'LAYER', 2, n, 70, 0, 62, c, 6, 'CONTINUOUS')); put(0, 'ENDTAB', 0, 'ENDSEC', 0, 'SECTION', 2, 'ENTITIES');
+  if (sc.quay) { const S = berthStructure(sc, [x0 - 30, x1 + 30]); if (S.kind === 'wall' || S.X0 == null) line('QUAY', [x0 - 30, 0], [x1 + 30, 0]); else poly('DECK', [[S.X0, 0], [S.X1, 0], [S.X1, -S.W], [S.X0, -S.W]], true); }
+  hs.forEach((h, i) => { const s = sc.ships[i], V = s.V; poly('VESSEL', h, true); line('VESSEL-CL', g(i, -V.LOA / 2, 0), g(i, V.LOA / 2, 0)); text('NOTES', g(i, 0, 1), 2.5, `${s.name || 'Vessel'}  LOA ${fmt(V.LOA, 1)} m  B ${fmt(V.B, 1)} m  T ${fmt(V.T, 2)} m`, true); });
+  sc.fairleads.forEach(f => circ('FAIRLEADS', g(f.si, f.a, f.b), 0.35));
+  const swl = new Map((P.bollards || []).map(b => [String(b.id), Number(b.swl)]));
+  sc.bollards.forEach(b => { circ('BOLLARDS', [b.X, b.Y], 0.45); text('TEXT-BERTH', [b.X, b.Y - 3.2], 1.2, b.id, true); if (swl.get(b.id) > 0) text('TEXT-BERTH', [b.X, b.Y - 5], 0.9, `SWL ${fmt(swl.get(b.id), 0)} kN`, true); });
+  const q = sc.fenders.filter(f => f.kind === 'quay').sort((a, b) => a.X - b.X);
+  q.forEach(f => { poly('FENDERS', [[f.X - 0.9, 0], [f.X + 0.9, 0], [f.X + 0.9, f.hf], [f.X - 0.9, f.hf]], true); text('TEXT-BERTH', [f.X, -7.4], 1.2, f.id, true); });
+  for (let i = 1; i < q.length; i++) { const a = q[i - 1].X, b = q[i].X; line('DIMS', [a, -9.5], [b, -9.5]); line('DIMS', [a, -10], [a, -9]); line('DIMS', [b, -10], [b, -9]); text('DIMS', [(a + b) / 2, -11.4], 1, fmt(b - a, 2), true); }
+  const put0 = [], free = (X, Y) => { while (put0.some(q => Math.abs(q[0] - X) < 17 && Math.abs(q[1] - Y) < 1.35)) Y += 1.4; put0.push([X, Y]); return [X, Y]; };   // names of lines that lie together are stacked
+  sc.lines.forEach(l => { const a = g(l.si, l.a, l.b), e = l.endSi != null ? g(l.endSi, l.ea, l.eb) : [l.bx, l.by]; line('LINES', a, e); text('TEXT-LINES', free(a[0] * 0.55 + e[0] * 0.45 + 0.6, a[1] * 0.55 + e[1] * 0.45), 1, l.name + (l.T != null ? `  ${fmt(l.T, 0)} kN  ${fmt(l.pct, 0)}%` : '')); });
+  sc.anchors.forEach(a => { line('LINES', g(a.si, a.a, a.b), [a.ax, a.ay]); text('TEXT-LINES', [a.ax, a.ay], 1.2, a.id); });
+  (sc.piles || []).forEach(p => { circ('QUAY', [p.X, p.Y], 0.6); text('TEXT-BERTH', [p.X + 1, p.Y], 1.2, p.id); });
+  text('NOTES', [x0, y0 - 18], 3, P.name || 'Mooring arrangement'); text('NOTES', [x0, y0 - 22.5], 1.8, sc.useRes ? `Vessel drawn where she lies in case ${caseLabel(sc.case)}, ${sc.V.label.toLowerCase()}. Line loads in kN and % of breaking load.` : 'Vessel drawn at her starting position, no weather.'); text('NOTES', [x0, y0 - 26], 1.8, 'Units: metres. X along the berth, Y = 0 at the berth face, positive to sea. TritoMoor.');
+  put(0, 'ENDSEC', 0, 'EOF'); download(safeName() + '_plan.dxf', o.join('\r\n') + '\r\n', 'application/dxf');
+}
+
+/* ---------- PowerPoint: one picture on each 16:9 slide ---------- */
+const PPT = 'application/vnd.openxmlformats-officedocument.presentationml';
+function pptxOf(slides) {                                  // slides: [{ jpg: Uint8Array, name }]
+  const H = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', N = 'http://schemas.openxmlformats.org/', R = N + 'officeDocument/2006/relationships', ns = `xmlns:a="${N}drawingml/2006/main" xmlns:r="${R}" xmlns:p="${N}presentationml/2006/main"`, f = [], put = (name, data) => f.push({ name, data }), rel = a => `${H}<Relationships xmlns="${N}package/2006/relationships">${a.map(([i, t, g]) => `<Relationship Id="${i}" Type="${R}/${t}" Target="${g}"/>`).join('')}</Relationships>`;
+  const tree = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>', ovr = (p, t) => `<Override PartName="${p}" ContentType="${PPT}.${t}+xml"/>`;
+  put('[Content_Types].xml', `${H}<Types xmlns="${N}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="jpg" ContentType="image/jpeg"/>${ovr('/ppt/presentation.xml', 'presentation.main')}${ovr('/ppt/slideMasters/slideMaster1.xml', 'slideMaster')}${ovr('/ppt/slideLayouts/slideLayout1.xml', 'slideLayout')}<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${slides.map((s, i) => ovr(`/ppt/slides/slide${i + 1}.xml`, 'slide')).join('')}</Types>`);
+  put('_rels/.rels', rel([['r1', 'officeDocument', 'ppt/presentation.xml']]));
+  put('ppt/presentation.xml', `${H}<p:presentation ${ns}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rM"/></p:sldMasterIdLst><p:sldIdLst>${slides.map((s, i) => `<p:sldId id="${256 + i}" r:id="r${i + 1}"/>`).join('')}</p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`);
+  put('ppt/_rels/presentation.xml.rels', rel([['rM', 'slideMaster', 'slideMasters/slideMaster1.xml'], ['rT', 'theme', 'theme/theme1.xml'], ...slides.map((s, i) => [`r${i + 1}`, 'slide', `slides/slide${i + 1}.xml`])]));
+  put('ppt/slideMasters/slideMaster1.xml', `${H}<p:sldMaster ${ns}><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="0F1B2B"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree>${tree}</p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="r1"/></p:sldLayoutIdLst></p:sldMaster>`);
+  put('ppt/slideMasters/_rels/slideMaster1.xml.rels', rel([['r1', 'slideLayout', '../slideLayouts/slideLayout1.xml'], ['r2', 'theme', '../theme/theme1.xml']]));
+  put('ppt/slideLayouts/slideLayout1.xml', `${H}<p:sldLayout ${ns} type="blank"><p:cSld name="Picture"><p:spTree>${tree}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`);
+  put('ppt/slideLayouts/_rels/slideLayout1.xml.rels', rel([['r1', 'slideMaster', '../slideMasters/slideMaster1.xml']]));
+  const c = (n, v) => `<a:${n}><a:srgbClr val="${v}"/></a:${n}>`, fn = n => `<a:${n}><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:${n}>`, fl = '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>', ln = `<a:ln w="9525">${fl}</a:ln>`, ef = '<a:effectStyle><a:effectLst/></a:effectStyle>';
+  put('ppt/theme/theme1.xml', `${H}<a:theme xmlns:a="${N}drawingml/2006/main" name="TritoMoor"><a:themeElements><a:clrScheme name="TritoMoor">${c('dk1', '1E1D1A')}${c('lt1', 'FFFFFF')}${c('dk2', '16283D')}${c('lt2', 'F2F0E8')}${c('accent1', '147165')}${c('accent2', '2A78D6')}${c('accent3', 'EB6834')}${c('accent4', 'EDA100')}${c('accent5', '1BAF7A')}${c('accent6', 'C42020')}${c('hlink', '147165')}${c('folHlink', '67645C')}</a:clrScheme><a:fontScheme name="TritoMoor">${fn('majorFont')}${fn('minorFont')}</a:fontScheme><a:fmtScheme name="TritoMoor"><a:fillStyleLst>${fl.repeat(3)}</a:fillStyleLst><a:lnStyleLst>${ln.repeat(3)}</a:lnStyleLst><a:effectStyleLst>${ef.repeat(3)}</a:effectStyleLst><a:bgFillStyleLst>${fl.repeat(3)}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>`);
+  slides.forEach((s, i) => { const nm = esc(s.name); put(`ppt/slides/slide${i + 1}.xml`, `${H}<p:sld ${ns}><p:cSld><p:spTree>${tree}<p:pic><p:nvPicPr><p:cNvPr id="2" name="${nm}" descr="${nm}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="r2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="6858000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
+    put(`ppt/slides/_rels/slide${i + 1}.xml.rels`, rel([['r1', 'slideLayout', '../slideLayouts/slideLayout1.xml'], ['r2', 'image', `../media/image${i + 1}.jpg`]])); put(`ppt/media/image${i + 1}.jpg`, s.jpg); });
+  return MoorReport.zip(f, PPT + '.presentation');
 }
 
 /* ---------- video export: the project walked through on camera, saved as a video file ----------
@@ -12279,19 +12654,21 @@ const Video = (() => {
             el('label', { class: 'sec' }, [el('input', { type: 'number', min: 1, max: 60, step: 0.5, value: String(Math.round(s.dur * 10) / 10), 'aria-label': 'Seconds for shot ' + (i + 1), onchange: e => { const v = Number(e.target.value); if (v > 0) { s.dur = Math.max(1, Math.min(60, v)); V.opts.secs[s.id] = s.dur; } else { delete V.opts.secs[s.id]; s.dur = s.auto; e.target.value = String(s.auto); } keepOpts(); tot(); } }), ' s'])])]);
         box.append(cell); return pic;
       });
-      $('vidStills').hidden = false; $('vidReset').hidden = false;
+      $('vidStills').hidden = false; $('vidPptx').hidden = false; $('vidReset').hidden = false;
       for (let i = 0; i < V.all.length && $('videoDlg').open; i++) { st.textContent = `Drawing shot ${i + 1} of ${V.all.length}…`; await new Promise(r => setTimeout(r, 0)); try { const c = await still(V.all[i], 960, 540); c.addEventListener('click', () => c.classList.toggle('big')); c.title = 'Click to enlarge'; cells[i].append(c); } catch (e) { console.error(e); cells[i].append(el('span', { text: 'This shot could not be drawn: ' + e.message })); } }
       tot(); Moor3D.setCam(cam); try { drawPlan(); } catch (e) {} Moor3D.animate(viewMode === '3d' && !reduceMotion);
     } catch (e) { console.error(e); st.textContent = 'The shots could not be laid out: ' + e.message; } finally { V.busy = false; }
   }
   // the stills of the shots that are in, at full size, as one zip file
-  async function saveStills() {
+  async function saveStills(ppt) {
     const st = $('vidState'); if (V.busy || !V.all) return; V.busy = true;
     try {
       const [w, h] = String(V.opts.size).split('x').map(Number), use = V.all.filter(s => s.use), files = [], cam = Moor3D.getCam(); Moor3D.animate(false);
-      for (let i = 0; i < use.length; i++) { st.textContent = `Saving picture ${i + 1} of ${use.length}…`; await new Promise(r => setTimeout(r, 0)); const c = await still(use[i], w, h, h <= 1440 ? 1.5 : 1), b = await new Promise(r => c.toBlob(r, 'image/png')); files.push({ name: `${String(i + 1).padStart(2, '0')} ${(KIND[use[i].kind] || use[i].kind).replace(/[^\w ]+/g, '')}.png`, data: new Uint8Array(await b.arrayBuffer()) }); }
-      const z = MoorReport.zip(files); download(`${safeName()}-video-pictures.zip`, z, 'application/zip');
-      st.textContent = `${use.length} pictures were saved to your downloads.`; Moor3D.setCam(cam); try { drawPlan(); } catch (e) {} Moor3D.animate(viewMode === '3d' && !reduceMotion);
+      for (let i = 0; i < use.length; i++) { st.textContent = `Saving picture ${i + 1} of ${use.length}…`; await new Promise(r => setTimeout(r, 0)); const c = await still(use[i], w, h, h <= 1440 ? 1.5 : 1), b = await new Promise(r => c.toBlob(r, ppt ? 'image/jpeg' : 'image/png', 0.92)); files.push({ name: `${String(i + 1).padStart(2, '0')} ${(KIND[use[i].kind] || use[i].kind).replace(/[^\w ]+/g, '')}.png`, data: new Uint8Array(await b.arrayBuffer()) }); }
+      if (!files.length) { st.textContent = 'Every shot is unticked, so there is nothing to save.'; return; }
+      if (ppt) download(`${safeName()}-slides.pptx`, pptxOf(files.map(q => ({ jpg: q.data, name: q.name.replace(/^\d+ |\.png$/g, '') }))), PPT + '.presentation');
+      else download(`${safeName()}-video-pictures.zip`, MoorReport.zip(files), 'application/zip');
+      st.textContent = ppt ? `A PowerPoint file with ${use.length} slides was saved to your downloads.` : `${use.length} pictures were saved to your downloads.`; Moor3D.setCam(cam); try { drawPlan(); } catch (e) {} Moor3D.animate(viewMode === '3d' && !reduceMotion);
     } catch (e) { console.error(e); st.textContent = 'The pictures could not be saved: ' + e.message; } finally { V.busy = false; }
   }
   // a short film of anything drawn by fn(t, ctx, w, h): made and saved the same way as the video
@@ -12389,7 +12766,7 @@ const Video = (() => {
     if (!V.opts.client && P.report && P.report.client) V.opts.client = P.report.client;
     const grid = el('div', { class: 'fields' });
     const add = (label, node) => grid.append(el('div', { class: 'field' }, [el('label', { text: label }), el('div', { class: 'in' }, node)]));
-    const sel = (key, options) => el('select', { onchange: e => { V.opts[key] = e.target.value; keepOpts(); if (!$('vidBoard').hidden) { $('vidBoard').hidden = true; $('vidStills').hidden = true; $('vidReset').hidden = true; $('vidState').textContent = 'The choices have changed. Show the shots again to see them.'; } } }, options.map(([v, l]) => el('option', { value: v, selected: String(V.opts[key]) === String(v) }, l)));
+    const sel = (key, options) => el('select', { onchange: e => { V.opts[key] = e.target.value; keepOpts(); if (!$('vidBoard').hidden) { $('vidBoard').hidden = true; $('vidStills').hidden = true; $('vidPptx').hidden = true; $('vidReset').hidden = true; $('vidState').textContent = 'The choices have changed. Show the shots again to see them.'; } } }, options.map(([v, l]) => el('option', { value: v, selected: String(V.opts[key]) === String(v) }, l)));
     add('Title on the video', el('input', { type: 'text', value: V.opts.title, oninput: e => { V.opts.title = e.target.value; } }));
     add('Client (optional)', el('input', { type: 'text', value: V.opts.client, oninput: e => { V.opts.client = e.target.value; } }));
     add('What to show', sel('mode', [['detailed', 'Detailed: every vessel and every scenario'], ['summary', 'Summary: the governing vessels and results']]));
@@ -12412,7 +12789,7 @@ const Video = (() => {
     const jobs = scenarioJobs();
     $('vidNote').textContent = `Show the shots draws one picture of every shot, so you can leave shots out, set their time and save the pictures before any video is made. Download video then makes the file by itself and saves it. There ${jobs.length === 1 ? 'is 1 run' : 'are ' + jobs.length + ' runs'} to draw from. `
       + 'If you move the camera yourself or choose WebM, it is recorded while it plays, with this tab kept in front: drag to orbit, Shift-drag to pan, scroll to zoom, keys 1 to 6 for set views, Space to pause, the arrow keys to skip a shot, Esc to stop.';
-    ['vidBoard', 'vidStills', 'vidReset'].forEach(id => { $(id).hidden = true; });
+    ['vidBoard', 'vidStills', 'vidPptx', 'vidReset'].forEach(id => { $(id).hidden = true; });
     $('vidState').textContent = SCN && !SCN.part && !scnStale() ? 'The scenarios have been run.' : 'The scenarios will be run first.';
     if (!dlg.open) dlg.showModal();
   }
@@ -12421,7 +12798,7 @@ const Video = (() => {
     $('vidRecord').addEventListener('click', () => start(true));
     $('vidPreview').addEventListener('click', () => start(false));
     $('vidShow').addEventListener('click', storyboard);
-    $('vidStills').addEventListener('click', saveStills);
+    $('vidStills').addEventListener('click', () => saveStills(false)); $('vidPptx').addEventListener('click', () => saveStills(true));
     $('vidReset').addEventListener('click', () => { V.opts.skip = {}; V.opts.secs = {}; keepOpts(); storyboard(); });
     $('vidClose').addEventListener('click', () => $('videoDlg').close());
   }
@@ -12432,7 +12809,7 @@ const Video = (() => {
 function defaultReportMeta() {
   const d = new Date();
   return { title: 'Mooring analysis report', projectNo: '', docNo: '', client: '', preparedBy: '', checkedBy: '', approvedBy: '', revision: 'A', date: d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }),
-    inc: { inputs: true, figures: true, results: true, cases: true, scenarios: true, fender: true, method: true } };
+    inc: { inputs: true, figures: true, results: true, cases: true, scenarios: true, study: true, compare: true, fender: true, method: true } };
 }
 function b64Bytes(b64) { const s = atob(b64), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; }
 function snap2jpeg(cv) {
@@ -12770,6 +13147,31 @@ function buildReportBlocks() {
       { small: true, align: ['l', 'l', 'r', 'r', 'r', 'r', 'r', 'l', ...(loss ? ['l'] : [])] });
   }
 
+  /* what-if study and comparison */
+  if (inc.study && STUDY && STUDY.kind !== 'all') {
+    H1('What-if study');
+    if (studyStale()) Pp('The inputs changed after the study. The values below do not reflect the current inputs.', 'bad');
+    const W = WHAT[STUDY.x], pc = studyUse;
+    if (STUDY.kind === 'one') {
+      Pp(`${STUDY.name}, run with the ${lowLabel(STUDY.x)} moved through a range and every other input as set. ${studyWords(STUDY)}`);
+      TB([`${W.label} (${W.unit})`, 'Line % MBL', 'Of allowable', 'Bollard (kN)', 'Of SWL', 'Fender, of rated', 'Surge / sway (m)', 'Criteria'], STUDY.rows.map(q => [n(q.v, W.d), `${n(q.pct, 1)} (${q.lineId})`, pc(q.line), `${n(q.bolKN)} (${q.bolId})`, pc(q.bol), pc(q.fen), `${n(q.surge, 2)} / ${n(q.sway, 2)}`, q.pass ? ok('met') : bad(q.why || 'not met')]), { small: true, align: ['r', 'r', 'r', 'r', 'r', 'r', 'r', 'l'] });
+    } else {
+      const Q = WHAT[STUDY.y];
+      Pp(`${STUDY.name}: use of the governing limit with the ${lowLabel(STUDY.x)} (${W.unit}, across) and the ${lowLabel(STUDY.y)} (${Q.unit}, down) changed together. Values in red do not meet the criteria.`);
+      TB([`${Q.label} (${Q.unit})`, ...STUDY.xs.map(v => n(v, W.d))], STUDY.ys.map((v, j) => [n(v, Q.d), ...STUDY.grid[j].map(q => q.pass ? pc(q.util) : bad(pc(q.util)))]), { small: true, align: Array(STUDY.xs.length + 1).fill('r') });
+    }
+  }
+  if (inc.compare) {
+    const S = cmpSummary(), C = P.compare;
+    if (S.length) {
+      H1('Comparison with OptiMoor');
+      if (S.some(q => q.r.stale)) Pp('The inputs changed after some of these results. Run them again before relying on the comparison.', 'bad');
+      Pp(`The highest loads of each run beside those of OptiMoor. A value agrees when it is within ${n(C.tol, 1)}% plus the rounding of the figure compared with.`);
+      const f = q => q ? `${q.p.id}: ${n(q.ours, 1)} / ${n(q.t, 1)}${q.pc ? '%' : ' ' + C.unit}` : '–';
+      TB(['Run', 'Highest line, TritoMoor / OptiMoor', 'Highest bollard, TritoMoor / OptiMoor', 'Values that agree', 'Largest difference outside'], S.map(q => [q.r.name, f(q.line), f(q.bol), q.ok === q.n ? ok(`${q.ok} of ${q.n}`) : warn(`${q.ok} of ${q.n}`), q.worst ? `${q.worst.p.g} ${q.worst.p.id}, ${n(q.worst.pct, 1)}%` : 'none']), { small: true, widths: [2.2, 1.7, 1.7, 1, 1.6] });
+    }
+  }
+
   /* fender design */
   if (inc.fender) {
     let fd = null;
@@ -12826,7 +13228,7 @@ function openReportDialog() {
     { key: 'preparedBy', label: 'Prepared by', text: true }, { key: 'checkedBy', label: 'Checked by', text: true }, { key: 'approvedBy', label: 'Approved by', text: true }
   ]));
   const inc = $('repInc'); inc.innerHTML = '';
-  [['inputs', 'Input data'], ['figures', 'Plan and 3D figures'], ['results', 'Results'], ['cases', 'Case-by-case table'], ['scenarios', 'Scenarios (when they have been run)'], ['fender', 'Fender design'], ['method', 'Method and assumptions']].forEach(([k, label]) => {
+  [['inputs', 'Input data'], ['figures', 'Plan and 3D figures'], ['results', 'Results'], ['cases', 'Case-by-case table'], ['scenarios', 'Scenarios (when they have been run)'], ['study', 'What-if study (when it has been run)'], ['compare', 'Comparison with OptiMoor (when filled in)'], ['fender', 'Fender design'], ['method', 'Method and assumptions']].forEach(([k, label]) => {
     inc.append(el('label', { class: 'chk' }, [el('input', { type: 'checkbox', checked: RM.inc[k], onchange: e => { RM.inc[k] = e.target.checked; persist(); } }), ' ' + label]));
   });
   inc.append(el('label', { class: 'chk' }, ['3D figure seen from ', el('select', { onchange: e => { if (e.target.value) RM.view3d = e.target.value; else delete RM.view3d; persist(); } },
@@ -13480,6 +13882,8 @@ const CDT = (() => {
     gen: '<path d="M8 2v3M8 11v3M2 8h3M11 8h3M3.8 3.8l2 2M10.2 10.2l2 2M12.2 3.8l-2 2M5.8 10.2l-2 2"/>',
     fend: '<rect x="3" y="3" width="4" height="10" rx="2"/><path d="M7 8h6M10 5v6"/>',
     results: '<path d="M2.5 13.5h11M4 11V7M7 11V4M10 11V8M13 11V5.5"/>',
+    study: '<path d="M2 13.5h12M2.5 11L6 7l3 2.5L13.5 3"/>',
+    cmp: '<path d="M8 2v12M2.5 5h3.5M2.5 8h3.5M2.5 11h3.5M10 5h3.5M10 8h3.5M10 11h3.5"/>',
     motion: '<path d="M1.5 10c2 0 2-2 4-2s2 2 4 2 2-2 4-2M3 13.5h10"/>',
     method: '<path d="M3 2.5h7l3 3v8H3z"/><path d="M5.5 8h5M5.5 10.5h5"/>',
     defs: '<circle cx="8" cy="8" r="6"/><path d="M6.3 6.2a1.8 1.8 0 1 1 2.3 1.7c-.4.2-.6.5-.6.9V9.5M8 11.6v.1"/>',
@@ -13753,6 +14157,7 @@ const CDT = (() => {
       add('Commands', 'Open a project file', 'open', () => $('fileOpen').click());
       add('Commands', 'Export report', 'report', () => $('btnReport').click());
       add('Commands', 'Export video', 'video', () => $('btnVideo').click());
+      add('Commands', 'Export to Excel', 'results', exportXLSX); add('Commands', 'Export the plan as a DXF drawing', 'view', exportDXF);
       add('Commands', 'Fit the plan in view', 'view', () => $('btnFit').click());
       [['plan', 'Plan view'], ['3d', '3D view'], ['moor', 'Moorings view']].forEach(([v, l]) => add('Commands', 'Show the ' + l, 'view', () => { const b = document.querySelector(`#viewTabs button[data-v="${v}"]`); if (b) b.click(); }));
       TABS.forEach(([id, label]) => add('Go to', label, id, () => setTab(id)));
@@ -13853,7 +14258,7 @@ function init() {
   document.querySelectorAll('#viewTabs button').forEach(b => b.addEventListener('click', () => setViewMode(b.dataset.v)));
   document.querySelectorAll('#presets button').forEach(b => b.addEventListener('click', () => Moor3D.preset(b.dataset.p)));
   wireView3D();
-  $('btnReport').addEventListener('click', openReportDialog);
+  $('btnReport').addEventListener('click', openReportDialog); $('btnXlsx').addEventListener('click', exportXLSX); $('btnDxf').addEventListener('click', exportDXF);
   $('repDocx').addEventListener('click', () => exportReport('docx'));
   $('repPdf').addEventListener('click', () => exportReport('pdf'));
   $('repClose').addEventListener('click', () => { const d = $('reportDlg'); if (d.close) d.close(); else d.removeAttribute('open'); });
@@ -13915,7 +14320,7 @@ function init() {
   Cloud.init();
 }
 let optTok = 0;
-function resetResults(keepScn) { cancelRun(); optTok++; if (!keepScn) { SCN = null; LRED = null; } RES = null; RESALL = null; runSel = 0; sel = 0; stale = false; OPT = null; preview = null; selFL = null; view = { z: 1, cx: null, cy: null }; }
+function resetResults(keepScn) { cancelRun(); optTok++; if (!keepScn) { SCN = null; LRED = null; STUDY = null; } RES = null; RESALL = null; runSel = 0; sel = 0; stale = false; OPT = null; preview = null; selFL = null; view = { z: 1, cx: null, cy: null }; }
 window.__mooringPlanGeom = () => geom;
 // for scripted use and checks: the open project, the scenario runs and the video
 window.TritoMoor = { get project() { return P; }, get scenarios() { return SCN; }, runScenarios, lineReduction, scenarioJobs, video: Video, refresh: () => { renderInputs(); drawPlan(); } };

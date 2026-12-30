@@ -786,7 +786,6 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
     silt = 0.0                          # m of silt in the berth pocket above its dredged depth
     dredges = 0
     dredge_cost = dredge_days = survey_cost = 0.0
-    shallow_told = 0
     fixes = closures = covered_fixes = quick_fixes = better_fixes = 0
     freeboard = settings["freeboard"]
     backup = False
@@ -870,7 +869,6 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                 p.installed = m
             out_until = None
             silt = 0.0                  # the new quay's contract dredged the pocket back to its depth
-            shallow_told = 0
             log(m, "fix", "The new quay is finished: ships are back alongside.")
         if out_until is None:
             # What befell the berth this month.
@@ -975,12 +973,13 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
             stop_days += flooded
 
             # The seabed: silt settles in the pocket (more after a great storm); the surveys find it and the
-            # dredger takes it away, working round the ships. Left alone, the biggest ships come in light or not at all.
+            # dredger takes it away, working round the ships. Every way of looking after the berth dredges: a port
+            # dredges whether or not it watches its structure, so MarineTwin is not credited with it.
             silt = min(SILT_MAX, silt + rates["silt_rate"] * dt + (0.15 if w["storm"] == 2 else 0.0))
-            if policy != "nothing" and m % 6 == 0:
+            if m % 6 == 0:
                 spend += rates["dredge_survey"]
                 survey_cost += rates["dredge_survey"]
-            if policy != "nothing" and silt >= rates["dredge_trigger"]:
+            if silt >= rates["dredge_trigger"]:
                 volume = length * rates["dredge_width"] * silt
                 price = rates["dredge_mob"] + volume * rates["dredge_m3"]
                 days = volume / max(rates["dredge_day"], 1.0)
@@ -993,13 +992,6 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                               f"took {volume:,.0f} m³ in {_days(days)}, working round the ships. Paid {_money(price)}.",
                     cost=round(price), dredge=True)
                 silt = 0.0
-            elif policy == "nothing":
-                for depth in (rates["dredge_trigger"], 1.0, 2.0):
-                    if silt >= depth > shallow_told:
-                        shallow_told = depth
-                        log(m, "warning" if depth < 1.5 else "critical",
-                            f"The berth pocket has silted {silt:.1f} m: the biggest ships come in light-loaded or go elsewhere.",
-                            risk="siltation")
 
             # The parts age.
             for p in parts:
@@ -1114,8 +1106,6 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                     out += p.share
                 else:
                     out += p.share * RESTRICTION[p.kind].get(p.stage, 0.0)
-            if policy == "nothing":
-                out += _shallow(silt, rates["dredge_trigger"])
             factor = max(0.0, 1.0 - out)
             idle_run = idle_run + 1 if factor < IDLE_SHARE else 0
         could = per_day * DAYS_IN_MONTH
@@ -1181,12 +1171,6 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                    "survey_cost": round(survey_cost), "silt": round(silt, 2),
                    "dredge_every": round(rates["dredge_trigger"] / rates["silt_rate"], 1) if rates["silt_rate"] else None},
     }
-
-
-def _shallow(silt: float, trigger: float) -> float:
-    """The share of the berth's work lost to silt: none within the over-dredge allowance, then the
-    deepest ships first, up to sixty per cent."""
-    return min(0.6, max(0.0, silt - trigger) * 0.35)
 
 
 def _quay_length(elements: Iterable[Any]) -> float:

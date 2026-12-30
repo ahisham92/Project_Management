@@ -14,7 +14,7 @@
 
 const POLICIES = [['nothing', 'Do nothing'], ['fix', 'Fix as you go'], ['smart', 'Best value'], ['game', 'You decide']];
 const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
-const ACTS = { fix: 'Fix it', quick: 'Quick repair', better: 'Fix it better', close: 'Close the area', wait: 'Wait' };
+const ACTS = { fix: 'Fix it', quick: 'Quick repair', better: 'Fix it better', night: 'Work out of hours', all: 'Fix all like it', close: 'Close the area', wait: 'Wait' };
 const PACES = [[120, '2 min'], [300, '5 min'], [600, '10 min']];     // seconds the whole design life takes
 const DAY_SECONDS = 30;          // a day and a night on screen, whatever the pace: the light, not the calendar
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -381,7 +381,7 @@ export async function startLife(ctx) {
       if (!r) return '';
       const what = act === 'fix' ? `${esc(r.what)}: ` : '';
       const paid = r.warranty ? 'under warranty, nothing to pay' : `${money(r.price)} = ${r.price_moves.toLocaleString()} ${units}`;
-      const buys = act === 'quick' ? ` Buys about ${r.buys} years.` : act === 'better' ? ` Lasts about ${r.buys}× as long.` : '';
+      const buys = act === 'quick' ? ` Buys about ${r.buys} years.` : act === 'better' ? ` Lasts about ${r.buys}× as long.` : act === 'night' ? ' Ships keep working round the crew.' : act === 'all' ? ` One crew, mobilised once: ${esc(r.names.join(', '))}${r.count - 1 > r.names.length ? '…' : ''}.` : '';
       return `<button type="button" data-act="${act}"${best(act)}><b>${title}${tag(act)}</b><small>${what}${act === 'fix' ? '' : `${esc(cap(r.what.split(': ').slice(1).join(': ')))}. `}${paid}, and ${r.days} days of this part out (${r.lost_moves.toLocaleString()} ${units}).${buys}${est(act)}</small></button>`;
     };
     card.innerHTML = `
@@ -392,6 +392,8 @@ export async function startLife(ctx) {
         ${repair('fix', 'Fix it like for like')}
         ${repair('quick', 'Quick repair')}
         ${repair('better', 'Fix it better')}
+        ${repair('night', 'Work out of hours')}
+        ${repair('all', `Fix all ${issue.options.all ? issue.options.all.count : ''} like it`)}
         <button type="button" data-act="close"><b>Close the area</b><small>Nothing to pay now; −${Math.round(o.close.per_day).toLocaleString()} ${units} every day until it is fixed</small></button>
         <button type="button" data-act="wait"${best('wait')}><b>Wait${tag('wait')}</b><small>${o.wait.per_day ? `Already costing ${Math.round(o.wait.per_day).toLocaleString()} ${units} a day. ` : 'Nothing lost yet. '}${worse}</small></button>
       </div>
@@ -408,7 +410,7 @@ export async function startLife(ctx) {
     asking = null;
     drawTicks();
     const paid = issue.options[act] && issue.options[act].price != null ? `. Paid ${money(issue.options[act].price)}` : '';
-    const done = { fix: 'fixed', quick: 'quick repair', better: 'fixed better' }[act];
+    const done = { fix: 'fixed', quick: 'quick repair', better: 'fixed better', night: 'fixed out of hours', all: `fixed with ${issue.options.all ? issue.options.all.count - 1 : 0} more like it` }[act];
     say(done ? `${issue.name}: ${done}${paid}` : act === 'close' ? `${issue.name}: closed off` : `${issue.name}: left for now`,
       done ? '#43d17a' : act === 'close' ? '#ff8a65' : '#ffd54f');
     if (recording && recording.rec.state === 'paused') recording.rec.resume();

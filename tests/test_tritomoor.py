@@ -255,7 +255,7 @@ def test_the_page_draws_the_surroundings_waves_and_the_fender_squeeze(signed_in)
 
 def test_the_video_has_a_summary_mode_and_names_each_check(signed_in):
     page = text(signed_in.get("/tritomoor/"))
-    for part in ("mode: 'detailed'", "Summary: largest and smallest vessel", "function chip(x, s, X, Y)",
+    for part in ("mode: 'detailed'", "Summary: the governing vessels and results", "function chip(x, s, X, Y)",
                  "function matrix(x, s)", "function calc(x, s, X, Y, W)", "function hullMin", "kind: 'gap'",
                  "uWaveA", "uCur", "lineRun", "clrRun"):
         assert part in page, part
@@ -275,7 +275,21 @@ def test_the_video_shows_the_berth_and_the_mooring_before_the_cases(signed_in):
 
 def test_the_video_holds_the_camera_in_a_load_case_and_shows_the_movement(signed_in):
     page = text(signed_in.get("/tritomoor/"))
-    assert "cam0: CAM.caseView(I), cam1: CAM.caseView(I)" in page
+    assert "cam0: CAM.caseView(I, C), cam1: CAM.caseView(I, C)" in page
     assert "Vessel movement in this case" in page and "S.ghostHouse" in page
     assert "the hull hits the berth" in page and "The hull is on the berth" in page
 
+
+def test_the_video_has_a_storyboard_and_its_options(signed_in):
+    page = text(signed_in.get("/tritomoor/"))
+    for part in ('id="vidShow"', 'id="vidBoard"', "async function storyboard()", "async function saveStills()", "kind: 'line'", "kind: 'rose'",
+                 "Load cases seen from", "Light and weather", "3840x2160", "function fitIn(cam, pts, box)"):
+        assert part in page, part
+    # the sea and the rain follow the video's own clock, not how fast the frames are made
+    assert "cam, time: t, ss: V.ss" in page
+
+
+def test_the_3d_view_options(signed_in):
+    page = text(signed_in.get("/tritomoor/"))
+    for part in ('id="more3d"', 'id="opt3d"', 'id="btnPic"', "const LOOKS", "function fairHull(h)", "function savePicture()", "async function saveMotion()"):
+        assert part in page, part

@@ -1,2 +1,2 @@
-Copied from https://github.com/ahisham92/triton (src/triton) at commit 80a2819.
+Copied from https://github.com/ahisham92/triton (src/triton) at commit 4ddb3e7.
 Do not edit here: change Triton in its own repository and copy it again.

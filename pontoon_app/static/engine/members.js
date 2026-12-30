@@ -140,7 +140,21 @@ export function concreteSection({ shape, bars, fc }) {
     const kv = Math.min(0.10, 200 / (1000 + 1.3 * dv));
     return (CONCRETE.phiShear * kv * bv * dv * Math.min(8, Math.sqrt(fc))) / 1e3;
   }
-  return { area, Nuo: Nuo / 1e3, phiMu, phiVuc, H };
+  /**
+   * AS 3600:2018 Cl 8.2.4.2 (simplified), with ties or a spiral: kv = 0.15 when Asv ≥ Asv.min, θv = 36°;
+   * Vus = (Asv fsy.f dv / s) cot θv (Cl 8.2.5.2); Vu ≤ Vu.max = 0.55 f'c bv dv cot θv / (1 + cot² θv) (Cl 8.2.3.3).
+   */
+  function phiVu(bv, d, { Asv = 0, s = 150, fsy = 500 } = {}) {
+    const dv = Math.max(0.72 * H, 0.9 * d), cot = 1 / Math.tan((36 * Math.PI) / 180);
+    const AsvMin = (0.08 * Math.sqrt(fc) * bv * s) / fsy;
+    const kv = Asv >= AsvMin ? 0.15 : Math.min(0.10, 200 / (1000 + 1.3 * dv));
+    const Vuc = kv * bv * dv * Math.min(8, Math.sqrt(fc));
+    const Vus = Asv > 0 ? (Asv * fsy * dv / s) * cot : 0;
+    const Vmax = (0.55 * fc * bv * dv * cot) / (1 + cot * cot);
+    const Vu = Math.min(Vuc + Vus, Vmax);
+    return { phiVu: (CONCRETE.phiShear * Vu) / 1e3, Vuc: Vuc / 1e3, Vus: Vus / 1e3, Vmax: Vmax / 1e3, kv, dv, AsvMin, crushing: Vuc + Vus > Vmax };
+  }
+  return { area, Nuo: Nuo / 1e3, phiMu, phiVuc, phiVu, H };
 }
 
 /** Bars for common pile sections. */

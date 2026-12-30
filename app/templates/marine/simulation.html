@@ -73,6 +73,27 @@
     </div>
   </div>
   <div class="card">
+    <div class="card-head"><div><h2>What a change of practice would do</h2>
+      <p class="small muted" style="margin-top:2px">The same scenario with each other way of working on its own: changes that cost little or nothing next to new equipment. Best first.</p></div></div>
+    <div class="card-body table-scroll">
+      <table class="table">
+        <thead><tr><th>Change to</th><th class="right">Ship turnaround</th><th class="right">Throughput</th><th class="right">Gate queue</th></tr></thead>
+        <tbody>
+          {% for x in d['practices'] %}
+            <tr title="{{ x['what'] }}">
+              <td><span class="small muted">{{ x['label'] }}:</span> {% if loop.first and x['saves'] >= 0.5 %}<strong>{{ x['words'] }}</strong>{% else %}{{ x['words'] }}{% endif %}</td>
+              <td class="right tabular {{ 'state-good' if x['saves'] >= 0.5 else 'state-critical' if x['saves'] <= -0.5 }}">
+                {% if x['saves'] | abs < 0.5 %}<span class="muted">no change</span>{% else %}{{ '%+.0f' | format(-x['saves']) }} h{% endif %}</td>
+              <td class="right tabular {{ 'state-good' if x['more_teu'] > 50 else 'state-critical' if x['more_teu'] < -50 }}">{% if x['more_teu'] | abs <= 50 %}<span class="muted">no change</span>{% else %}{{ '{:+,}'.format(x['more_teu']) }} {{ words['unit'] }}{% endif %}</td>
+              <td class="right tabular {{ 'state-good' if x['gate_less'] > 50 else 'state-critical' if x['gate_less'] < -50 }}">{% if x['gate_less'] | abs <= 50 %}<span class="muted">no change</span>{% else %}{{ '{:+,}'.format(-x['gate_less']) }} trucks{% endif %}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% if d['kpis']['waited_night'] or d['kpis']['waited_tide'] %}<p class="small muted" style="margin-top:8px">In this scenario ships waited {% if d['kpis']['waited_night'] %}{{ '{:,}'.format(d['kpis']['waited_night']) }} ship-hours for daylight{% endif %}{% if d['kpis']['waited_night'] and d['kpis']['waited_tide'] %} and {% endif %}{% if d['kpis']['waited_tide'] %}{{ '{:,}'.format(d['kpis']['waited_tide']) }} ship-hours for high water{% endif %}.</p>{% endif %}
+    </div>
+  </div>
+  <div class="card">
     <div class="card-head"><div><h2>Pressure on each link</h2>
       <p class="small muted" style="margin-top:2px">How often each link set the pace while ships were worked. For the berths, the time ships waited against the time they were worked; for the gate, the worst queue against a day's trucks. Utilisation is the share of each resource's capacity used.</p></div></div>
     <div class="card-body table-scroll">
@@ -190,6 +211,15 @@
             {% endfor %}
           </fieldset>
         {% endfor %}
+        <fieldset>
+          <legend>How the terminal works</legend>
+          {% for c in choices %}
+            <label class="field" title="{{ c['what'] }}"><span class="field-label">{{ c['label'] }}</span>
+              <select name="{{ c['key'] }}">
+                {% for value, words in c['options'] %}<option value="{{ value }}" {{ 'selected' if value == c['value'] }}>{{ words }}</option>{% endfor %}
+              </select></label>
+          {% endfor %}
+        </fieldset>
       </div>
       <p style="margin-top:12px"><button type="submit" class="btn">{% if editing %}Run it again{% else %}Run and keep this scenario{% endif %}</button></p>
     </form>

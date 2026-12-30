@@ -867,7 +867,9 @@ def simulation(asset_id: int):
         label, unit = words["labels"][key]
         groups.setdefault(group, []).append({"key": key, "label": label, "unit": unit, "min": lo, "max": hi,
                                              "step": step, "value": form[key]})
-    return render_template("marine/simulation.html", asset=asset, results=results, shown=shown, detail=detail,
+    choices = [{"key": key, "label": label, "options": options, "value": form.get(key, default), "what": what}
+               for key, label, options, default, what in marine_sim.CHOICES]
+    return render_template("marine/simulation.html", asset=asset, results=results, shown=shown, detail=detail, choices=choices,
                            situations=marine_ops.SCENARIOS,
                            editing=editing, copying=copying, groups=groups, links=words["links"], words=words,
                            ships_chart=sim_ships(detail["timeline"], detail["params"]["berths"]),

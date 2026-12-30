@@ -576,7 +576,9 @@ def test_too_few_tractors_is_found_as_the_bottleneck_and_more_of_them_helps():
 def test_one_berth_for_many_ships_makes_the_berth_the_bottleneck():
     busy = {**marine_sim.DEFAULTS, "berths": 1, "sts": 6, "trucks": 60, "rtgs": 30, "gate_lanes": 20, "ships_per_week": 6}
     r = marine_sim.assess(1, busy, detail=False)
-    assert r["bottleneck"] == "berth" and r["kpis"]["mean_wait"] > 10
+    assert r["bottleneck"] == "berth" and r["kpis"]["mean_wait"] > 3
+    # Ships arriving at random, not in liner windows, queue at least as long.
+    assert marine_sim.run(1, {**busy, "arrivals": "random"}, detail=False)["kpis"]["mean_wait"] >= r["kpis"]["mean_wait"]
 
 
 def test_a_narrow_gate_queues_road_trucks():

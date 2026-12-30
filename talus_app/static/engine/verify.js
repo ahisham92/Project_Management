@@ -5,8 +5,9 @@
 // slicing, and must agree to tight tolerances. Published benchmarks must fall
 // within the spread that the reference software itself reports.
 
-import { prepare, buildSlices, factors, valueOf } from "./lem.js";
+import { prepare, buildSlices, factors, valueOf, refineHB, yAt } from "./lem.js";
 import { criticalCircle, circleSlip, jointSearch } from "./search.js";
+import { wedge, wedgeChart } from "./wedge.js";
 import { arcY, mirror } from "./geometry.js";
 import { rockArmour, accropode, concreteUnit, shoaling, toe, vanDerMeerNs, waveParams } from "./armour.js";
 import { newmark } from "./analyse.js";
@@ -291,6 +292,72 @@ export const CHECKS = [
       const A = H / Math.sin(pp * D), W = 0.5 * g * H * H * (1 / Math.tan(pp * D) - 1 / Math.tan(pf * D));
       const F = (c * A + W * Math.cos(pp * D) * Math.tan(phi * D)) / (W * Math.sin(pp * D));
       return { expected: F, rows: [["Talus Spencer", valueOf(j.results, "spencer")], ["Talus Morgenstern-Price", valueOf(j.results, "mp")], ["Talus Janbu simplified", valueOf(j.results, "janbu")]], tol: 1e-6 };
+    },
+  },
+  {
+    id: "plane-anchor", group: "Limit equilibrium",
+    title: "Plane failure held by a horizontal anchor, active and passive",
+    source: "The joint plane above (35°, c' 20 kPa, φ' 30°) with a 500 kN/m horizontal anchor. Active: F = (cA + (W cos ψ + T sin ψ) tan φ) / (W sin ψ − T cos ψ). Passive (T / F, as SLOPE/W's F-of-S-dependent reinforcement): W sin ψ F² − (cA + W cos ψ tan φ + T cos ψ) F − T sin ψ tan φ = 0",
+    run() {
+      const D = Math.PI / 180, H = 20, pf = 60, pp = 35, g = 25, c = 20, phi = 30, T = 500, xc = 20 + H / Math.tan(pf * D);
+      const model = (passive) => ({ ground: [[0, 0], [20, 0], [xc, H], [90, H]], bottom: -15, face: { toe: [20, 0], crest: [xc, H] }, passive,
+        reinforcement: [{ kind: "anchor", x: 20 + 10 / Math.tan(pf * D), y: 10, angle: 0, length: 60, bond: 0.5, T }],
+        layers: [{ top: null, mat: { name: "Rock", gamma: g, gsat: g, kind: "drained", c: 300, phi: 45, joint: { dip: pp, c, phi, range: 1 } } }] });
+      const A = H / Math.sin(pp * D), W = 0.5 * g * H * H * (1 / Math.tan(pp * D) - 1 / Math.tan(pf * D));
+      const sp = Math.sin(pp * D), cp = Math.cos(pp * D), tp = Math.tan(phi * D);
+      const act = (c * A + (W * cp + T * sp) * tp) / (W * sp - T * cp);
+      const a2 = W * sp, b2 = c * A + W * cp * tp + T * cp, c2 = T * sp * tp, pas = (b2 + Math.sqrt(b2 * b2 + 4 * a2 * c2)) / (2 * a2);
+      const ja = jointSearch(prepare(model(false)), pp, { method: "spencer", slices: 40 }), jp = jointSearch(prepare(model(true)), pp, { method: "spencer", slices: 40 });
+      return { expected: act, rows: [["Talus Spencer, active", valueOf(ja.results, "spencer")]], tol: 1e-6,
+        also: [{ label: "Talus Spencer, passive", value: valueOf(jp.results, "spencer"), expected: pas, tol: 1e-6 }] };
+    },
+  },
+  {
+    id: "wedge", group: "Rock wedge",
+    title: "Wedge on two joints: Hoek and Bray's worked geometry, friction only",
+    source: "Joints 45°/105° (φ 20°) and 70°/235° (φ 30°), face 65°/185°, upper surface 12°/195°, dry: line of intersection 31.2° towards 157.7° (Hoek and Bray 1981), and F = A tan φ1 + B tan φ2 from their chart equations",
+    run() {
+      const j1 = { dip: 45, dir: 105, c: 0, phi: 20 }, j2 = { dip: 70, dir: 235, c: 0, phi: 30 };
+      const w = wedge({ j1, j2, face: { dip: 65, dir: 185 }, top: { dip: 12, dir: 195 }, H: 30, gamma: 25 });
+      return { expected: wedgeChart(j1, j2).F, rows: [["Talus wedge, vector solution", w.F]], tol: 1e-9,
+        also: [{ label: "Plunge of the line of intersection, °", value: w.plunge, expected: 31.2, tol: 0.002 },
+          { label: "Trend of the line of intersection, °", value: w.trend, expected: 157.7, tol: 0.0005 }] };
+    },
+  },
+  {
+    id: "wedge-sym", group: "Rock wedge",
+    title: "Symmetric wedge: the wedge factor",
+    source: "Two joints dipping 60° at 150° and 210°: F = K tan φ / tan ψi with K = sin β / sin(ξ / 2) (Hoek and Bray 1981), β the tilt of the wedge's bisector and ξ the angle between the joints, measured normal to the line of intersection",
+    run() {
+      const D = Math.PI / 180;
+      const j1 = { dip: 60, dir: 150, c: 0, phi: 30 }, j2 = { dip: 60, dir: 210, c: 0, phi: 30 };
+      const w = wedge({ j1, j2, face: { dip: 75, dir: 180 }, top: { dip: 0, dir: 180 }, H: 20 });
+      // in the plane normal to the line (plunge psi towards 180°): each joint's trace, from the
+      // normals' angle; beta = 90° for a symmetric pair, xi = 180° − angle between the normals
+      const n = (d, a) => [Math.sin(d * D) * Math.sin(a * D), Math.sin(d * D) * Math.cos(a * D), Math.cos(d * D)];
+      const a = n(60, 150), b = n(60, 210), cosT = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const xi = Math.PI - Math.acos(cosT), K = 1 / Math.sin(xi / 2);
+      const psi = Math.atan(Math.tan(60 * D) * Math.cos(30 * D));
+      return { expected: K * Math.tan(30 * D) / Math.tan(psi), rows: [["Talus wedge", w.F]], tol: 1e-9 };
+    },
+  },
+  {
+    id: "barton", group: "Limit equilibrium",
+    title: "Barton-Bandis joints: an infinite rock slab",
+    source: "A slab 3 m thick and 400 m long on a joint dipping 35°, γ 25, dry, JRC 8, JCS 40 MPa, φr 28°: σn = γ z cos ψ (z normal to the joint), F = tan(φr + JRC log10(JCS/σn)) / tan ψ (Barton and Choubey 1977)",
+    run() {
+      const D = Math.PI / 180, z = 3, psi = 35, L = 400, t = Math.tan(psi * D), sec = 1 / Math.cos(psi * D);
+      // a long slab: ground parallel to the joint, from a vertical back scarp to a vertical toe step
+      const g = [[0, L * t + z * sec], [L, z * sec], [L + 0.001, 0], [L + 50, 0]];
+      const model = { ground: g, bottom: -20, face: { toe: [L + 0.001, 0], crest: [0, L * t + z * sec] },
+        layers: [{ top: null, mat: { name: "Rock", gamma: 25, gsat: 25, kind: "drained", c: 0, phi: 0, joint: { dip: psi, c: 0, phi: 28, range: 1, jrc: 8, jcs: 40 } } }] };
+      const P = prepare(model), j = (x) => (L - x) * t;
+      // the crest is already on the left: from a scarp at x = 5 down the joint to the toe step
+      const slip = [[5, yAt(P.ground, 5)], [5.01, j(5.01)], [L, 0], [L + 0.001, 0]];
+      const cut = buildSlices(P, slip, { n: 80, exact: true });
+      const r = refineHB(P, cut, null, "spencer");
+      const sn = 25 * z * Math.cos(psi * D);   // z measured normal to the joint
+      return { expected: Math.tan((28 + 8 * Math.log10(40000 / sn)) * D) / t, rows: [["Talus Spencer (slab)", r.F]], tol: 1e-3 };
     },
   },
   {

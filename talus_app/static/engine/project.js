@@ -8,6 +8,7 @@
 import { soilFrom, asMaterial, PRESETS } from "./materials.js";
 import { lower, upper, flat, yAt } from "./geometry.js";
 import { flowNet } from "./seep.js";
+import { wedge } from "./wedge.js";
 import { rockArmour, accropode, concreteUnit, godaHs, toe, runup, overtopping, damageLevels, COEFFS } from "./armour.js";
 
 export const GROUND_S = { A: 1.0, B: 1.2, C: 1.15, D: 1.35, E: 1.4 };
@@ -55,6 +56,7 @@ export const DEFAULTS = {
     piles: { on: false, x: 3, length: 12, Vp: 300, spacing: 2 },
     seismic: { on: true, ag: 0.15, ground: "B" },
     design: { basis: "fos", method: "mp", targets: null },
+    wedge: { on: false, j1: { dip: 50, dir: 130, c: 0, phi: 35 }, j2: { dip: 55, dir: 230, c: 0, phi: 35 }, faceDir: 180, topDip: 0, gamma: 26, water: 0, T: 0, plunge: 15 },
     advanced: { slices: 40, noncircular: false, crack: 0 },
   },
   embankment: {
@@ -86,6 +88,7 @@ export const DEFAULTS = {
     load: { q: 10, x1: 1, x2: 14 },
     piles: { on: false, x: 38, length: 15, Vp: 300, spacing: 2 },
     seismic: { on: true, ag: 0.15, ground: "B" },
+    wedge: { on: false, j1: { dip: 50, dir: 130, c: 0, phi: 35 }, j2: { dip: 55, dir: 230, c: 0, phi: 35 }, faceDir: 180, topDip: 0, gamma: 26, water: 0, T: 0, plunge: 15 },
     design: { basis: "fos", method: "mp", targets: null },
     advanced: { slices: 40, noncircular: false, block: true, crack: 0 },
   },
@@ -675,10 +678,41 @@ function sectionCases(p) {
 /** Every load case of a project: [{ key, name, target, model, note, seismic? }] plus the geometry to draw. */
 export function buildCases(project) {
   const p = complete(project);
-  if (p.type === "embankment") return { project: p, ...embankmentCases(p) };
-  if (p.type === "revetment") return { project: p, ...revetmentCases(p) };
-  if (p.type === "section") return { project: p, ...sectionCases(p) };
-  return { project: p, ...cutCases(p) };
+  const out = { project: p, ...(p.type === "embankment" ? embankmentCases(p) : p.type === "revetment" ? revetmentCases(p) : p.type === "section" ? sectionCases(p) : cutCases(p)) };
+  // reinforcement counted as a resistance (divided by F) rather than as a load
+  if (p.advanced?.reinf === "passive") for (const c of out.cases) if (c.model) c.model.passive = true;
+  if (p.wedge?.on && (p.type === "cut" || p.type === "section")) {
+    const w = wedgeOf(p, out);
+    out.extras = { ...(out.extras || {}), wedge: w };
+    for (const [n, r] of [["static", w.static], ["in the earthquake", w.seismic]]) {
+      if (r && r.F !== null && r.F < r.target) out.warnings = [...(out.warnings || []), `Rock wedge ${n}: F = ${r.F.toFixed(2)}, below the ${r.target} needed (see the Rock wedge tab).`];
+    }
+    if (w.static.F === null && w.static.reason && !w.static.W) out.warnings = [...(out.warnings || []), `Rock wedge: ${w.static.reason}`];
+  }
+  return out;
+}
+
+/**
+ * A rock wedge on two joint sets behind the face (wedge.js), statically and in the
+ * earthquake (kh of the seismic case, along the line of intersection). Strength takes
+ * the design basis's partial factors; the target is the static or seismic one.
+ */
+export function wedgeOf(p, built) {
+  const w = p.wedge, f = factorsOf(p), t = targetsOf(p);
+  const H = num(w.H, p.type === "cut" ? num(p.geom.H, 10) : 10);
+  const faceDip = num(w.faceDip, p.type === "cut" ? Math.atan(1 / Math.max(0.01, num(p.geom.cot, 1))) / Math.PI * 180 : 60);
+  const dirF = num(w.faceDir, 180);
+  const joint = (j) => ({ dip: num(j?.dip, 45), dir: num(j?.dir, dirF), c: num(j?.c, 0) / f.c, phi: Math.atan(Math.tan(num(j?.phi, 30) * Math.PI / 180) / f.tanphi) * 180 / Math.PI });
+  const input = {
+    j1: joint(w.j1), j2: joint(w.j2), face: { dip: faceDip, dir: dirF }, top: { dip: num(w.topDip, 0), dir: num(w.topDir, dirF) },
+    H, gamma: num(w.gamma, 26), water: Math.max(0, Math.min(1, num(w.water, 0) / 100)),
+    bolt: num(w.T, 0) > 0 ? { T: num(w.T, 0), plunge: num(w.plunge, 15), trend: num(w.trend, (dirF + 180) % 360) } : null,
+    passive: p.advanced?.reinf === "passive",
+  };
+  const eq = built.cases.find((c) => c.key === "seismic")?.model?.seismic;
+  const stat = wedge(input);
+  const quake = eq?.kh > 0 ? wedge({ ...input, kh: eq.kh }) : null;
+  return { input, static: { ...stat, target: t.static }, seismic: quake ? { ...quake, target: t.seismic, kh: eq.kh } : null };
 }
 
 export { yAt };

@@ -39,7 +39,14 @@ export function asMaterial(soil, undrained) {
   // take the joint's c', φ' instead of the mass strength (an anisotropic, "weak plane" model)
   if (Number.isFinite(soil.jointDip) && (soil.jointPhi > 0 || soil.jointC > 0)) {
     m.joint = { dip: soil.jointDip, c: soil.jointC || 0, phi: soil.jointPhi || 0, range: soil.jointRange > 0 ? soil.jointRange : 5 };
+    if (soil.jointJRC > 0 && soil.jointJCS > 0) { m.joint.jrc = soil.jointJRC; m.joint.jcs = soil.jointJCS; }
   }
+  // strength on a vertical plane as a share of that on a horizontal one (anisotropy)
+  if (soil.aniso > 0 && soil.aniso !== 1 && !soil.hb) m.aniso = soil.aniso;
+  // unsaturated strength above the water table: phi_b and the most suction counted (kPa)
+  if (soil.phiB > 0 && !soil.hb) { m.phiB = soil.phiB; m.suctionMax = soil.suctionMax > 0 ? soil.suctionMax : 50; }
+  // a curved (power) envelope on effective stress: tau = c' + a (sigma' + d)^b
+  if (m.kind === "drained" && soil.curveA > 0) m.curve = { a: soil.curveA, b: soil.curveB > 0 ? Math.min(1, soil.curveB) : 0.8, d: soil.curveD || 0 };
   return m;
 }
 function material(soil, undrained) {
@@ -56,7 +63,7 @@ function material(soil, undrained) {
 export function soilFrom(spec) {
   const base = PRESETS[spec?.preset] || PRESETS.sand;
   const out = { kRatio: 1, ...base, preset: spec?.preset || "sand" };
-  for (const k of ["gamma", "gsat", "c", "phi", "su", "suGrad", "suMax", "suRatio", "jointDip", "jointC", "jointPhi", "jointRange", "GSI", "mi", "sci", "D", "k", "kRatio", "cR", "phiR"]) {
+  for (const k of ["gamma", "gsat", "c", "phi", "su", "suGrad", "suMax", "suRatio", "jointDip", "jointC", "jointPhi", "jointRange", "jointJRC", "jointJCS", "aniso", "phiB", "suctionMax", "curveA", "curveB", "curveD", "GSI", "mi", "sci", "D", "k", "kRatio", "cR", "phiR"]) {
     const v = spec?.[k];
     if (v !== undefined && v !== null && v !== "" && Number.isFinite(+v)) out[k] = +v;
   }
@@ -110,6 +117,28 @@ export function hbTangent(hb, sn) {
   const r = at((lo + hi) / 2);
   const tanphi = (r.k - 1) / (2 * Math.sqrt(r.k));
   return { tanphi, c: r.tau - target * tanphi, tau: r.tau, s3: r.s3 };
+}
+
+/**
+ * The tangent to a curved strength envelope at effective normal stress sn (kPa): { c, tanphi, tau }.
+ * Power curve: tau = c + a (sn + d)^b (k scales it for direction, add is suction strength).
+ * Barton and Choubey (1977) joints (bb): tau = c + sn tan(phir + JRC log10(JCS / sn)), with the
+ * angle held at most 70° at low stress (Barton 1976) and JCS / sn at least 1.
+ */
+export function curveTangent(nl, sn) {
+  const s = Math.max(0, sn), k = nl.k ?? 1, add = nl.add || 0;
+  if (nl.bb) {
+    const sx = Math.max(s, 1e-3), r = Math.max(1, nl.jcs / sx);
+    let th = nl.phir + nl.jrc * Math.log10(r), dth = r > 1 ? -nl.jrc / (Math.LN10 * sx) : 0;
+    if (th > 70) { th = 70; dth = 0; }
+    const t = Math.tan(th * Math.PI / 180), tau = nl.c + s * t;
+    const slope = Math.max(0, t + s * (1 + t * t) * dth * Math.PI / 180);
+    return { c: tau - s * slope, tanphi: slope, tau };
+  }
+  const a = nl.a || 0, b = nl.b ?? 1, d = nl.d || 0, base = Math.max(1e-9, s + d);
+  const tau = k * (nl.c + a * Math.pow(base, b)) + add;
+  const slope = k * a * b * Math.pow(base, b - 1);
+  return { c: tau - s * slope, tanphi: slope, tau };
 }
 
 /**

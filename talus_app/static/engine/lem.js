@@ -25,7 +25,7 @@
 //   Ordinary (Fellenius) = moment equilibrium, N from resolving normal to the base.
 
 import { flowField } from "./seep.js";
-import { hbTangent } from "./materials.js";
+import { hbTangent, curveTangent } from "./materials.js";
 import {
   yAt, vertices, uniqueSorted, crossings, lower, upper, flat, mirror, TINY, circleFrom3,
 } from "./geometry.js";
@@ -83,6 +83,8 @@ export function prepare(model) {
     kv: model.seismic?.kv || 0,
     crack: model.crack || { depth: 0, water: 0 },
     bbar: model.bbar || null,
+    // passive reinforcement: its force is a resistance, divided by F like the soil's strength
+    passive: !!model.passive,
     f,
   };
   if (model.flow && !(model.ru > 0)) {
@@ -287,10 +289,39 @@ export function buildSlices(P, slip, opts = {}) {
       const t = hbTangent(mat, Math.max(0, (W / b) * Math.cos(alpha) ** 2 - u));
       sc = t.c / P.f.c; stp = t.tanphi / P.f.tanphi;
     }
+    // a first estimate of the effective normal stress on the base, for curved envelopes
+    const sn0 = Math.max(0, (W / b) * Math.cos(alpha) ** 2 - u);
+    let nl = null;
+    if (mat.kind === "drained" && mat.curve) {
+      // a curved (power) envelope: tau = c' + a (sigma' + d)^b, as its tangent at the base
+      nl = { ...mat.curve, c: mat.c || 0 };
+      const t = curveTangent(nl, sn0);
+      sc = t.c / P.f.c; stp = t.tanphi / P.f.tanphi;
+    }
+    if (mat.kind !== "hb" && mat.aniso > 0 && mat.aniso !== 1) {
+      // strength that depends on the direction of the base (Casagrande and Carillo 1944):
+      // s(alpha) = s_h cos^2(alpha) + s_v sin^2(alpha), with s_v = aniso x s_h
+      const k = Math.cos(alpha) ** 2 + mat.aniso * Math.sin(alpha) ** 2;
+      sc *= k; stp *= k;
+      if (nl) nl.k = k;
+    }
+    if (mat.kind === "drained" && mat.phiB > 0 && P.piezo && P.ru <= 0 && !P.pw) {
+      // above the water table the soil is unsaturated: matric suction, taken as hydrostatic
+      // above the phreatic line and capped, adds suction x tan(phi_b) (Fredlund et al. 1978)
+      const suction = Math.min(gw * Math.max(0, ybm - yAt(P.piezo, xm)), mat.suctionMax);
+      sc += suction * Math.tan(mat.phiB * DEG) / P.f.tanphi;
+      if (nl) nl.add = suction * Math.tan(mat.phiB * DEG);
+    }
     let isHB = mat.kind === "hb", onJoint = false;
     if (mat.joint && Math.abs(alpha / DEG - mat.joint.dip) <= mat.joint.range + 1e-9) {
       // the base runs along the joints: their strength, not the mass's
-      sc = mat.joint.c / P.f.c; stp = Math.tan(mat.joint.phi * DEG) / P.f.tanphi; isHB = false; onJoint = true;
+      sc = mat.joint.c / P.f.c; stp = Math.tan(mat.joint.phi * DEG) / P.f.tanphi; isHB = false; onJoint = true; nl = null;
+      if (mat.joint.jrc > 0 && mat.joint.jcs > 0) {
+        // Barton and Choubey (1977): tau = sigma' tan(phi_r + JRC log10(JCS / sigma'))
+        nl = { bb: true, jrc: mat.joint.jrc, jcs: mat.joint.jcs * 1000, phir: mat.joint.phi, c: mat.joint.c };
+        const t = curveTangent(nl, sn0);
+        sc = t.c / P.f.c; stp = t.tanphi / P.f.tanphi;
+      }
     }
     const ext = [];
     // water standing on the ground surface (exact for a linear pressure)
@@ -317,7 +348,7 @@ export function buildSlices(P, slip, opts = {}) {
     }
     for (const r of reinf) {
       if ((r.x >= x0 && r.x < x1) || (i === xs.length - 1 && Math.abs(r.x - x1) < 1e-9)) {
-        ext.push({ Fx: r.Fx, Fy: r.Fy, x: r.x, y: r.y, kind: "reinforcement", T: r.T });
+        ext.push({ Fx: r.Fx, Fy: r.Fy, x: r.x, y: r.y, kind: "reinforcement", T: r.T, passive: P.passive });
       }
     }
     if (crack && i === 1 && crack.hw > 0) {
@@ -326,7 +357,7 @@ export function buildSlices(P, slip, opts = {}) {
     }
     slices.push({
       x0, x1, b, xm, yb0, yb1, ybm, g0, g1, alpha, l, W, xg, yg,
-      layer: at.layer, mat: mat.name, c: sc, tanphi: stp, u, U: u * l, ext, hb: isHB ? mat : null, joint: onJoint,
+      layer: at.layer, mat: mat.name, c: sc, tanphi: stp, u, U: u * l, ext, hb: isHB ? mat : null, nl, joint: onJoint,
     });
   }
   return { slices, xL, xR, crack, slip };
@@ -421,7 +452,10 @@ export function constants(P, cut, ref, fShape) {
     const s = slices[i];
     const Wd = s.W * (1 - kv);
     let Fx = 0, Fy = 0, M = mom(kh * s.W, -Wd, s.xg, s.yg, ref.x, ref.y);
-    for (const e of s.ext) { Fx += e.Fx; Fy += e.Fy; M += mom(e.Fx, e.Fy, e.x, e.y, ref.x, ref.y); }
+    for (const e of s.ext) {
+      const r = e.passive ? cut.rScale ?? 1 : 1;
+      Fx += e.Fx * r; Fy += e.Fy * r; M += mom(e.Fx * r, e.Fy * r, e.x, e.y, ref.x, ref.y);
+    }
     const sa = Math.sin(s.alpha), ca = Math.cos(s.alpha);
     out[i] = {
       sa, ca,
@@ -532,7 +566,7 @@ export function rigorous(K) {
   const steps = [];
   for (let L = 0.05; L <= 2 + 1e-9; L += 0.05) steps.push(L);
   for (let L = 2.25; L <= 8 + 1e-9; L += 0.25) steps.push(L);
-  let left = zero, right = zero;
+  let left = zero, right = zero, flat_ = zero;
   for (const mag of steps) {
     for (const side of [1, -1]) {
       const last = side > 0 ? right : left;
@@ -555,8 +589,12 @@ export function rigorous(K) {
         return { F, lambda: lamStar };
       }
       if (side > 0) right = cur; else left = cur;
+      if (Number.isFinite(cur.v) && Math.abs(cur.v) < Math.abs(flat_.v)) flat_ = cur;
     }
   }
+  // no sign change, but the moments balance to within rounding for every lambda (a plane
+  // with no cohesion: the interslice inclination does not matter); take the closest
+  if (Math.abs(flat_.v) < 1e-4) return { F: flat_.F, lambda: flat_.lam };
   return { F: NaN, lambda: NaN };
 }
 
@@ -624,6 +662,35 @@ export function momentCentre(cut, circle) {
  * Returns { ordinary, bishop, janbu, janbuCorrected, spencer:{F,lambda}, mp:{F,lambda} } (only those asked).
  */
 export function factors(P, cut, circle, methods = METHODS) {
+  if (hasPassive(cut)) {
+    // passive reinforcement: T / F on the resisting side, found by fixed-point iteration
+    const out = {};
+    for (const m of methods) {
+      out[m] = passiveSolve(cut, () => factorsOnce(P, cut, circle, [m])[m]);
+    }
+    cut.rScale = 1;
+    return out;
+  }
+  return factorsOnce(P, cut, circle, methods);
+}
+
+export const hasPassive = (cut) => cut.slices.some((s) => s.ext.some((e) => e.passive));
+
+/** Iterates F for passive reinforcement: forces scaled by 1 / F until F settles. */
+export function passiveSolve(cut, run) {
+  cut.rScale = 1;
+  let r = run(), F = typeof r === "number" ? r : r?.F;
+  for (let k = 0; k < 30 && F > 0 && Number.isFinite(F); k++) {
+    cut.rScale = 1 / F;
+    const r2 = run(), F2 = typeof r2 === "number" ? r2 : r2?.F;
+    r = r2;
+    if (!(Math.abs(F2 - F) > 1e-7 * F)) { F = F2; break; }
+    F = F2;
+  }
+  return r;
+}
+
+function factorsOnce(P, cut, circle, methods) {
   const ref = momentCentre(cut, circle);
   const out = {};
   let K0 = null;
@@ -648,16 +715,16 @@ export function factors(P, cut, circle, methods = METHODS) {
  * Returns the cut with converged strengths, the results and the number of rounds.
  */
 export function refineHB(P, cut, circle, method = "mp", tol = 1e-4, rounds = 40) {
-  if (!cut.slices.some((s) => s.hb)) return null;
+  if (!cut.slices.some((s) => s.hb || s.nl)) return null;
   let res = factors(P, cut, circle, [method]), F = valueOf(res, method), k = 0, gap = Infinity, w = 1, dPrev = 0;
   for (; k < rounds && Number.isFinite(F); k++) {
     const lam = method === "mp" || method === "spencer" ? res[method]?.lambda ?? 0 : 0;
     const sf = sliceForces(P, cut, circle, method, F, lam);
     gap = 0;
     cut.slices.forEach((s, i) => {
-      if (!s.hb) return;
+      if (!s.hb && !s.nl) return;
       const sn = Math.max(0, sf[i].Neff / s.l);
-      const t = hbTangent(s.hb, sn), c = t.c / P.f.c, tp = t.tanphi / P.f.tanphi;
+      const t = s.hb ? hbTangent(s.hb, sn) : curveTangent(s.nl, sn), c = t.c / P.f.c, tp = t.tanphi / P.f.tanphi;
       gap = Math.max(gap, Math.abs(s.c + sn * s.tanphi - (c + sn * tp)) / Math.max(1, c + sn * tp));
       s.c += w * (c - s.c); s.tanphi += w * (tp - s.tanphi);
     });
@@ -681,7 +748,9 @@ export function valueOf(r, m) {
 export function sliceForces(P, cut, circle, method, F, lambda = 0) {
   const ref = momentCentre(cut, circle);
   const shape = method === "mp" ? SHAPES.halfsine : method === "spencer" ? SHAPES.constant : SHAPES.zero;
+  if (hasPassive(cut)) cut.rScale = F > 0 ? 1 / F : 1;
   const K = constants(P, cut, ref, shape);
+  cut.rScale = 1;
   let N;
   if (method === "ordinary") N = K.map((k) => k.Wv * k.ca - k.Hx * k.sa);
   else N = Array.from(march(K, F, lambda, true).N);

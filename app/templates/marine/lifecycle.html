@@ -9,7 +9,7 @@
 
 {% block content %}
 {{ page_head(asset, "The berth's " ~ both['fix']['life'] ~ "-year design life in a few minutes: the weather, the wear, the repairs, and what each costs in "
-   ~ both['fix']['units'] ~ " the berth could not handle, with the weather, the rising sea, earthquakes, power cuts, the utilities and any force majeure you include. Click any part for its dates, warranty and life. Watch it left alone, fixed as you go, with the best-value answer to each issue, or decide each one yourself: fix it, a quick repair, fix it better, close the area or wait. Save any run as a video. Simulated for the prototype.") }}
+   ~ both['fix']['units'] ~ " the berth could not handle, with the weather, the rising sea, earthquakes, power cuts, the utilities and any force majeure you include. Click any part for its dates, warranty and life. Watch it left alone, fixed as you go, with the best-value answer to each issue, or decide each one yourself: fix it, a quick repair, fix it better, work out of hours, fix all like it, close the area or wait. Save any run as a video. Simulated for the prototype.") }}
 {{ asset_tabs(asset) }}
 
 {% set n = both['nothing']['totals'] %}
@@ -152,6 +152,10 @@
             <input type="number" name="quick_factor" value="{{ rates['quick_factor'] }}" min="0.05" max="1" step="0.05"></label>
           <label class="field"><span class="field-label">Fix it better: price against like for like (×)</span>
             <input type="number" name="better_factor" value="{{ rates['better_factor'] }}" min="1" max="5" step="0.1"></label>
+          <label class="field"><span class="field-label">Out of hours: price against working by day (×)</span>
+            <input type="number" name="night_factor" value="{{ rates['night_factor'] }}" min="1" max="3" step="0.05"></label>
+          <label class="field"><span class="field-label">Fix all like it: each repair's price against one on its own (×)</span>
+            <input type="number" name="bundle_factor" value="{{ rates['bundle_factor'] }}" min="0.3" max="1" step="0.05"></label>
         </fieldset>
         <fieldset><legend>Expected life and warranty (years)</legend>
           {% for key, name, life_years, warranty, covers in kinds %}

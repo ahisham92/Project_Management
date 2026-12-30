@@ -112,3 +112,41 @@ def test_a_berth_that_hardly_works_is_rebuilt_not_left_idle_for_years(berth):
             continue
         run_ = run_ + 1 if row[1] < marine_life.IDLE_SHARE else 0
         assert run_ <= marine_life.IDLE_MONTHS
+
+
+def test_out_of_hours_costs_more_but_loses_fewer_moves(berth):
+    _, asset, elements = berth
+    _, issue, before = _first_issue(asset, elements)
+    o = issue["options"]
+    assert "night" in o
+    if o["fix"]["price"]:
+        assert o["night"]["price"] > o["fix"]["price"]
+    assert o["night"]["lost_moves"] < o["fix"]["lost_moves"] or o["fix"]["lost_moves"] == 0
+    after = marine_life.run(asset, elements, "game", before + [[issue["id"], "night", issue["m"]]])
+    done = [e for e in after["events"] if e.get("issue") == issue["id"] and e["kind"] == "fix"]
+    assert done and done[0]["how"] == "night" and "out of hours" in done[0]["text"]
+
+
+def test_fix_all_like_it_mends_the_others_at_a_bundle_price(berth):
+    _, asset, elements = berth
+    choices = []
+    run = marine_life.run(asset, elements, "game", choices)
+    # Wait on everything until an issue offers to fix the others like it.
+    while run["pending"] and "all" not in run["pending"][0]["options"]:
+        issue = run["pending"][0]
+        choices.append([issue["id"], "wait", issue["m"]])
+        run = marine_life.run(asset, elements, "game", choices)
+    if not run["pending"]:
+        pytest.skip("no issue with others like it on this berth")
+    issue = run["pending"][0]
+    bundle = issue["options"]["all"]
+    assert bundle["count"] >= 2 and bundle["names"]
+    choices.append([issue["id"], "all", issue["m"]])
+    after = marine_life.run(asset, elements, "game", choices)
+    # Other issues raised the same month are answered too, so the month is played.
+    while after["pending"] and after["done"] <= issue["m"]:
+        nxt = after["pending"][0]
+        choices.append([nxt["id"], "wait", nxt["m"]])
+        after = marine_life.run(asset, elements, "game", choices)
+    mended = {e["part"] for e in after["events"] if e["m"] == issue["m"] and e.get("how") == "bundle"}
+    assert len(mended) == bundle["count"]

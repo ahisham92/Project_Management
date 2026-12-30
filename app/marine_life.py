@@ -215,8 +215,15 @@ CHOICE_RATES = {
     "quick_factor": (0.3, "A quick repair: its price against fixing like for like", "×"),
     "better_factor": (1.5, "Fixing it better: its price against fixing like for like", "×"),
 }
+CHOICE_RATES["night_factor"] = (1.25, "Working out of hours: its price against working by day", "×")
+CHOICE_RATES["bundle_factor"] = (0.85, "Fixing all like it at once: each repair's price against one on its own", "×")
 CHOICE_DAYS = {"quick": 0.4, "better": 1.3}
-ACTION_NAMES = {"quick": "Quick repair", "fix": "Fix it", "better": "Fix it better", "close": "Close the area", "wait": "Wait"}
+# Out of hours the work takes longer, but only this share of the part is out while it is done.
+NIGHT_DAYS = 1.4
+NIGHT_OUT = 0.3
+NIGHT_KINDS = {"fender", "wall", "deck", "bollard", "pipes", "drainage", "power", "lighting"}
+ACTION_NAMES = {"quick": "Quick repair", "fix": "Fix it", "better": "Fix it better", "night": "Work out of hours",
+                "all": "Fix all like it", "close": "Close the area", "wait": "Wait"}
 # Wear the warranty covers (not storms, ships, quakes or wars).
 WEAR = {"fender", "bollard", "pipes", "power", "lighting", "wall", "deck"}
 
@@ -661,7 +668,45 @@ def _options(p: Part, stage: int, rates: dict[str, float], m: int) -> dict[str, 
         "wait": {"next": worse[0] if worse else "",
                  "per_day": round(per_day * p.share * RESTRICTION[p.kind].get(stage, 0.0), 1)},
         **{how: _choice(p, stage, how, price, days, out, rates) for how in ("quick", "better") if _can(p, stage, how)},
+        **({"night": _night(p, price_key, price, covered, days, out, rates)} if p.kind in NIGHT_KINDS else {}),
     }
+
+
+def _night(p: Part, price_key: str, price: float, covered: bool, days: float, out: float, rates: dict[str, float]) -> dict[str, Any]:
+    """Out of hours: the like-for-like repair by night and at weekends, dearer and slower, ships working meanwhile."""
+    cost = rates[price_key] * (rates["night_factor"] - 1) if covered else price * rates["night_factor"]
+    d = round(days * NIGHT_DAYS, 1)
+    return {"price": round(cost), "price_moves": round(cost / rates["value_per_move"]), "days": d,
+            "lost_moves": round(rates["moves_per_day"] * d * out * NIGHT_OUT * p.share),
+            "what": "Work out of hours: night and weekend shifts round the ships", "warranty": False}
+
+
+def _alike(p: Part, by_kind: dict[str, list[Part]]) -> list[Part]:
+    """The other parts of its kind already showing wear and not being mended."""
+    return [q for q in by_kind.get(p.kind, []) if q is not p and q.repair_days <= 0 and _stage(q) >= 1 and q.stage in STAGES[q.kind]]
+
+
+def _noun(kind: str, n: int) -> str:
+    one = {"fender": "fender", "bollard": "bollard", "wall": "front wall bay", "deck": "deck bay"}.get(kind, KIND_NAME[kind].lower())
+    return one if n == 1 else one + "s"
+
+
+def _bundle(p: Part, others: list[Part], rates: dict[str, float], m: int) -> dict[str, Any] | None:
+    """Fixing this part and the others like it at once: the total, at the bundle price."""
+    if not others:
+        return None
+    price = days = lost = 0.0
+    for q in [p, *others]:
+        stage = q.stage if q.stage in STAGES[q.kind] else max(STAGES[q.kind])
+        _, _, key, d, out = STAGES[q.kind][stage]
+        cost, _ = _price(q, key, rates, m, wear=_is_wear(q))
+        price += cost * rates["bundle_factor"]
+        days = max(days, d)
+        lost += rates["moves_per_day"] * d * out * q.share
+    return {"price": round(price), "price_moves": round(price / rates["value_per_move"]), "days": days,
+            "lost_moves": round(lost), "count": len(others) + 1, "names": [q.name for q in others][:8],
+            "what": f"Fix all like it: this and {len(others)} more {_noun(p.kind, len(others))} showing wear",
+            "warranty": False}
 
 
 def _can(p: Part, stage: int, how: str) -> bool:
@@ -711,6 +756,8 @@ def advise(options: dict[str, Any], p: Part, stage: int, rates: dict[str, float]
     lasts = _lasts(p, stage, rates)
     fix_each = once(options["fix"])
     est = {"fix": fix_each * max(1, math.ceil(left / lasts))}
+    if "night" in options:
+        est["night"] = once(options["night"]) * max(1, math.ceil(left / lasts))
     if "better" in options:
         est["better"] = once(options["better"]) * max(1, math.ceil(left / (lasts * options["better"]["buys"])))
     if "quick" in options:
@@ -720,7 +767,7 @@ def advise(options: dict[str, Any], p: Part, stage: int, rates: dict[str, float]
     if per_day == 0 and stage == 1 and left < 2:
         return {"act": "wait", "est": {k: round(v) for k, v in est.items()},
                 "why": f"Only {left:.1f} years of the design life are left and it costs nothing yet: leave it."}
-    best = min(est, key=lambda k: (est[k], ["quick", "fix", "better"].index(k)))
+    best = min(est, key=lambda k: (est[k], ["quick", "fix", "night", "better"].index(k)))
     years = f"{left:.0f} years" if left >= 1.5 else f"{left:.1f} years"
     if best == "fix":
         why = f"Over the {years} left, fixing like for like costs about {est['fix']:,.0f} {units} in all"
@@ -729,6 +776,9 @@ def advise(options: dict[str, Any], p: Part, stage: int, rates: dict[str, float]
     elif best == "better":
         why = (f"It lasts about {lasts * options['better']['buys']:.0f} years instead of {lasts:.0f}: over the {years} left "
                f"that is about {est['better']:,.0f} {units} in all, against {est['fix']:,.0f} for like for like.")
+    elif best == "night":
+        why = (f"Ships keep working round the crew: about {est['night']:,.0f} {units} over the {years} left, "
+               f"against {est['fix']:,.0f} for a repair by day that closes the part.")
     else:
         why = (f"Only {years} of the design life are left: {options['quick']['buys']:.0f} years from a quick repair "
                f"costs about {est['quick']:,.0f} {units} in all, against {est['fix']:,.0f} for like for like."
@@ -799,11 +849,19 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
     def fix(p: Part, m: int, how: str = "fix") -> float:
         nonlocal fixes, covered_fixes, quick_fixes, better_fixes, freeboard, backup
         stage = p.stage if p.stage in STAGES[p.kind] else max(STAGES[p.kind])
-        if how != "fix" and not _can(p, stage, how):
+        if how in ("quick", "better") and not _can(p, stage, how):
+            how = "fix"
+        if how == "all":
+            # This part and every other of its kind already showing wear, by one crew mobilised once.
+            total = fix(p, m, "bundle")
+            for q in _alike(p, by_kind):
+                total += fix(q, m, "bundle")
+            return total
+        if how == "night" and p.kind not in NIGHT_KINDS:
             how = "fix"
         _, _, price_key, days, out = STAGES[p.kind][stage]
         price, covered = _price(p, price_key, rates, m, wear=_is_wear(p))
-        if how != "fix":
+        if how in ("quick", "better"):
             o = _choice(p, stage, how, price, days, out, rates)
             price, days, covered = float(o["price"]), o["days"], False
             fixes += 1
@@ -832,6 +890,15 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
             log(m, "fix", f"{p.name}: {what.lower()}, {days:g} days. Paid {_money(price)} ({round(price / value):,} {units}).", p,
                 cost=round(price), issue=issue_id, warranty=False, how=how)
             return price
+        how_text = ""
+        if how == "night":
+            # Night and weekend shifts: dearer and slower, but ships keep working round the crew.
+            price = rates[price_key] * (rates["night_factor"] - 1) if covered else price * rates["night_factor"]
+            days, out = round(days * NIGHT_DAYS, 1), out * NIGHT_OUT
+            how_text, covered = ", out of hours", False
+        elif how == "bundle":
+            price *= rates["bundle_factor"]
+            how_text = ", with the others of its kind"
         p.repair_days = days
         p.repair_share = out * p.share
         p.occurrence += 1
@@ -849,8 +916,8 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
         fixes += 1
         covered_fixes += covered
         paid = "Under warranty: the supplier paid" if covered else f"Paid {_money(price)} ({round(price / value):,} {units})"
-        log(m, "fix", f"{p.name}: {PRICE_NAMES[price_key].split(': ')[-1].lower()}, {days} days. {paid}.", p,
-            cost=round(price), issue=issue_id, warranty=covered, how="fix")
+        log(m, "fix", f"{p.name}: {PRICE_NAMES[price_key].split(': ')[-1].lower()}{how_text}, {days:g} days. {paid}.", p,
+            cost=round(price), issue=issue_id, warranty=covered, how=how)
         return price
 
     units = marine_ops.UNITS.get(asset["terminal_type"] or "container", "containers")
@@ -1030,6 +1097,9 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                     p.raised = p.stage
                     name, meaning, *_ = STAGES[p.kind][p.stage]
                     options = _options(p, p.stage, rates, m)
+                    bundle = _bundle(p, _alike(p, by_kind), rates, m)
+                    if bundle:
+                        options["all"] = bundle
                     p.issue = {"id": f"{p.id}.{p.occurrence}.{p.stage}" + (f"q{p.quick}" if p.quick else ""), "part": p.id,
                                "name": p.name, "kind": p.kind, "stage": p.stage, "state": name, "text": meaning, "m": m,
                                "options": options, "advice": advise(options, p, p.stage, rates, m, life, units),
@@ -1054,7 +1124,7 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                         pending.append(p.issue)
                         stop = True
                         continue
-                if action in ("fix", "quick", "better"):
+                if action in ("fix", "quick", "better", "night", "all"):
                     spend += fix(p, m, action)
                 elif action == "close" and not p.closed:
                     p.closed = True
@@ -1162,6 +1232,8 @@ def run(asset: Any, elements: Iterable[Any], policy: str = "fix", choices: Itera
                    "spend": round(spend), "spend_moves": round(spend / value), "cost_moves": round(cost_moves),
                    "cost": round(cost_moves * value), "fixes": fixes, "closures": closures, "warranty_fixes": covered_fixes,
                    "quick_fixes": quick_fixes, "better_fixes": better_fixes,
+                   "night_fixes": sum(1 for e in events if e.get("how") == "night"),
+                   "bundled_fixes": sum(1 for e in events if e.get("how") == "bundle"),
                    "hazards": by_risk,
                    "service_life": None if service_life is None else round(min(service_life, 150), 1),
                    "condemned_year": None if condemned_at is None else round(condemned_at / 12, 1),

@@ -214,6 +214,8 @@
 .mt-life-card { max-height: calc(100% - 24px); overflow-y: auto; }
 .mt-life-choices button[data-act="quick"] { border-color: #fbc02d; }
 .mt-life-choices button[data-act="better"] { border-color: #26a69a; }
+.mt-life-choices button[data-act="night"] { border-color: #7986cb; }
+.mt-life-choices button[data-act="all"] { border-color: #8d6e63; }
 .mt-life-choices button[data-best] { background: rgba(67, 209, 122, .16); border-width: 2px; }
 .mt-life-best { font-style: normal; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
   background: #43d17a; color: #0a121c; border-radius: 999px; padding: 1px 8px; margin-left: 6px; vertical-align: 1px; }

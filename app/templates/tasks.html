@@ -27,6 +27,9 @@
       {{ date_field('data_date', data_date, 'Report progress as at', 'w-md') }}
       <button type="submit" class="btn btn-ghost">Apply</button>
     </form>
+    <a class="btn btn-ghost no-print"
+       href="{{ url_for('projects.export_progress', project_id=project['id'], filter=active_filter, q=search or none, office=office or none, data_date=date_input(data_date), sort=sort, dir=direction) }}"
+       title="The deliverables shown below, with this filter and order, as an Excel workbook">Excel</a>
     {{ print_button() }}
   </div>
 </div>

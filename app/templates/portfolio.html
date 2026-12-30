@@ -12,10 +12,45 @@
       {{ totals['active_count'] }} active · progress at {{ short_date(data_date) }}
     </p>
   </div>
-  <a class="btn btn-primary" href="{{ url_for('portfolio.new_project') }}">New project</a>
+  <div class="inline-form">
+    {% if projects %}
+      <a class="btn btn-ghost" href="{{ url_for('portfolio.export', status=status or none, q=search or none, data_date=date_input(data_date)) }}"
+         title="The projects listed below, one a row, as an Excel workbook">Excel</a>
+    {% endif %}
+    <a class="btn btn-primary" href="{{ url_for('portfolio.new_project') }}">New project</a>
+  </div>
 </div>
 
-{% if not projects %}
+{% if by_status and (by_status | length > 1 or status or search or totals['project_count'] > 5) %}
+  {# Narrowing the list narrows the tiles too: "Active" is the live work
+     without the archive pulling the figures about. #}
+  <div class="inline-form" style="margin-bottom:12px">
+    <div class="chips">
+      <a href="{{ url_for('portfolio.index', q=search or none, data_date=date_input(data_date)) }}"
+         class="{{ 'active' if not status }}">All <span class="muted">{{ by_status.values() | sum }}</span></a>
+      {% for key, label in statuses if by_status.get(key) %}
+        <a href="{{ url_for('portfolio.index', status=key, q=search or none, data_date=date_input(data_date)) }}"
+           class="{{ 'active' if status == key }}">{{ label }} <span class="muted">{{ by_status[key] }}</span></a>
+      {% endfor %}
+    </div>
+    <form method="get" class="inline-form" role="search">
+      {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
+      <input type="hidden" name="data_date" value="{{ date_input(data_date) }}">
+      <input type="search" name="q" value="{{ search }}" placeholder="Search code, name or client…"
+             aria-label="Search projects" class="w-lg">
+      <button type="submit" class="btn btn-ghost">Search</button>
+      {% if search %}
+        <a class="btn btn-ghost" href="{{ url_for('portfolio.index', status=status or none, data_date=date_input(data_date)) }}">Clear</a>
+      {% endif %}
+    </form>
+  </div>
+{% endif %}
+
+{% if not projects and (status or search) %}
+  <div class="card">
+    {{ empty('No project matches', 'Try another status or clear the search.') }}
+  </div>
+{% elif not projects %}
   <div class="card">
     {{ empty('No projects yet',
              'Create your first project, then add its deliverables with weights and a schedule.

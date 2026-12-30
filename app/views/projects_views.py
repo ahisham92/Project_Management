@@ -47,7 +47,7 @@ from .. import resources as rs
 from ..register import ISSUED_STATES
 from ..resources import curve as resource_curve
 from ..minutes_doc import TEMPLATE_FIELDS
-from .handing_out import EXCEL, handed_out
+from .handing_out import EXCEL, handed_out, named
 from ..calendars import parse_days
 from ..squeeze import SqueezeError
 from ..workflow import ordered as ordered_steps
@@ -188,10 +188,9 @@ FILTERS = (
 )
 
 
-@bp.get("/tasks")
-@login_required
-def tasks(project_id: int):
-    project, role = load_project(project_id)
+def _progress_list(project) -> dict:
+    """The Progress tab's deliverables as the query string filters and orders
+    them, shared by the page and its Excel download so the two always agree."""
     data_date, horizon = _params()
     snapshot = project_snapshot(project, data_date, horizon)
 
@@ -225,6 +224,18 @@ def tasks(project_id: int):
     kept = [t for t in snapshot["tasks"] if keep(t)]
     sort, direction = normalise_sort(request.args.get("sort"), request.args.get("dir"))
     kept = sort_tasks(kept, sort, direction)
+    return {"data_date": data_date, "snapshot": snapshot, "active": active, "search": search,
+            "office": office, "kept": kept, "sort": sort, "direction": direction}
+
+
+@bp.get("/tasks")
+@login_required
+def tasks(project_id: int):
+    project, role = load_project(project_id)
+    listed = _progress_list(project)
+    data_date, snapshot, kept = listed["data_date"], listed["snapshot"], listed["kept"]
+    active, search, office = listed["active"], listed["search"], listed["office"]
+    sort, direction = listed["sort"], listed["direction"]
 
     # Sections are the natural reading order. Asking for any other order means
     # you want one ranked list, so the sections fold away.
@@ -267,6 +278,54 @@ def _return_to_tasks(project_id: int, **extra):
         q=request.form.get("q") or None,
         **extra,
     )
+
+
+def _xl_date(iso):
+    """An ISO date as a real date for a workbook, so Excel sorts and filters it."""
+    try:
+        return _date.fromisoformat(str(iso)[:10]) if iso else ""
+    except ValueError:
+        return str(iso)
+
+
+@bp.get("/tasks.xlsx")
+@login_required
+def export_progress(project_id: int):
+    """The Progress list as it is filtered on screen, as a workbook."""
+    from ..excel import ExcelUnavailable, build_table_workbook
+
+    project, _role = load_project(project_id)
+    listed = _progress_list(project)
+    names = dict(FILTERS)
+    rows = [[
+        t["wbs"], t["name"], t["section_name"] or "",
+        ", ".join(offices.name_of(o) for o in t["offices"]),
+        t["weight_pct"], _xl_date(t["start_date"]), _xl_date(t["submission_date"]),
+        t["planned_pct"], t["actual_pct"], t["variance"],
+        t["status_name"] or t["status"] or "", t["revision"] or 0,
+        t["days_late"] if t["is_late"] else "", t["remarks"] or "",
+    ] for t in listed["kept"]]
+    shown = names.get(listed["active"], "All")
+    if listed["search"]:
+        shown += f" · search “{listed['search']}”"
+    if listed["office"]:
+        shown += f" · {offices.name_of(listed['office'])}"
+    try:
+        data = build_table_workbook(
+            "Progress",
+            ["WBS", "Deliverable", "Section", "Offices", "Weight", "Start", "Submission",
+             "Planned", "Actual", "Variance", "Status", "Rev", "Days late", "Remarks"],
+            rows, widths=(9, 60, 30, 16, 9, 12, 12, 10, 10, 10, 18, 6, 10, 40),
+            formats={4: "0.00%", 5: "dd/mm/yyyy", 6: "dd/mm/yyyy", 7: "0%", 8: "0%",
+                     9: "+0.00%;-0.00%;0.00%"},
+            heading=[f"{project['name']} — progress",
+                     f"As at {to_display(listed['data_date'])} · {shown} · "
+                     f"{len(rows)} deliverable{'' if len(rows) == 1 else 's'}"])
+    except ExcelUnavailable as exc:
+        flash(str(exc), "error")
+        return _back("projects.tasks", project_id)
+    return handed_out(project_id, data, named(dict(project), "progress", "xlsx"), EXCEL,
+                      "progress", "The progress list", shown)
 
 
 @bp.post("/tasks/<int:task_id>/progress")
@@ -1065,6 +1124,70 @@ def redistribute_savings(project_id: int):
 
 # --- the register of what is issued ------------------------------------------
 
+def _register_filtered(made: dict):
+    """The register's documents as the query string narrows them: by kind, by
+    deliverable, issued or still open. Shared by the page and its download."""
+    kind_id = _to_int(request.args.get("kind"))
+    task_id = _to_int(request.args.get("task"))
+    state = (request.args.get("state") or "all").strip()
+    rows = made["documents"]
+    if kind_id:
+        rows = [r for r in rows if int(r["kind_id"]) == kind_id]
+    if task_id:
+        rows = [r for r in rows if int(r["task_id"]) == task_id]
+    if state == "issued":
+        rows = [r for r in rows if r["status"] in ISSUED_STATES]
+    elif state == "open":
+        rows = [r for r in rows if r["status"] not in ISSUED_STATES]
+    return kind_id, task_id, state, rows
+
+
+@bp.get("/submittals.xlsx")
+@login_required
+def export_register(project_id: int):
+    """The document register, as filtered and ordered on screen, as a workbook:
+    the list a client or a document controller asks for."""
+    from ..excel import ExcelUnavailable, build_table_workbook
+
+    project, _role = load_project(project_id)
+    data_date, horizon = _params()
+    made = register(project, project_snapshot(project, data_date, horizon))
+    _kind, _task, _state, rows = _register_filtered(made)
+    columns = reg.sortable_columns(made["trades"])
+    sort, direction = reg.order_for(request.args.get("sort"), request.args.get("dir"),
+                                   columns, "number")
+    rows = reg.sort_documents(rows, sort, direction)
+
+    def issuers(row) -> str:
+        shares = row.get("shares") or {}
+        return ", ".join(f"{t['name']} {shares.get(t['trade_id'], 0):.0f}%"
+                         for t in (row.get("trades") or ())) or "As the deliverable"
+
+    table = [[
+        row.get("number") or "", row.get("revision") or 0, row.get("title") or "",
+        row.get("kind_name") or "", row.get("task_wbs") or "", row.get("task_name") or "",
+        issuers(row), row.get("status_name") or row.get("status") or "",
+        _xl_date(row.get("planned_date")), _xl_date(row.get("issued_date")),
+        round(float(row.get("hours") or 0), 1), round(float(row.get("spent_hours") or 0), 1),
+        row.get("note") or "",
+    ] for row in rows]
+    try:
+        data = build_table_workbook(
+            "Register",
+            ["Number", "Rev", "Title", "Kind", "WBS", "Deliverable", "Issued by", "Status",
+             "Planned", "Issued", "Hours", "Booked", "Note"],
+            table, widths=(26, 6, 50, 18, 9, 40, 30, 14, 12, 12, 9, 9, 36),
+            formats={8: "dd/mm/yyyy", 9: "dd/mm/yyyy", 10: "0.0", 11: "0.0"},
+            heading=[f"{project['name']} — document register",
+                     f"As at {to_display(data_date)} · {len(table)} "
+                     f"document{'' if len(table) == 1 else 's'}"])
+    except ExcelUnavailable as exc:
+        flash(str(exc), "error")
+        return _back("projects.submittals", project_id)
+    return handed_out(project_id, data, named(dict(project), "register", "xlsx"), EXCEL,
+                      "register", "The document register", f"{len(table)} documents")
+
+
 @bp.get("/submittals")
 @login_required
 def submittals(project_id: int):
@@ -1079,18 +1202,7 @@ def submittals(project_id: int):
     snapshot = project_snapshot(project, data_date, horizon)
     made = register(project, snapshot)
 
-    kind_id = _to_int(request.args.get("kind"))
-    task_id = _to_int(request.args.get("task"))
-    state = (request.args.get("state") or "all").strip()
-    rows = made["documents"]
-    if kind_id:
-        rows = [r for r in rows if int(r["kind_id"]) == kind_id]
-    if task_id:
-        rows = [r for r in rows if int(r["task_id"]) == task_id]
-    if state == "issued":
-        rows = [r for r in rows if r["status"] in ISSUED_STATES]
-    elif state == "open":
-        rows = [r for r in rows if r["status"] not in ISSUED_STATES]
+    kind_id, task_id, state, rows = _register_filtered(made)
 
     # The mix the form is editing: one line's own where a line is open, the
     # project's shape otherwise. Worked out here because a template cannot

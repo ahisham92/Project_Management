@@ -10,17 +10,75 @@ from ..auth import login_required
 from ..charts import SERIES_SLOTS
 from ..db import insert, query_one
 from ..dates import from_input_or
-from ..service import install_default_steps, portfolio, today
+from ..service import PROJECT_STATUSES, install_default_steps, portfolio, today
 
 bp = Blueprint("portfolio", __name__)
+
+
+def _status_asked() -> str:
+    asked = (request.args.get("status") or "").strip()
+    return asked if asked in dict(PROJECT_STATUSES) else ""
 
 
 @bp.get("/projects")
 @login_required
 def index():
     data_date = from_input_or(request.args.get("data_date"), today())
-    data = portfolio(g.user, data_date)
-    return render_template("portfolio.html", data_date=data_date, **data)
+    status, search = _status_asked(), (request.args.get("q") or "").strip()
+    data = portfolio(g.user, data_date, status, search)
+    return render_template("portfolio.html", data_date=data_date, status=status,
+                           search=search, statuses=PROJECT_STATUSES, **data)
+
+
+@bp.get("/projects.xlsx")
+@login_required
+def export():
+    """The portfolio as listed, one project a row, as a workbook."""
+    import io
+    from datetime import date
+
+    from flask import send_file
+
+    from ..dates import to_display
+    from ..excel import ExcelUnavailable, build_table_workbook
+    from .handing_out import EXCEL
+
+    data_date = from_input_or(request.args.get("data_date"), today())
+    status, search = _status_asked(), (request.args.get("q") or "").strip()
+    data = portfolio(g.user, data_date, status, search)
+    names = dict(PROJECT_STATUSES)
+
+    def day(iso):
+        try:
+            return date.fromisoformat(str(iso)[:10]) if iso else ""
+        except ValueError:
+            return str(iso)
+
+    rows = [[
+        p["code"], p["name"], p["client"] or "", names.get(p["status"], p["status"]),
+        day(p["ntp_date"]), day(p["end_date"]), p["task_count"], p["complete_count"],
+        p["planned_progress"], p["earned_progress"], p["variance"],
+        p["late_count"], p["behind_count"], p["upcoming_count"],
+        round(p["budget_hours"] or 0, 1), round(p["spent_hours"] or 0, 1),
+        p["hours_used_pct"], round(p["cpi"], 2) if p["cpi"] else "",
+    ] for p in data["projects"]]
+    shown = names.get(status, "All projects") + (f" · search “{search}”" if search else "")
+    try:
+        content = build_table_workbook(
+            "Portfolio",
+            ["Code", "Project", "Client", "Status", "NTP", "Last due", "Deliverables",
+             "Complete", "Planned", "Earned", "Variance", "Late", "Behind plan",
+             "Due in 30 days", "Budget h", "Booked h", "Hours used", "CPI"],
+            rows, widths=(16, 44, 26, 11, 12, 12, 12, 10, 10, 10, 10, 8, 12, 14, 10, 10, 11, 7),
+            formats={4: "dd/mm/yyyy", 5: "dd/mm/yyyy", 8: "0.0%", 9: "0.0%",
+                     10: "+0.0%;-0.0%;0.0%", 14: "#,##0", 15: "#,##0", 16: "0%"},
+            heading=["Portfolio", f"As at {to_display(data_date)} · {shown} · "
+                                  f"{len(rows)} project{'' if len(rows) == 1 else 's'}"])
+    except ExcelUnavailable as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("portfolio.index"))
+    return send_file(io.BytesIO(content), mimetype=EXCEL, as_attachment=True,
+                     download_name=f"portfolio-{today().replace('-', '')}.xlsx")
 
 
 # --- backups ----------------------------------------------------------------

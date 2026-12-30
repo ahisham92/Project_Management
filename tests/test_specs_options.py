@@ -131,3 +131,23 @@ def test_choice_labels():
     assert "Nothing more" in str(choice_label("."))
     assert str(choice_label("Orange <b>")) == "Orange &lt;b&gt;"
     assert str(choice_label("and/or sealant")) == '<span class="spec-pill-join">…and/or</span> sealant'
+
+
+def test_the_library_adds_answers_beyond_the_masters(app, signed_in):
+    from app import specs_questions
+
+    with app.app_context():
+        specs_questions.save_definitions([dict(QUESTIONS[3], more_choices=[
+            {"choice": "0.45", "why": "already there"},
+            {"choice": "0.50", "why": "BS 8500-1 Table A.4"},
+            {"choice": "0.30", "kinds": ["03A"], "why": "British only"},
+        ])])
+        assert specs_questions.packed()  # the library file carries them
+        assert [m["choice"] for m in next(q for q in specs_questions.packed() if q["key"] == "opt_wc")["more_choices"]] == ["0.45", "0.50", "0.30"]
+    set_id, qs = _asked(app, signed_in)
+    q = qs["opt_wc"]
+    # Added after the master's own, once, and only for the kinds named (this is 15A).
+    assert q["choices"] == ["0.40", "0.35", "0.45", "0.50"]
+    assert q["added"] == {"0.50": "BS 8500-1 Table A.4"}
+    page = signed_in.get(f"/specs/sets/{set_id}/details").get_data(as_text=True)
+    assert "spec-added-chip" in page and "BS 8500-1 Table A.4" in page

@@ -8,7 +8,7 @@
 import { soilFrom, asMaterial, PRESETS } from "./materials.js";
 import { lower, upper, flat, yAt } from "./geometry.js";
 import { flowNet } from "./seep.js";
-import { rockArmour, accropode, toe, runup, overtopping, damageLevels, COEFFS } from "./armour.js";
+import { rockArmour, accropode, concreteUnit, godaHs, toe, runup, overtopping, damageLevels, COEFFS } from "./armour.js";
 
 export const GROUND_S = { A: 1.0, B: 1.2, C: 1.15, D: 1.35, E: 1.4 };
 
@@ -21,7 +21,25 @@ export const BASES = {
   ec7: {
     name: "Eurocode 7 DA1-C2 / DA3 (M2 factors), EN 1998-5 for seismic",
     targets: { static: 1.0, short: 1.0, transient: 1.0, seismic: 1.0 },
-    factors: { tanphi: 1.25, c: 1.25, su: 1.4, variable: 1.3 },
+    factors: { tanphi: 1.25, c: 1.25, su: 1.4, variable: 1.3, permanent: 1 },
+  },
+  // DA1-C1 (A1 + M1 + R1): external permanent loads × 1.35 and variable × 1.5, strengths as
+  // measured; the weight of the ground is one source and stays × 1.0 (EN 1997-1 2.4.2(9) note)
+  ec7c1: {
+    name: "Eurocode 7 DA1-C1 (A1 + M1): loads factored, strengths unfactored",
+    targets: { static: 1.0, short: 1.0, transient: 1.0, seismic: 1.0 },
+    factors: { tanphi: 1, c: 1, su: 1, variable: 1.5, permanent: 1.35 },
+  },
+  // DA2* (A1 + M1 + R2): the A1 loads, and the resistance of the ground divided by γR;e = 1.1
+  ec7da2: {
+    name: "Eurocode 7 DA2* (A1 + M1 + R2, γR;e = 1.1)",
+    targets: { static: 1.1, short: 1.1, transient: 1.1, seismic: 1.0 },
+    factors: { tanphi: 1, c: 1, su: 1, variable: 1.5, permanent: 1.35 },
+  },
+  custom: {
+    name: "Own partial factors",
+    targets: { static: 1.0, short: 1.0, transient: 1.0, seismic: 1.0 },
+    factors: { tanphi: 1, c: 1, su: 1, variable: 1, permanent: 1 },
   },
 };
 
@@ -33,7 +51,7 @@ export const DEFAULTS = {
     lower: { on: false, depth: 5, preset: "stiffClay" },
     water: { on: true, back: 3, front: 0 },
     load: { q: 10, setback: 1, width: 10 },
-    nails: { on: false, rows: 4, length: 8, angle: 15, T: 60, qb: 40 },
+    nails: { on: false, type: "nail", rows: 4, length: 8, angle: 15, T: 60, qb: 40, bond: 4 },
     piles: { on: false, x: 3, length: 12, Vp: 300, spacing: 2 },
     seismic: { on: true, ag: 0.15, ground: "B" },
     design: { basis: "fos", method: "mp", targets: null },
@@ -199,12 +217,16 @@ function targetsOf(p) {
 }
 
 function factorsOf(p) {
-  return { ...(BASES[p.design?.basis] || BASES.fos).factors };
+  const base = { permanent: 1, ...(BASES[p.design?.basis] || BASES.fos).factors };
+  if (p.design?.basis !== "custom") return base;
+  const own = p.design.factors || {};
+  for (const k of Object.keys(base)) { const v = num(own[k], base[k]); base[k] = v > 0 ? v : base[k]; }
+  return base;
 }
 
 /** Seismic design situation (EN 1990 6.4.3.4, EN 1998-5 3.1): materials factored, actions not. */
 function seismicFactors(p) {
-  return { ...factorsOf(p), variable: 1 };
+  return { ...factorsOf(p), variable: 1, permanent: 1 };   // the seismic situation is accidental: loads × 1.0
 }
 
 /** A row of piles (or a sheet-pile wall) at x: its shear capacity per metre run. */
@@ -294,7 +316,8 @@ function cutCases(p) {
     for (let i = 0; i < rows; i++) {
       const y = H * (i + 0.5) / rows;
       reinforcement.push({ x: xt + faceX(face, y), y, angle: num(p.nails.angle, 15), length: num(p.nails.length, 8),
-        T: num(p.nails.T, 60), qb: num(p.nails.qb, 40), kind: "nail", dir: 1 });
+        T: num(p.nails.T, 60), qb: num(p.nails.qb, 40), dir: 1,
+        ...(p.nails.type === "anchor" ? { kind: "anchor", bond: Math.min(num(p.nails.length, 8), Math.max(0.5, num(p.nails.bond, 4))) } : { kind: "nail" }) });
     }
   }
   reinforcement.push(...pileRow(p, xt + num(p.piles?.x, 0), ground));
@@ -404,15 +427,23 @@ function embankmentCases(p) {
 export function armourDesign(p) {
   const g = p.geom, w = p.waves, a = p.armour;
   const cot = Math.max(1, num(g.cot, 2));
-  const Hs = Math.max(0.1, num(w.Hs, 2)), Tp = Math.max(1, num(w.Tp, 8));
+  const Tp = Math.max(1, num(w.Tp, 8));
   const HWL = num(p.water.HWL, 1.5), LWL = num(p.water.LWL, 0);
   const h = Math.max(0.5, HWL - num(g.toe, -3));
+  // the design wave at the toe: as given, or from deep water by shoaling and breaking (Goda 2000)
+  let Hs = Math.max(0.1, num(w.Hs, 2)), transform = null;
+  if (w.given === "deep") {
+    transform = { H0: Hs, ...godaHs(Hs, Tp / 1.05, h, num(w.seabed, 0.01)) };
+    Hs = Math.max(0.1, transform.Hs);
+  }
   const Tm = Tp / 1.2;
   const N = Math.min(7500, Math.max(500, Math.round(num(w.hours, 6) * 3600 / Tm)));
   const common = { Hs, Tp, h, cot, rhoW: num(a.rhoW, 1025) };
   let unit;
   if (a.type === "accropode1" || a.type === "accropode2") {
     unit = accropode({ ...common, rhoC: num(a.rhoC, 2400), unit: a.type, section: w.section || "trunk", seabedSlope: num(w.seabed, 0.01) });
+  } else if (COEFFS[a.type] && a.type !== "rock") {
+    unit = concreteUnit({ ...common, rhoC: num(a.rhoC, 2400), unit: a.type, section: w.section || "trunk", N, Nod: a.Nod ? num(a.Nod, 0.5) : 0.5, breaking: Hs / h > 0.6, governing: a.governing || "max" });
   } else {
     unit = rockArmour({ ...common, rhoR: num(a.rhoR, 2650), P: num(a.P, 0.4), S: a.S ? num(a.S, 2) : damageLevels(cot).start, N, breaking: Hs / h > 0.6, governing: a.governing || "max" });
   }
@@ -421,7 +452,7 @@ export function armourDesign(p) {
   const gammaF = unit.kind === "rock" ? (num(a.P, 0.4) <= 0.15 ? 0.55 : 0.4) : COEFFS[unit.kind].gammaF;
   const ru = runup({ Hs, Tp, cot, gammaF });
   const ot = overtopping({ Hs, Rc: num(g.crest, 4) - HWL, gammaF });
-  return { unit, toe: toeRock, runup: ru, overtopping: ot, h, N, HWL, LWL };
+  return { unit, toe: toeRock, runup: ru, overtopping: ot, h, N, HWL, LWL, Hs, transform };
 }
 
 function revetmentCases(p) {
@@ -456,7 +487,7 @@ function revetmentCases(p) {
   if (HWL > Zc) warnings.push(`High water (${HWL} m) is above the crest (${Zc} m): the crest is under water and overtopping is green water.`);
   if (HWL <= Zt) warnings.push(`High water (${HWL} m) is at or below the seabed at the toe (${Zt} m): there are no waves at the structure to design the armour for.`);
   if (p.water.inside !== undefined && p.water.inside !== null && p.water.inside !== "" && (num(p.water.inside, 0) > Zc || num(p.water.inside, 0) < Zt)) warnings.push("The water inside during drawdown is outside the structure (above the crest or below the toe).");
-  const Hs = num(p.waves.Hs, 2);
+  const Hs = design.Hs;
   const still = (z) => flat(z, 0, xr);
   // inside at zi, outside at zo (zo < zi): outside water to the face, the face itself, then zi inland
   const lag = (zi, zo) => upper(flat(zo, 0, xr), lower(still(zi), ground, 0, xr), 0, xr);
@@ -594,7 +625,7 @@ function sectionCases(p) {
   commonChecks(p, H, warnings);
   const base = { ground, bottom, face, gw: 9.81, factors: factorsOf(p), crack: crackOf(p), ru, reinforcement, flow };
   const T = targetsOf(p);
-  const clayey = specs.some((L) => L.soil.clay && L.soil.su > 0);
+  const clayey = specs.some((L) => L.soil.clay && (L.soil.su > 0 || L.soil.suRatio > 0));
   const water = flow ? `pore pressures from the flow net (seepage ${flowText(flow)})` : piezo ? "the water line" : ru ? `ru = ${ru}` : "no water";
   const cases = [{ key: "long", name: "Long term (drained)", target: T.static, model: { ...base, layers: layers(false), piezo, ...loads() },
     note: `Effective strength c', φ' with ${water}.` }];

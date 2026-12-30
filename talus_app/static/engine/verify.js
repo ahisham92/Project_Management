@@ -8,7 +8,7 @@
 import { prepare, buildSlices, factors, valueOf } from "./lem.js";
 import { criticalCircle, circleSlip } from "./search.js";
 import { arcY, mirror } from "./geometry.js";
-import { rockArmour, accropode, toe, vanDerMeerNs, waveParams } from "./armour.js";
+import { rockArmour, accropode, concreteUnit, shoaling, toe, vanDerMeerNs, waveParams } from "./armour.js";
 import { newmark } from "./analyse.js";
 import { hoekBrown, hbTangent, hbEquivalent } from "./materials.js";
 import { probabilistic, normCdf } from "./prob.js";
@@ -277,6 +277,31 @@ export const CHECKS = [
     run() {
       const a = accropode({ Hs: 4, Tp: 10, h: 12, cot: 4 / 3, rhoC: 2400, rhoW: 1025, unit: "accropode1" });
       return { expected: 2.7, rows: [["Talus Ns", a.Ns]], tol: 0.01 };
+    },
+  },
+  {
+    id: "cubes-nod0", group: "Armour",
+    title: "Cubes and Tetrapods: Van der Meer (1988) at no damage",
+    source: "Nod = 0: Hs/ΔDn = 1.0 som^-0.1 for cubes and 0.85 som^-0.2 for Tetrapods (Van der Meer 1999, Eqs 15-16)",
+    run() {
+      const w = { Hs: 3, Tp: 9.6, h: 15, cot: 1.5, rhoC: 2400, rhoW: 1025, N: 3000, Nod: 0, governing: "vdm" };
+      const som = waveParams(w).som;
+      const c = concreteUnit({ ...w, unit: "cube" }), t = concreteUnit({ ...w, unit: "tetrapod" });
+      return { expected: som ** -0.1, rows: [["Talus Ns, cubes", c.Ns]], tol: 1e-12, also: [{ label: "Talus Ns, Tetrapods", value: t.Ns, expected: 0.85 * som ** -0.2, tol: 1e-12 }] };
+    },
+  },
+  {
+    id: "shoaling", group: "Armour",
+    title: "Wave shoaling coefficient (linear theory)",
+    source: "Ks = [2 n tanh kh]^-1/2 with the dispersion relation solved by direct iteration (independent of Talus's Newton solution)",
+    run() {
+      const exact = (T, h) => {
+        let L = 9.81 * T * T / (2 * Math.PI);
+        for (let i = 0; i < 200; i++) L = 9.81 * T * T / (2 * Math.PI) * Math.tanh(2 * Math.PI * h / L);
+        const k = 2 * Math.PI / L, n = 0.5 * (1 + 2 * k * h / Math.sinh(2 * k * h));
+        return 1 / Math.sqrt(2 * n * Math.tanh(k * h));
+      };
+      return { expected: exact(10, 6), rows: [["Talus Ks, T 10 s, h 6 m", shoaling(10, 6).Ks]], tol: 1e-6, also: [{ label: "Talus Ks, T 8 s, h 20 m", value: shoaling(8, 20).Ks, expected: exact(8, 20), tol: 1e-6 }] };
     },
   },
   {

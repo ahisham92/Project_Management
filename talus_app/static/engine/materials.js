@@ -39,8 +39,10 @@ export function asMaterial(soil, undrained) {
 }
 function material(soil, undrained) {
   if (soil.hb) return { name: soil.name, gamma: soil.gamma, gsat: soil.gsat, kind: "hb", ...hoekBrown(soil), c: 0, phi: 0 };
-  if (undrained && soil.clay && soil.su > 0) {
-    return { name: soil.name, gamma: soil.gamma, gsat: soil.gsat, kind: "undrained", su: soil.su, suGrad: soil.suGrad || 0, suMax: soil.suMax || 0, phi: 0, c: 0 };
+  if (undrained && soil.clay && (soil.su > 0 || soil.suRatio > 0)) {
+    // with a ratio su/σv' (SHANSEP, Ladd 1991) su follows the effective overburden on each
+    // slice base; su itself is then the least it can be
+    return { name: soil.name, gamma: soil.gamma, gsat: soil.gsat, kind: "undrained", su: soil.su || 0, suGrad: soil.suGrad || 0, suMax: soil.suMax || 0, ratio: soil.suRatio > 0 ? soil.suRatio : 0, phi: 0, c: 0 };
   }
   return { name: soil.name, gamma: soil.gamma, gsat: soil.gsat, kind: "drained", c: soil.c, phi: soil.phi };
 }
@@ -49,12 +51,13 @@ function material(soil, undrained) {
 export function soilFrom(spec) {
   const base = PRESETS[spec?.preset] || PRESETS.sand;
   const out = { kRatio: 1, ...base, preset: spec?.preset || "sand" };
-  for (const k of ["gamma", "gsat", "c", "phi", "su", "suGrad", "suMax", "GSI", "mi", "sci", "D", "k", "kRatio", "cR", "phiR"]) {
+  for (const k of ["gamma", "gsat", "c", "phi", "su", "suGrad", "suMax", "suRatio", "GSI", "mi", "sci", "D", "k", "kRatio", "cR", "phiR"]) {
     const v = spec?.[k];
     if (v !== undefined && v !== null && v !== "" && Number.isFinite(+v)) out[k] = +v;
   }
   // an undrained strength typed in means the layer is checked undrained in the short term
   if (spec?.su !== undefined && spec.su !== null && spec.su !== "" && +spec.su > 0) out.clay = true;
+  if (+spec?.suRatio > 0) out.clay = true;
   if (spec?.clay !== undefined) out.clay = !!spec.clay;
   if (spec?.drains === true || spec?.drains === "yes") out.drains = true;
   else if (spec?.drains === false || spec?.drains === "no") out.drains = false;

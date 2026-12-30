@@ -63,10 +63,13 @@ export function limits(P, opt = {}) {
   const H = Math.max(0.5, yc - yt), w = Math.max(0.1, xt - xc);
   const pad = 0.02 * (P.xmax - P.xmin);
   const clamp = (x) => Math.min(P.xmax - pad, Math.max(P.xmin + pad, x));
+  // search limits a person set (engine frame): where a slip may enter at the top and come out at the toe
+  const range = (r, d) => (Array.isArray(r) && Number.isFinite(r[0]) && Number.isFinite(r[1]) && r[1] > r[0] ? [clamp(r[0]), clamp(r[1])] : d);
+  const entry = range(opt.entry, [clamp(xc - (opt.back ?? 2.5) * H - 0.5 * w), clamp(xt - 0.15 * w)]);
+  const exit = range(opt.exit, [clamp(xc + 0.15 * w), clamp(xt + (opt.front ?? 2) * H + 0.25 * w)]);
   return {
-    H, w,
-    entry: [clamp(xc - (opt.back ?? 2.5) * H - 0.5 * w), clamp(xt - 0.15 * w)],
-    exit: [clamp(xc + 0.15 * w), clamp(xt + (opt.front ?? 2) * H + 0.25 * w)],
+    H, w, entry, exit,
+    strict: !!(opt.entry || opt.exit),
     minDepth: opt.minDepth ?? Math.max(0.3, 0.05 * H),
   };
 }
@@ -74,6 +77,7 @@ export function limits(P, opt = {}) {
 /** A circle from search parameters, checked; returns { circle, cut } or null. */
 export function trialCircle(P, xe, xx, theta, lim, n, exact) {
   if (!(xx - xe > 0.2)) return null;
+  if (lim.strict && (xe < lim.entry[0] - 1e-6 || xe > lim.entry[1] + 1e-6 || xx < lim.exit[0] - 1e-6 || xx > lim.exit[1] + 1e-6)) return null;
   if (theta <= 2 * DEG || theta >= 178 * DEG) return null;
   const e = [xe, yAt(P.ground, xe)], x = [xx, yAt(P.ground, xx)];
   const circle = circleThrough(e, x, theta);
@@ -256,36 +260,6 @@ export function optimiseNonCircular(P, start, opt = {}) {
   return { kind: "polyline", circle: null, cut, results, method, F: valueOf(results, method), depth, trials: [] };
 }
 
-/** Analyses one given surface (circle {xc,yc,R} or polyline, engine frame). */
-export function givenSurface(P, surface, opt = {}) {
-  const n = opt.slices || 40;
-  let cut, circle = null;
-  if (surface.R) {
-    circle = surface;
-    // ground crossings of the circle
-    const xs = [];
-    const N = 2000, a = Math.max(P.xmin, circle.xc - circle.R), b = Math.min(P.xmax, circle.xc + circle.R);
-    let prev = null;
-    for (let i = 0; i <= N; i++) {
-      const x = a + (b - a) * i / N;
-      const d = yAt(P.ground, x) - arcY(circle, x);
-      if (prev !== null && (prev.d <= 0) !== (d <= 0)) {
-        let lo = prev.x, hi = x;
-        for (let k = 0; k < 60; k++) { const m = (lo + hi) / 2; const dm = yAt(P.ground, m) - arcY(circle, m); if ((dm <= 0) === (prev.d <= 0)) lo = m; else hi = m; }
-        xs.push((lo + hi) / 2);
-      }
-      prev = { x, d };
-    }
-    if (xs.length < 2) return null;
-    cut = buildSlices(P, circleSlip(P, circle, xs[0], xs[xs.length - 1], n), { n, exact: true });
-  } else {
-    cut = buildSlices(P, surface, { n, exact: true });
-  }
-  if (!cut) return null;
-  const results = factors(P, cut, circle);
-  return { kind: circle ? "circle" : "polyline", circle, cut, results, method: opt.method || "mp", F: valueOf(results, opt.method || "mp"), trials: [] };
-}
-
 /**
  * Block (wedge) search: surfaces that go down from the crest side at an active
  * angle, run along just inside a weaker layer (or just above the hard base), and
@@ -389,4 +363,47 @@ export function blockSearch(P, opt = {}) {
   if (!cut) return null;
   const results = factors(P, cut, null);
   return { kind: "block", circle: null, cut, results, method, F: valueOf(results, method), depth: b.depth, xe: best.x[0], xx: best.x[1], trials: [] };
+}
+
+/**
+ * One surface given by the user (engine frame): a circle { xc, yc, R } cut where its
+ * lower arc is under the ground, or a polyline whose ends are taken up to the ground.
+ * Returns the same shape as a search, or { error }.
+ */
+export function givenSurface(P, given, opt = {}) {
+  const n = opt.slices || 40;
+  let slip, circle = null;
+  if (given.circle) {
+    circle = given.circle;
+    const { xc, R } = circle;
+    if (!(R > 0)) return { error: "The given circle needs a radius." };
+    const a0 = Math.max(P.xmin, xc - R), a1 = Math.min(P.xmax, xc + R), m = 600;
+    const below = (x) => arcY(circle, x) < yAt(P.ground, x) - 1e-9;
+    // the longest stretch where the arc is under the ground
+    let best = null, start = null;
+    for (let i = 0; i <= m; i++) {
+      const x = a0 + (a1 - a0) * i / m, b = Number.isFinite(arcY(circle, x)) && below(x);
+      if (b && start === null) start = i;
+      if ((!b || i === m) && start !== null) { const end = b ? i : i - 1; if (!best || end - start > best[1] - best[0]) best = [start, end]; start = null; }
+    }
+    if (!best || best[1] - best[0] < 2) return { error: "The given circle does not cut the slope: check its centre and radius against the Section view." };
+    const edge = (inside, outside) => { let p = inside, q = outside; for (let k = 0; k < 50; k++) { const mid = (p + q) / 2; if (below(mid)) p = mid; else q = mid; } return p; };
+    const x = (i) => a0 + (a1 - a0) * i / m;
+    const xa = best[0] > 0 ? edge(x(best[0]), x(best[0] - 1)) : x(0);
+    const xb = best[1] < m ? edge(x(best[1]), x(best[1] + 1)) : x(m);
+    slip = circleSlip(P, circle, xa, xb, n);
+  } else {
+    const pts = (given.points || []).slice().sort((p, q) => p[0] - q[0]);
+    if (pts.length < 2) return { error: "The given surface needs at least two points." };
+    slip = pts.map(([x, y]) => [Math.max(P.xmin, Math.min(P.xmax, x)), y]);
+    slip[0][1] = yAt(P.ground, slip[0][0]);
+    slip[slip.length - 1][1] = yAt(P.ground, slip[slip.length - 1][0]);
+  }
+  for (let i = 1; i < slip.length - 1; i++) if (slip[i][1] > yAt(P.ground, slip[i][0]) + 1e-6) return { error: "The given surface comes out of the ground between its ends." };
+  const cut = buildSlices(P, slip, { n, exact: true });
+  if (!cut || cut.slices.length < 2) return { error: "The given surface does not enclose any soil." };
+  const results = factors(P, cut, circle);
+  let depth = 0;
+  for (const [sx, sy] of slip) depth = Math.max(depth, yAt(P.ground, sx) - sy);
+  return { kind: circle ? "circle" : "polyline", circle, cut, results, method: opt.method, F: valueOf(results, opt.method || "mp"), depth, given: true, trials: [], xe: slip[0][0], xx: slip[slip.length - 1][0] };
 }

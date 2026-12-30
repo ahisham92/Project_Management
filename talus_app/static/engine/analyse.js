@@ -1,8 +1,8 @@
 // Talus — runs every load case of a project and reports in the user's frame.
 
 import { prepare, sliceForces, valueOf, METHODS, METHOD_NAMES, DEG, buildSlices, brent, refineHB } from "./lem.js";
-import { criticalCircle, optimiseNonCircular, blockSearch, quickF, circleSlip } from "./search.js";
-import { buildCases, complete, faceOf } from "./project.js";
+import { criticalCircle, optimiseNonCircular, blockSearch, quickF, circleSlip, givenSurface } from "./search.js";
+import { buildCases, complete, faceOf, parsePoints } from "./project.js";
 import { soilFrom } from "./materials.js";
 import { stagedSearch } from "./drawdown.js";
 
@@ -38,6 +38,16 @@ const lambdaOf = (r, m) => (typeof r[m] === "object" ? r[m]?.lambda ?? 0 : 0);
 
 /** Critical surface of one model, already turned into the engine frame. */
 function critical(P, opt) {
+  if (opt.given) {
+    // one surface to check, in the user's frame: turn it into the engine's
+    const g = opt.given, fx = (x) => (P.flip ? -x : x);
+    const r = givenSurface(P, g.circle ? { circle: { xc: fx(g.circle.xc), yc: g.circle.yc, R: g.circle.R } } : { points: g.points.map(([x, y]) => [fx(x), y]) }, opt);
+    if (r.error) return { error: r.error };
+    if (!Number.isFinite(r.F) && !(valueOf(r.results, "bishop") > 0)) return { error: "The given surface does not slide towards the face checked in this case." };
+    return r;
+  }
+  const limitsIn = (r) => (Array.isArray(r) ? (P.flip ? [-r[1], -r[0]] : [r[0], r[1]]) : undefined);
+  if (opt.entryU || opt.exitU) opt = { ...opt, entry: limitsIn(opt.entryU), exit: limitsIn(opt.exitU) };
   let best = criticalCircle(P, opt);
   if (!best && opt.method !== "bishop") {
     // concentrated loads can stop the rigorous methods converging on every trial circle:
@@ -72,14 +82,15 @@ export function analyseCase(c, opt = {}) {
   };
   let { P, r } = run(c.model.seismic?.kv || 0);
   let kvUsed = c.model.seismic?.kv || 0;
+  if (r?.error) return { key: c.key, name: c.name, target: c.target, note: c.note, error: r.error };
   if (c.model.seismic?.kv) {
     const other = run(-c.model.seismic.kv);
-    if (other.r && (!r || other.r.F < r.F)) { P = other.P; r = other.r; kvUsed = -c.model.seismic.kv; }
+    if (other.r && !other.r.error && (!r || other.r.F < r.F)) { P = other.P; r = other.r; kvUsed = -c.model.seismic.kv; }
   }
   if (!r) return { key: c.key, name: c.name, target: c.target, note: c.note, error: "No admissible slip surface was found inside the model." };
   // rapid drawdown in three stages (Duncan, Wright and Wong 1990): on circles, from the
   // conventional search's candidates
-  if (c.staged) {
+  if (c.staged && !r.given) {
     const P1 = prepare(c.staged.before);
     const base = r.kind === "circle" && r.trials?.length ? r : criticalCircle(P, { ...opt, method });
     const st = stagedSearch(P1, P, base, { ...opt, method, minDepth });
@@ -142,7 +153,7 @@ export function yieldCoefficient(c, opt = {}) {
   };
   const P0 = prepare({ ...c.model, seismic: { kh: 0, kv: 0 } });
   let best = critical(P0, { ...opt, method, minDepth: minDepthOf(c, opt), grid: [10, 10, 7], refine: 40 });
-  if (!best) return null;
+  if (!best || best.error) return null;
   if (best.F <= 1) return { ky: 0, F0: best.F };
   let ky = NaN;
   for (let round = 0; round < 3; round++) {
@@ -182,6 +193,7 @@ export function analyse(project, opt = {}) {
     method, slices: num(p.advanced?.slices, 40), noncircular: !!p.advanced?.noncircular, block: !!p.advanced?.block,
     grid: opt.fast ? [10, 10, 7] : [14, 14, 9], refine: opt.fast ? 40 : 60,
     minDepth: num(p.advanced?.minDepth, 0) > 0 ? num(p.advanced.minDepth, 0) : undefined,
+    ...searchOptions(p),
   };
   const cases = [];
   built.cases.forEach((c, i) => {
@@ -196,7 +208,9 @@ export function analyse(project, opt = {}) {
     geometry: built.geometry,
     extras: built.extras,
     cases: cases.map(strip),
-    warnings: built.warnings || [],
+    warnings: [...(built.warnings || []),
+      ...(base.given ? ["Only the given surface is checked, not searched: the factors are for that surface, and other surfaces may be lower."] : p.advanced?.given?.on ? ["Check one given surface is on but the surface is not complete (centre and radius, or two points), so Talus searched as usual."] : []),
+      ...(!base.given && (base.entryU || base.exitU) ? ["The search is limited to the entry and exit ranges you set: a lower F may lie outside them."] : [])],
     worst: worst ? { key: worst.key, name: worst.name, F: worst.F, target: worst.target, ratio: worst.ratio, pass: worst.pass } : null,
     pass: ok.length === cases.length && ok.every((c) => c.pass),
     methods: METHOD_NAMES,
@@ -211,9 +225,26 @@ export function seismicExtras(project) {
   if (!c) return null;
   const method = built.project.design?.method || "mp";
   const md = num(built.project.advanced?.minDepth, 0);
-  const y = yieldCoefficient(c, { method, slices: 40, minDepth: md > 0 ? md : undefined });
+  const y = yieldCoefficient(c, { method, slices: 40, minDepth: md > 0 ? md : undefined, ...searchOptions(built.project) });
   if (!y) return null;
   return { ...y, amax: c.seismic.amax, kh: c.seismic.kh, newmark: c.seismic.amax ? newmark(y.ky, c.seismic.amax) : null };
+}
+
+/** A given surface to check, and the search limits, from the project (user frame). */
+export function searchOptions(p) {
+  const a = p.advanced || {}, out = {};
+  const pair = (u, v) => { const x = num(u, NaN), y = num(v, NaN); return Number.isFinite(x) && Number.isFinite(y) && y > x ? [x, y] : undefined; };
+  if (a.limits?.on) { out.entryU = pair(a.limits.e1, a.limits.e2); out.exitU = pair(a.limits.x1, a.limits.x2); }
+  if (a.given?.on) {
+    if (a.given.mode === "points") {
+      const pts = parsePoints(a.given.points);
+      if (pts.length >= 2) out.given = { points: pts };
+    } else {
+      const xc = num(a.given.xc, NaN), yc = num(a.given.yc, NaN), R = num(a.given.R, NaN);
+      if ([xc, yc, R].every(Number.isFinite)) out.given = { circle: { xc, yc, R } };
+    }
+  }
+  return out;
 }
 
 function strip(r) {

@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% from "partials/tile.html" import tile %}
+{% from "partials/bits.html" import badge, empty %}
+{% block title %}My actions — AHM{% endblock %}
+
+{% block content %}
+{% set args = {'scope': scope if scope == 'all' else none, 'kind': kind or none, 'project': project_id or none} %}
+<div class="page-head">
+  <div>
+    <h1>{{ 'Everything open' if scope == 'all' else 'My actions' }}</h1>
+    <p class="small muted" style="margin-top:2px">
+      {% if scope == 'all' %}
+        Every open minutes action and client comment, and every deliverable late or due in the next two weeks, on your active projects.
+      {% else %}
+        What you owe on every active project: minutes actions you or your trade own, client comments your trade answers, and your trade's deliverables that are late or due in the next two weeks.
+      {% endif %}
+    </p>
+  </div>
+  <a class="btn btn-ghost" href="{{ url_for('auth.account') }}#alerts">E-mail reminders</a>
+</div>
+
+<div class="grid grid-4">
+  {{ tile('Late', late, 'past the date they were owed', 'critical' if late else 'good',
+          'Needs attention' if late else 'Nothing late') }}
+  {{ tile('Due in 14 days', soon, 'coming up next', 'warning' if soon else 'good',
+          'Coming up' if soon else 'Clear') }}
+  {{ tile('Minutes actions', by_kind['action'], 'open, from both registers') }}
+  {{ tile('Client comments', by_kind['comment'], 'still owed an answer') }}
+</div>
+
+<div class="inline-form" style="margin:16px 0 12px">
+  <div class="chips" role="group" aria-label="Whose">
+    <a href="{{ url_for('portfolio.my_work', **dict(args, scope=none)) }}" class="{{ 'active' if scope != 'all' }}">Mine</a>
+    <a href="{{ url_for('portfolio.my_work', **dict(args, scope='all')) }}" class="{{ 'active' if scope == 'all' }}">Everything open</a>
+  </div>
+  <div class="chips" role="group" aria-label="Kind">
+    <a href="{{ url_for('portfolio.my_work', **dict(args, kind=none)) }}" class="{{ 'active' if not kind }}">All kinds</a>
+    {% for key, label in kinds %}
+      <a href="{{ url_for('portfolio.my_work', **dict(args, kind=key)) }}" class="{{ 'active' if kind == key }}">{{ label }}</a>
+    {% endfor %}
+  </div>
+  {% if projects | length > 1 %}
+    <form method="get" class="inline-form">
+      {% if scope == 'all' %}<input type="hidden" name="scope" value="all">{% endif %}
+      {% if kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
+      <select name="project" aria-label="Project">
+        <option value="">Every project</option>
+        {% for p in projects %}
+          <option value="{{ p['id'] }}" {{ 'selected' if project_id == p['id'] }}>{{ p['code'] }} — {{ p['name'] }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="btn btn-ghost">Show</button>
+    </form>
+  {% endif %}
+  <span class="small muted">{{ entries | length }} shown</span>
+</div>
+
+{% if scope != 'all' and not known_on %}
+  <p class="small ink2 card" style="padding:8px 12px;margin-bottom:12px">
+    You are not on the meeting roster of any project yet, so nothing can be told apart as yours.
+    Ask the project manager to add you to the roster (Minutes tab) with this account's e-mail and your trade,
+    or look at <a href="{{ url_for('portfolio.my_work', **dict(args, scope='all')) }}">everything open</a>.
+  </p>
+{% endif %}
+
+<div class="card">
+  <div class="card-body flush">
+    {% if not entries %}
+      {{ empty('Nothing owed', 'No open action, comment or deliverable needs you right now.') }}
+    {% else %}
+      <div class="table-scroll">
+        <table data-cdt-filter>
+          <thead>
+            <tr>
+              <th>Due</th>
+              <th>What</th>
+              <th>Project</th>
+              <th>Kind</th>
+              <th>Owner</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for e in entries %}
+              <tr>
+                <td class="nowrap tabular">
+                  {% if e['due'] %}{{ short_date(e['due']) }}{% else %}<span class="muted">no date</span>{% endif %}
+                  <span style="display:block">
+                    {% if e['late'] %}{{ badge('critical', (-e['days_left']) ~ 'd late') }}
+                    {% elif e['days_left'] == 0 %}{{ badge('warning', 'today') }}
+                    {% elif e['soon'] %}{{ badge('warning', 'in ' ~ e['days_left'] ~ 'd') }}{% endif %}
+                  </span>
+                </td>
+                <td>
+                  <a href="{{ e['link'] }}">{% if e['ref'] %}<span class="muted tabular">{{ e['ref'] }}</span> {% endif %}{{ e['title'] }}</a>
+                  {% if e['detail'] %}<span class="small muted" style="display:block">{{ e['detail'] }}</span>{% endif %}
+                </td>
+                <td class="small nowrap"><span title="{{ e['project_name'] }}">{{ e['project_code'] }}</span></td>
+                <td class="small nowrap">{{ e['kind_name'] }}</td>
+                <td class="small">{{ e['owner'] or '—' }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

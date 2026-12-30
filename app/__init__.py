@@ -41,6 +41,7 @@ def create_app(database: str | None = None, testing: bool = False) -> Flask:
     def _before():
         load_user()
         _nightly(app)
+        _morning_alerts(app)
         # A program the administrator has not given this account is refused by
         # address too, not only left off the front page.
         program = BLUEPRINTS.get(request.blueprint or "")
@@ -158,3 +159,43 @@ def _nightly(app: Flask) -> None:
                 app.logger.exception("The nightly backup could not be taken")
 
     Thread(target=_run, name="nightly-backup", daemon=True).start()
+
+
+_ALERTS_LOOKED_AT = 0.0
+_ALERTS_ASKING = Lock()
+
+
+def _morning_alerts(app: Flask) -> None:
+    """Sends the morning e-mails once their hour has come, the first time
+    anybody opens a page — the same second belt as the nightly backup, for a
+    host with no scheduler. `python run.py alerts` is the first belt."""
+    global _ALERTS_LOOKED_AT
+
+    if app.config.get("TESTING") or os.environ.get("ALERTS_ON_REQUEST", "").lower() == "off":
+        return
+    now = time.monotonic()
+    if now - _ALERTS_LOOKED_AT < _LOOK_EVERY or not _ALERTS_ASKING.acquire(blocking=False):
+        return
+    try:
+        _ALERTS_LOOKED_AT = now
+        from .alerts import configured, is_time
+
+        if not configured() or not is_time():
+            return
+        base_url = request.host_url.rstrip("/")
+    except Exception:                                 # noqa: BLE001 - never break a page
+        return
+    finally:
+        _ALERTS_ASKING.release()
+
+    def _run() -> None:
+        with app.app_context():
+            try:
+                from .alerts import send_due
+
+                send_due(base_url)
+            except Exception:                         # noqa: BLE001 - each send records itself
+                app.logger.exception("The morning e-mails could not be sent")
+
+    Thread(target=_run, name="morning-alerts", daemon=True).start()
+

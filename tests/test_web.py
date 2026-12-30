@@ -554,7 +554,7 @@ def test_a_deliverable_with_the_client_reads_as_released_not_as_late(signed_in):
 
     # Well past the Code A date, and still not our lateness.
     body = text(signed_in.get("/projects/1/tasks?data_date=31/12/2026"))
-    line = body[body.index('id="task-1"'):][:2500]
+    line = body[body.index('id="task-1"'):][:3000]
     assert "With client" in line
     assert "late" not in line.lower().replace("translate", "")
     assert "Behind plan" not in line

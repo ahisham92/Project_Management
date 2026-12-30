@@ -658,3 +658,14 @@ body.pm-app { accent-color: var(--pm-accent); }
   .pm-app .pm-wait { opacity: 1; transform: none; }
   .pm-app .tile:hover { transform: none; }
 }
+
+/* Progress tab: the bar that applies one status to every ticked line. It sits
+   at the foot of the list, and rides along the bottom of the screen once
+   something is ticked so it is in reach wherever the ticking stopped. */
+.bulk-bar { margin-top: 12px; background: var(--surface, #fff); border: 1px solid var(--grid, #e1e0d9);
+  border-radius: 12px; }
+.bulk-bar .field-label { white-space: nowrap; }
+.bulk-bar.has-picks { position: sticky; bottom: 12px; z-index: 20;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .14); border-color: var(--pm-accent, #0b5f6b); }
+.pick-cell { width: 28px; padding-right: 0 !important; }
+[data-bulk-pick] { vertical-align: -2px; }

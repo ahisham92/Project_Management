@@ -105,6 +105,7 @@
                 <div><b>{{ current_user['name'] }}</b><span>{{ current_user['username'] or current_user['email'] }}</span></div>
               </div>
               <a class="cdt-menu-row" role="menuitem" href="{{ url_for('auth.account') }}">Your account</a>
+              <a class="cdt-menu-row" role="menuitem" href="{{ url_for('portfolio.my_work') }}">My actions</a>
               <a class="cdt-menu-row" role="menuitem" href="{{ url_for('home.chooser') }}">Every app</a>
               {% if current_user['role'] == 'admin' %}
                 <a class="cdt-menu-row" role="menuitem" href="{{ url_for('admin.index') }}">Admin</a>

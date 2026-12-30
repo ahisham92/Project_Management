@@ -415,3 +415,22 @@ def guide_page(project=None) -> dict:
 def guide():
     """The same page from outside a project, for somebody who has not opened one."""
     return render_template("guide.html", project=None, **guide_page())
+
+
+# --- what I owe, across projects ---------------------------------------------
+
+@bp.get("/mywork")
+@login_required
+def my_work():
+    """One list, by date, of what this person owes on every project."""
+    from ..mywork import KINDS, my_work as gather
+
+    scope = "all" if request.args.get("scope") == "all" else "mine"
+    kind = request.args.get("kind") if request.args.get("kind") in dict(KINDS) else ""
+    try:
+        project_id = int(request.args.get("project") or 0) or None
+    except ValueError:
+        project_id = None
+    data = gather(g.user, today(), scope, kind, project_id)
+    return render_template("mywork.html", scope=scope, kind=kind, project_id=project_id,
+                           kinds=KINDS, **data)

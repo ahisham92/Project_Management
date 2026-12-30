@@ -22,5 +22,54 @@
       </form>
     </div>
   </div>
+
+  <div class="card" style="margin-top:16px" id="alerts">
+    <div class="card-head">
+      <div>
+        <h2>Morning e-mail</h2>
+        <p class="small muted" style="margin-top:2px">
+          Once a day, what is yours and late or due in the next 3 days: minutes actions, client
+          comments and deliverables, from <a href="{{ url_for('portfolio.my_work') }}">My actions</a>.
+          No e-mail on a day with nothing due.
+        </p>
+      </div>
+    </div>
+    <div class="card-body stack">
+      {% if not alerts_ready %}
+        <p class="small ink2">
+          The site has no mail server set up yet, so nothing is sent. An administrator sets
+          <code>SMTP_HOST</code>, <code>SMTP_USER</code>, <code>SMTP_PASSWORD</code> and
+          <code>SMTP_FROM</code> on the host (see the README, "Morning e-mails").
+        </p>
+      {% endif %}
+      <form method="post" action="{{ url_for('auth.account_alerts') }}" class="inline-form">
+        <span class="small">{{ 'On' if alerts_on else 'Off' }} for {{ current_user['email'] }}</span>
+        {% if alerts_on %}
+          <button type="submit" name="action" value="off" class="btn btn-ghost">Turn off</button>
+        {% else %}
+          <button type="submit" name="action" value="on" class="btn btn-primary">Turn on</button>
+        {% endif %}
+        {% if alerts_ready %}
+          <button type="submit" name="action" value="test" class="btn btn-ghost">Send me one now</button>
+        {% endif %}
+      </form>
+      {% if alerts_last %}
+        <p class="small muted">Last: {{ alerts_last['day'] }} · {{ alerts_last['detail'] }}</p>
+      {% endif %}
+      <div>
+        <p class="small muted">Today's would hold {{ alerts_preview | length }} item{{ '' if alerts_preview | length == 1 else 's' }}{{ ':' if alerts_preview else '.' }}</p>
+        {% if alerts_preview %}
+          <ul class="small" style="margin:6px 0 0 18px">
+            {% for e in alerts_preview[:8] %}
+              <li><a href="{{ e['link'] }}">{{ e['project_code'] }} · {{ e['ref'] }} {{ e['title'][:70] }}</a>
+                <span class="{{ 'bad-text' if e['late'] else 'muted' }}">
+                  {% if e['late'] %}{{ -e['days_left'] }}d late{% elif e['days_left'] == 0 %}today{% else %}in {{ e['days_left'] }}d{% endif %}</span></li>
+            {% endfor %}
+            {% if alerts_preview | length > 8 %}<li class="muted">and {{ alerts_preview | length - 8 }} more</li>{% endif %}
+          </ul>
+        {% endif %}
+      </div>
+    </div>
+  </div>
 </div>
 {% endblock %}

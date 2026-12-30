@@ -999,3 +999,74 @@ def _edge_path(start: tuple[float, float], end: tuple[float, float],
     bend = max(24.0, abs(x2 - from_x) / 2)
     return (f"M{from_x:.0f},{from_y:.0f} C{from_x + bend:.0f},{from_y:.0f}"
             f" {x2 - bend:.0f},{to_y:.0f} {x2:.0f},{to_y:.0f}")
+
+
+def _at(points: Sequence[Mapping[str, Any]], day: str, key: str) -> float | None:
+    """A curve's value on a day, read between its samples."""
+    known = [(p["date"], p[key]) for p in points if p.get(key) is not None]
+    if not known or day < known[0][0]:
+        return None
+    for (d0, v0), (d1, v1) in zip(known, known[1:]):
+        if d0 <= day <= d1:
+            span = days_between(d0, d1) or 1
+            return v0 + (v1 - v0) * days_between(d0, day) / span
+    return known[-1][1]
+
+
+def trend(points: Sequence[Mapping[str, Any]], data_date: str, weeks: int = 4) -> dict[str, Any]:
+    """How a project has moved: earned and planned now and ``weeks`` ago, from
+    the S-curve its progress history already draws, so a trend is there from
+    the first day without waiting for snapshots to pile up."""
+    from datetime import date, timedelta
+
+    try:
+        then = (date.fromisoformat(data_date[:10]) - timedelta(days=7 * weeks)).isoformat()
+    except ValueError:
+        return {"earned_moved": None, "planned_moved": None, "weeks": weeks}
+    earned_now, earned_then = _at(points, data_date, "earned"), _at(points, then, "earned")
+    planned_now, planned_then = _at(points, data_date, "planned"), _at(points, then, "planned")
+    return {
+        "weeks": weeks,
+        "earned_moved": (earned_now - (earned_then or 0.0)) if earned_now is not None else None,
+        "planned_moved": (planned_now - (planned_then or 0.0)) if planned_now is not None else None,
+    }
+
+
+def trend_spark(points: Sequence[Mapping[str, Any]], data_date: str, label: str = "") -> Markup:
+    """A small planned-against-earned line for a portfolio row: planned dashed
+    over the whole programme, earned solid up to the data date."""
+    if len(points) < 2:
+        return Markup("")
+    w, h, pad = 240, 48, 3
+    first, last = points[0]["date"], points[-1]["date"]
+    span = days_between(first, last) or 1
+
+    def x(day: str) -> float:
+        return pad + (w - 2 * pad) * min(1.0, max(0.0, days_between(first, day) / span))
+
+    def y(value: float) -> float:
+        return pad + (h - 2 * pad) * (1 - max(0.0, min(1.0, value)))
+
+    planned = " ".join(f"{x(p['date']):.1f},{y(p['planned']):.1f}" for p in points
+                       if p.get("planned") is not None)
+    earned_pts = [p for p in points if p.get("earned") is not None and p["date"] <= data_date]
+    now_earned = _at(points, data_date, "earned")
+    earned = " ".join(f"{x(p['date']):.1f},{y(p['earned']):.1f}" for p in earned_pts)
+    if now_earned is not None and first <= data_date <= last:
+        earned += f" {x(data_date):.1f},{y(now_earned):.1f}"
+    marker = ""
+    if first <= data_date <= last:
+        mx = x(data_date)
+        marker = (f'<line x1="{mx:.1f}" y1="0" x2="{mx:.1f}" y2="{h}" stroke="{AXIS}" '
+                  'stroke-width="1" stroke-dasharray="2 2"/>')
+    title = escape(label or "Planned against earned progress")
+    return Markup(
+        f'<svg class="trend-spark" viewBox="0 0 {w} {h}" width="100%" height="{h}" '
+        f'preserveAspectRatio="none" role="img" aria-label="{title}"><title>{title}</title>'
+        f'<line x1="0" y1="{h - pad}" x2="{w}" y2="{h - pad}" stroke="{GRID}" stroke-width="1"/>'
+        f'{marker}'
+        f'<polyline points="{planned}" fill="none" stroke="{PLANNED}" stroke-width="1.5" '
+        'stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>'
+        + (f'<polyline points="{earned}" fill="none" stroke="{EARNED}" stroke-width="2.2" '
+           'vector-effect="non-scaling-stroke"/>' if earned.strip() else "")
+        + "</svg>")

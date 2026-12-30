@@ -1,6 +1,6 @@
 // Talus — the page: inputs on the left, the live answer on the right.
 // Every change recalculates in a worker and redraws; projects save themselves.
-import { DEFAULTS, complete, BASES, GROUND_S, armourDesign, parsePoints } from "../engine/project.js";
+import { DEFAULTS, complete, BASES, GROUND_S, armourDesign, parsePoints, seismicCoefficients } from "../engine/project.js";
 import { PRESETS, PRESET_KEYS, soilFrom } from "../engine/materials.js";
 import { METHOD_NAMES } from "../engine/lem.js";
 import { goalsFor } from "../engine/analyse.js";
@@ -89,12 +89,19 @@ const KINDS = [
 const soilOptions = (sel, keys = PRESET_KEYS) => keys.map((k) => `<option value="${k}" ${k === sel ? "selected" : ""}>${PRESETS[k].name}</option>`).join("");
 const slopeSub = (p, k) => { const c = +get(p, k); return Number.isFinite(c) && c > 0 ? `${deg(c).toFixed(1)}° from horizontal` : ""; };
 
+const khMode = (p) => p.seismic.mode === "kh" || (p.seismic.mode === undefined && +p.seismic.kh > 0);
 function earthquakeItems() {
+  const on = (p) => p.seismic.on;
   return [
     { kind: "toggle", k: "seismic.on", l: "Check earthquake" },
-    { k: "seismic.ag", l: "Peak ground acceleration ag", sub: "on rock, as a fraction of g", u: "g", min: 0, max: 0.8, step: 0.01, slider: true, show: (p) => p.seismic.on, picks: [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4] },
-    { kind: "select", k: "seismic.ground", l: "Ground type (EN 1998-1)", options: Object.keys(GROUND_S).map((g) => [g, `${g} (S = ${GROUND_S[g]})`]), show: (p) => p.seismic.on },
-    { kind: "html", show: (p) => p.seismic.on, html: () => `<div class="note">kh = 0.5·ag·S·ST and kv = ±0.5·kh (EN 1998-5 4.1.3.3). Both directions of kv are checked. Talus also finds the yield acceleration and the Newmark displacement.</div>` },
+    { kind: "seg", k: "seismic.mode", l: "Seismic coefficient", options: [["ec8", "From ag (EN 1998-5)"], ["kh", "Set kh directly"]], show: on, value: (p) => (khMode(p) ? "kh" : "ec8"),
+      onChange: (p) => { if (p.seismic.mode === "kh" && !(+p.seismic.kh > 0)) { const c = seismicCoefficients({ seismic: { ...p.seismic, mode: "ec8" } }, 10, 20); p.seismic.kh = c ? +c.kh.toFixed(3) : 0.1; } } },
+    { k: "seismic.kh", l: "Horizontal coefficient kh", sub: "from a national annex, a site study or 0.5·amax", u: "", min: 0, max: 0.6, step: 0.005, slider: true, show: (p) => on(p) && khMode(p), picks: [0.05, 0.1, 0.15, 0.2] },
+    { k: "seismic.ag", l: "Peak ground acceleration ag", sub: (p) => (khMode(p) ? "only for the Newmark displacement; blank or 0 skips it" : "on rock, as a fraction of g"), u: "g", min: 0, max: 0.8, step: 0.01, slider: true, show: on, picks: [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4] },
+    { kind: "select", k: "seismic.ground", l: "Ground type (EN 1998-1)", options: Object.keys(GROUND_S).map((g) => [g, `${g} (S = ${GROUND_S[g]})`]), show: on },
+    { kind: "select", k: "seismic.ST", l: "Topographic amplification ST", sub: "EN 1998-5 Annex A", options: [["auto", "Auto: 1.2 on slopes over 15° and 30 m high"], ["1", "1.0 (flat or low slope)"], ["1.2", "1.2 (isolated cliff or slope)"], ["1.4", "1.4 (ridge, crest much narrower than base)"]], show: on, value: (p) => String(p.seismic.ST ?? "auto") },
+    { k: "seismic.kvRatio", l: "Vertical coefficient kv / kh", sub: "EN 1998-5 uses 0.5 (0.33 where avg/ag ≤ 0.6)", u: "", min: 0, max: 1, step: 0.05, blank: true, ph: "0.5", show: on, picks: [0, 0.33, 0.5] },
+    { kind: "html", show: on, html: (p) => `<div class="note">${khMode(p) ? "kh as given" : "kh = 0.5·ag·S·ST"} and kv = ±${p.seismic.kvRatio ?? 0.5}·kh. Both directions of kv are checked. Talus also finds the yield acceleration and${khMode(p) && !(+p.seismic.ag > 0) ? ", with ag," : ""} the Newmark displacement.</div>` },
   ];
 }
 function loadItems() {
@@ -153,7 +160,11 @@ function advancedItems(crack = true) {
     { kind: "toggle", k: "advanced.noncircular", l: "Also search non-circular surfaces" },
     { kind: "toggle", k: "advanced.block", l: "Also search blocks along weak layers", sub: "wedges sliding just inside each lower layer or on the hard base" },
   ];
-  if (crack) it.push({ k: "advanced.crack", l: "Tension crack depth", u: "m", min: 0, max: 10, step: 0.1 });
+  if (crack) {
+    it.push({ k: "advanced.crack", l: "Tension crack depth", u: "m", min: 0, max: 10, step: 0.1 });
+    it.push({ k: "advanced.crackWater", l: "Water in the crack", sub: "share of its depth: a full crack pushes 0.5·γw·z² on the mass", u: "%", min: 0, max: 100, step: 5, show: (p) => +p.advanced.crack > 0, picks: [0, 50, 100] });
+  }
+  it.push({ k: "advanced.minDepth", l: "Minimum slip depth", sub: "ignore shallower surfaces, such as a footing punching in under a line load or surface ravelling", u: "m", min: 0, max: 20, step: 0.1, blank: true, ph: "auto" });
   return it;
 }
 
@@ -260,7 +271,7 @@ const SPEC = {
     { g: "Advanced", icon: "gear", items: advancedItems() },
   ],
   revetment: [
-    { g: "Shape", icon: "shape", open: true, sum: (p) => `+${p.geom.crest} to ${p.geom.toe} · 1:${p.geom.cot}`, items: [
+    { g: "Shape", icon: "shape", open: true, sum: (p) => `${+p.geom.crest >= 0 ? "+" : ""}${p.geom.crest} to ${p.geom.toe} · 1:${p.geom.cot}`, items: [
       { k: "geom.crest", l: "Crest level", u: "m", min: -5, max: 20, step: 0.1, slider: true },
       { k: "geom.toe", l: "Seabed level at the toe", u: "m", min: -30, max: 5, step: 0.1, slider: true },
       { k: "geom.cot", l: "Armour slope 1 : n", sub: (p) => slopeSub(p, "geom.cot"), u: "H/V", min: 1.33, max: 5, step: 0.01, slider: true, picks: [1.33, 1.5, 2, 2.5, 3] },
@@ -278,6 +289,11 @@ const SPEC = {
       { k: "armour.rhoC", l: "Concrete density", u: "kg/m³", min: 2200, max: 2800, step: 10, show: (p) => p.armour.type !== "rock" },
       { kind: "seg", k: "waves.section", l: "Part of the structure", options: [["trunk", "Trunk"], ["head", "Head / roundhead"]], show: (p) => p.armour.type !== "rock" },
       { k: "waves.seabed", l: "Seabed slope in front", u: "m/m", min: 0, max: 0.2, step: 0.005 },
+      { kind: "toggle", k: "armour.more", l: "More armour settings" },
+      { k: "armour.S", l: "Damage level S", sub: (p) => `blank: start of damage for 1:${p.geom.cot} (S = ${damageLevels(Math.max(1, +p.geom.cot || 2)).start}); intermediate is about 3× that`, u: "", min: 1, max: 20, step: 0.5, blank: true, ph: "auto", show: (p) => p.armour.more && p.armour.type === "rock" },
+      { kind: "seg", k: "armour.governing", l: "Rock size from", options: [["max", "Larger of both"], ["vdm", "Van der Meer"], ["hudson", "Hudson"]], show: (p) => p.armour.more && p.armour.type === "rock" },
+      { k: "armour.toeRatio", l: "Toe depth ht / h", sub: "top of the toe below water, as a share of the depth at the toe", u: "", min: 0.4, max: 0.95, step: 0.05, show: (p) => p.armour.more },
+      { k: "armour.rhoW", l: "Sea water density", u: "kg/m³", min: 1000, max: 1040, step: 1, show: (p) => p.armour.more, picks: [1000, 1025, 1030] },
     ] },
     { g: "Water levels", icon: "water", sum: (p) => `HWL ${p.water.HWL} · LWL ${p.water.LWL}`, items: [
       { k: "water.HWL", l: "High water level (design)", u: "m", min: -10, max: 15, step: 0.05, slider: true },
@@ -326,11 +342,11 @@ function item(it, p) {
   }
   if (kind === "toggle") return `<label class="toggle"><span>${esc(it.l)}</span><input type="checkbox" data-k="${it.k}" ${get(p, it.k) ? "checked" : ""}></label>`;
   if (kind === "select") {
-    const v = String(get(p, it.k));
+    const v = it.value ? it.value(p) : String(get(p, it.k));
     return `<div class="f wide">${lab}<select data-k="${it.k}">${it.options.map(([o, n]) => `<option value="${o}" ${String(o) === v ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>`;
   }
   if (kind === "seg") {
-    const v = String(get(p, it.k));
+    const v = it.value ? it.value(p) : String(get(p, it.k));
     return `<div class="f wide">${lab}<div class="seg" role="group">${it.options.map(([o, n]) => `<button type="button" data-seg="${it.k}" data-v="${o}" aria-pressed="${String(o) === v}">${esc(n)}</button>`).join("")}</div></div>`;
   }
   if (kind === "html") return it.html(p);
@@ -426,7 +442,7 @@ function soilWidget(it, p) {
     <div class="soil-sum"><span><b>γ</b> ${s.gamma}/${s.gsat} kN/m³</span>${s.hb ? `<span><b>GSI</b> ${s.GSI}</span><span><b>mi</b> ${s.mi}</span><span><b>σci</b> ${s.sci} MPa</span>${s.D ? `<span><b>D</b> ${s.D}</span>` : ""}` : `<span><b>c'</b> ${s.c} kPa</span><span><b>φ'</b> ${s.phi}°</span>`}${flowOn ? `<span><b>k</b> ${s.k.toExponential(0)} m/s</span>` : ""}${!s.hb && s.clay && s.su > 0 ? `<span><b>su</b> ${s.su}${s.suGrad ? ` + ${s.suGrad}/m` : ""} kPa</span>` : ""}
     <button type="button" class="linkish" data-soiledit="${it.k}">${editing ? "Done" : "Use site values"}</button></div>
     ${editing && s.hb ? `<div class="subgrid">${fld("gamma", "Unit weight above water γ", "kN/m³")}${fld("gsat", "Saturated unit weight γsat", "kN/m³")}${fld("GSI", "Geological Strength Index GSI", "")}${fld("mi", "Intact rock constant mi", "")}${fld("sci", "Intact compressive strength σci", "MPa")}${fld("D", "Disturbance D", "0–1")}${kFields()}<div class="note">Generalised Hoek-Brown (2002). Each slice takes the tangent strength at the normal stress on its base, iterated to convergence. Use D 0.7 to 1 for blasted faces.</div></div>` : ""}
-    ${editing && !s.hb ? `<div class="subgrid">${fld("gamma", "Unit weight above water γ", "kN/m³")}${fld("gsat", "Saturated unit weight γsat", "kN/m³")}${fld("c", "Effective cohesion c'", "kPa")}${fld("phi", "Effective friction angle φ'", "°")}${fld("su", "Undrained strength su (clays)", "kPa", s.clay || it.alwaysSu)}${fld("suGrad", "su increase with depth", "kPa/m", s.clay || it.alwaysSu)}${fld("suMax", "su cap", "kPa", it.alwaysSu)}${kFields()}<div class="note">Blank fields keep the typical value shown. Typical values are a starting point; use site data for design.</div></div>` : ""}</div>`;
+    ${editing && !s.hb ? `<div class="subgrid">${fld("gamma", "Unit weight above water γ", "kN/m³")}${fld("gsat", "Saturated unit weight γsat", "kN/m³")}${fld("c", "Effective cohesion c'", "kPa")}${fld("phi", "Effective friction angle φ'", "°")}${fld("su", "Undrained strength su (clays)", "kPa", s.clay || it.alwaysSu)}${fld("suGrad", "su increase with depth", "kPa/m", s.clay || it.alwaysSu)}${fld("suMax", "su cap", "kPa", s.clay || it.alwaysSu)}${kFields()}<div class="note">Blank fields keep the typical value shown. Typical values are a starting point; use site data for design.</div></div>` : ""}</div>`;
 }
 
 function layersWidget(p) {
@@ -566,6 +582,8 @@ function switchKind(kind) {
   state.project = complete({ type: kind, ...keep, name: keepName ? state.project.name : DEFAULTS[kind].name });
   $("#projectName").value = state.project.name;
   state.selected = null;
+  if (!state.optimise?.running) state.optimise = null;   // a solved value belongs to the old kind of slope
+  state.goal = null;
   changed(true);
 }
 
@@ -786,7 +804,7 @@ function renderVerdict() {
   const r = state.result;
   if (!r) return;
   const w = r.worst, c = currentCase();
-  if (!w) { $("#ovVerdict").innerHTML = `<div class="glass verdict fail"><div class="lines"><b>No slip surface found.</b> Check the geometry.</div></div>`; return; }
+  if (!w) { $("#fpill")?.classList.add("hidden"); const why = checksOf(r)[0]; $("#ovVerdict").innerHTML = `<div class="glass verdict fail"><div class="lines"><b>No slip surface found.</b> ${why ? esc(why) : "Check the geometry."}</div></div>`; return; }
   const pass = r.pass;
   const shown = c || w;
   $("#ovVerdict").innerHTML = `<div class="glass verdict ${shown.pass ? "pass" : "fail"}">
@@ -795,6 +813,7 @@ function renderVerdict() {
     <span class="${pass ? "state-good" : "state-critical"}">${pass ? "All cases pass" : `Worst: ${esc(w.name)} ${f2(w.F)}`}</span></div></div>`;
   const pill = $("#fpill");
   if (pill) {
+    pill.classList.remove("hidden");
     pill.className = `fpill ${pass ? "pass" : "fail"}${pill.classList.contains("on") ? " on" : ""}`;
     pill.innerHTML = `<b>${f2(w.F)}</b><span>${esc(w.name)} · needs ${f2(w.target)}</span><span>${pass ? "✓" : "✕"}</span>`;
   }
@@ -1063,12 +1082,12 @@ function seismicPanel() {
   const nm = y?.newmark;
   const verdict = !nm ? "" : nm.D < 1 ? "negligible" : nm.D < 5 ? "small: acceptable for most slopes" : nm.D < 15 ? "moderate: check what the slope supports" : "large: likely damaging";
   return `<div class="kpis">
-    <div class="kpi"><div class="k">kh / kv</div><div class="v">${f3(s.kh)} / ±${f3(Math.abs(s.kv))}</div><div class="s">ag ${s.ag} g · S ${s.S} · ST ${s.ST}</div></div>
-    <div class="kpi"><div class="k">Pseudo-static F</div><div class="v" style="color:${fosColour(c.F, c.target)}">${f3(c.F)}</div><div class="s">needs ${f2(c.target)} · kv ${s.kvUsed > 0 ? "upwards" : "downwards"} governs</div></div>
+    <div class="kpi"><div class="k">kh / kv</div><div class="v">${f3(s.kh)} / ±${f3(Math.abs(s.kv))}</div><div class="s">${s.direct ? "kh as given" : `ag ${s.ag} g · S ${s.S} · ST ${s.ST}`}</div></div>
+    <div class="kpi"><div class="k">Pseudo-static F</div><div class="v" style="color:${fosColour(c.F, c.target)}">${f3(c.F)}</div><div class="s">needs ${f2(c.target)}${s.kvUsed ? ` · kv ${s.kvUsed > 0 ? "upwards" : "downwards"} governs` : " · no vertical part"}</div></div>
     <div class="kpi"><div class="k">Yield acceleration ky</div><div class="v">${y ? f3(y.ky) + " g" : "…"}</div><div class="s">kh at which F = 1.0</div></div>
-    <div class="kpi"><div class="k">Newmark sliding</div><div class="v">${nm ? (nm.D < 0.1 ? "≈ 0" : f1(nm.D) + " cm") : "…"}</div><div class="s">${nm && nm.D >= 0.1 ? `range ${f1(nm.low)}–${f1(nm.high)} cm · ${verdict}` : nm ? "ky above the peak acceleration" : "calculating"}</div></div>
+    <div class="kpi"><div class="k">Newmark sliding</div><div class="v">${nm ? (nm.D < 0.1 ? "≈ 0" : f1(nm.D) + " cm") : y && !s.amax ? "–" : "…"}</div><div class="s">${nm && nm.D >= 0.1 ? `range ${f1(nm.low)}–${f1(nm.high)} cm · ${verdict}` : nm ? "ky above the peak acceleration" : !s.amax ? "give ag to estimate it" : "calculating"}</div></div>
   </div>
-  <p class="explain mt-sm">${esc(s.basis)}. The peak acceleration at the surface is amax = ag·S·ST = ${f3(s.amax)} g. ${y ? `The slope starts to slide when the horizontal acceleration reaches ky = ${f3(y.ky)} g.` : ""} ${nm ? esc(nm.note) : ""}</p>`;
+  <p class="explain mt-sm">${esc(s.basis)}. ${s.amax ? `The peak acceleration at the surface is amax = ag·S·ST = ${f3(s.amax)} g.` : "Without ag there is no peak acceleration, so no displacement estimate."} ${y ? `The slope starts to slide when the horizontal acceleration reaches ky = ${f3(y.ky)} g.` : ""} ${nm ? esc(nm.note) : ""}</p>`;
 }
 
 function optimisePanel() {
@@ -1079,12 +1098,12 @@ function optimisePanel() {
   const key = goals.find((g) => g.k === state.goal)?.k || goals[0].k;
   const g = goals.find((x) => x.k === key);
   const show = (v) => (g.fmt ? g.fmt(v) : `${+(+v).toFixed(3)} ${g.u}`);
-  const now = get(p, key);
+  const now = g.strength ? soilFrom(get(p, key.replace(/\.(phi|c)$/, "")))[key.endsWith(".phi") ? "phi" : "c"] : get(p, key);
   let body = `<p class="explain">Pick what to solve for. Talus finds the ${g.want === "min" ? "least" : "most"} of it that still meets every target in every load case, keeping everything else as it is. Each try is a full search of all the cases, so it takes a few seconds.</p>
     <div class="row mt-sm"><select data-goal aria-label="Solve for" ${o?.running ? "disabled" : ""}>${goals.map((x) => `<option value="${x.k}" ${x.k === key ? "selected" : ""}>${esc(x.l)}</option>`).join("")}</select>
     <button class="btn btn-primary" data-optimise ${o?.running ? "disabled" : ""}>${o?.running ? "Solving…" : "Find it"}</button>
     <span class="note">Now: ${key === "geom.cot" && bermsOn(p) ? bermRows(p).map((r) => `1:${r.cot}`).join(" / ") + " (benches: every bench gets the same slope, berms kept)" : key === "geom.cot" ? `1:${p.geom.cot} (${f1(deg(+p.geom.cot))}°)` : esc(show(now ?? 0))}</span></div>`;
-  if (o?.steps?.length) body += `<div class="table-scroll mt-sm"><table class="tight"><thead><tr><th>Try</th><th>${esc(g.l.split(" ").slice(1).join(" ") || g.l)}</th><th>Worst case</th><th class="num">F / target</th></tr></thead><tbody>${o.steps.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(show(+(+s.value).toFixed(3)))}</td><td>${esc(s.worst?.name || "–")}</td><td class="num"><span class="pill ${s.worst?.pass ? "good" : "bad"}">${f3(s.worst?.ratio)}</span></td></tr>`).join("")}</tbody></table></div>`;
+  if (o?.steps?.length && o.goal === key) body += `<div class="table-scroll mt-sm"><table class="tight"><thead><tr><th>Try</th><th>${esc(g.l.split(" ").slice(1).join(" ") || g.l)}</th><th>Worst case</th><th class="num">F / target</th></tr></thead><tbody>${o.steps.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(show(+(+s.value).toFixed(3)))}</td><td>${esc(s.worst?.name || "–")}</td><td class="num"><span class="pill ${s.worst?.pass ? "good" : "bad"}">${f3(s.worst?.ratio)}</span></td></tr>`).join("")}</tbody></table></div>`;
   if (o?.done && o.goal === key) {
     const d = o.done;
     body += d.value !== null && d.value !== undefined
@@ -1119,7 +1138,9 @@ function aboutPanel() {
   <p><b>Staged drawdown.</b> Optionally, the embankment drawdown case uses the three-stage method of Duncan, Wright and Wong (1990), adopted in USACE EM 1110-2-1902 Appendix G. Stage 1 solves the slope at full water with steady seepage and takes the effective normal and shear stress on each slice base as its consolidation stresses. Stage 2 gives each slice in a soil that does not drain freely (k below 1e-5 m/s unless set) an undrained strength interpolated by the consolidation stress ratio Kc between the R envelope (Kc = 1) and the effective envelope (Kc = Kf), the lower if they cross. Stage 3 uses the drained strength where it is lower at the stage 2 effective stresses. All three are solved on the same surface, and the critical circle is searched with the staged F itself.</p>
   <p><b>Finite elements.</b> The Finite elements tab gives an independent factor of safety by strength reduction (Griffiths and Lane 1999; Smith, Griffiths and Margetts): plane strain, eight-node quadrilaterals with reduced integration on a mesh that follows the ground and the base, elastic-viscoplastic Mohr-Coulomb with zero dilation, gravity switched on at once, water on the ground as a pressure, pore pressures subtracted for drained soils. c', tan φ' and su are divided by a trial factor until the iterations no longer settle; that factor, found by bisection, is F. It reproduces Griffiths and Lane's undrained example (1.45) and Bishop and Morgenstern's c'-φ' chart value (1.38) within the tolerances in Verification.</p>
   <p><b>Load cases.</b> Cut slopes: long term (drained), short term (undrained clays), seismic. Embankments: end of construction, steady seepage, rapid drawdown, seismic. Revetments: high and low water, drawdown under the wave trough, seismic. Targets follow USACE EM 1110-2-1902 or, with Eurocode 7, the M2 partial factors with an over-design factor of 1.0.</p>
-  <p><b>Earthquake.</b> Pseudo-static kh = 0.5·ag·S·ST, kv = ±0.5·kh (EN 1998-5), both kv directions checked; yield acceleration by bisection; permanent displacement by Jibson (2007).</p>
+  <p><b>Earthquake.</b> Pseudo-static kh = 0.5·ag·S·ST, kv = ±0.5·kh (EN 1998-5), both kv directions checked, with ST from Annex A (automatic, or 1.0, 1.2, 1.4 as chosen). kh can also be given directly, from a national annex or a site study, with kv as a chosen share of it. Yield acceleration by bisection; permanent displacement by Jibson (2007) from amax = ag·S·ST.</p>
+  <p><b>Tension crack and slip depth.</b> A tension crack starts the slip at its depth below the ground; water in it, as a share of its depth, pushes 0.5·γw·hw² horizontally on the mass at hw/3. A minimum slip depth ignores shallower surfaces, as in Slide and SLOPE/W: use it when a line load (a footing of no width) or ravelling of the face would otherwise govern. Talus flags a shallow critical surface under a line load.</p>
+  <p><b>Checks on the inputs.</b> Where an input cannot be used as typed (a crest below the toe, a base above the ground, a water level over the crest, loads past the end of the model, geogrid layers that do not fit), Talus says what it used instead under the load cases and in the report.</p>
   <p><b>Armour.</b> Rock by Hudson and by Van der Meer (1988), or its shallow-water form (Van Gent et al. 2003) when h &lt; 3Hs, with the larger governing; EN 13383 gradings; toe by Van der Meer (1998); run-up and overtopping by EurOtop (2018). Accropode™ and Accropode™ II by Hudson with CLI's design KD (15 / 11.5 and 16 / 12.3), valid on 4:3 to 3:2 slopes; Accropode is a trademark of CLI, and units must be designed and placed to CLI's guidance.</p>
   <p><b>Rock.</b> Rock masses follow the generalised Hoek-Brown criterion (Hoek, Carranza-Torres and Corkum 2002) from GSI, mi, σci and D. Each slice takes the tangent to the envelope at the effective normal stress on its base (Balmer 1952); the solution is repeated with the new normal stresses until every slice carries the envelope strength. The equivalent c', φ' of Hoek et al. (2002) is in the verification set for comparison.</p>
   <p><b>Reinforcement.</b> Nails and anchors pull along their axis, limited by their strength and their bond beyond the slip. Geogrids pull horizontally where the slip cuts them, limited by their design strength and by pull-out of the shorter end, 2 Ci (c + σv tan φ) per metre. A row of piles or a sheet-pile wall adds its shear capacity per metre run (pile capacity / spacing) where the slip cuts it, against the movement. Every force enters the slices at its own point, in all methods.</p>
@@ -1127,8 +1148,27 @@ function aboutPanel() {
   <p><b>Limits.</b> Typical soil values are starting points: use site data. Without the flow net, seepage lines are straight lines between the water levels. The analysis is two-dimensional per metre run. Talus is a design aid; the engineer of record remains responsible.</p></div>`;
 }
 
+/** What Talus had to change or leave out, and results that need a second look. */
+function checksOf(r) {
+  if (!r) return [];
+  const out = [...(r.warnings || [])];
+  for (const c of r.cases || []) {
+    if (c.local) out.push(`${c.name}: the critical surface is a shallow punch, ${f2(c.local.depth)} m deep, under a line load. That is a footing of no width failing in bearing, not the slope. Give the load a width (a strip load) if it is a footing, or set a minimum slip depth under Advanced to see the slope's own F.`);
+    if (c.fellBack) out.push(`${c.name}: ${METHOD_NAMES[state.project.design.method]} did not converge on the critical surface, so Bishop simplified is reported.`);
+  }
+  return out;
+}
+function renderChecks() {
+  const el = $("#checks");
+  if (!el) return;
+  const list = checksOf(state.result);
+  el.classList.toggle("hidden", !list.length);
+  el.innerHTML = list.length ? `<div class="checks-head">Check ${list.length === 1 ? "this" : `these ${list.length}`}</div><ul>${list.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : "";
+}
+
 function renderAll() {
   renderCases(false);
+  renderChecks();
   renderTabs();
   renderPanel();
   renderView();
@@ -1341,6 +1381,8 @@ function reportBlocks(snapshot) {
   B.push({ t: "p", text: r.pass ? "**All load cases meet their targets.**" : `**Not enough: ${r.worst.name} F = ${f3(r.worst.F)} against ${f2(r.worst.target)}.**` });
   B.push({ t: "table", head: ["Load case", "F", "Target", "F / target", ""], widths: [0.44, 0.14, 0.14, 0.14, 0.14],
     rows: r.cases.map((c) => [c.name, c.error ? "–" : f3(c.F), f2(c.target), c.error ? "–" : f2(c.F / c.target), c.error ? "error" : c.pass ? "OK" : "Not OK"]) });
+  const checks = checksOf(r);
+  if (checks.length) { B.push({ t: "h2", text: "Notes on the inputs and results" }); for (const w of checks) B.push({ t: "p", text: `• ${w}` }); }
   if (snapshot) B.push({ t: "img", src: snapshot, w: 1600, h: 900, widthCm: 15 }, { t: "caption", text: "3D view of the governing case (the section extruded per metre run)." });
   B.push({ t: "h1", text: "Inputs" });
   B.push({ t: "table", widths: [0.38, 0.62], rows: reportInputs(p) });

@@ -99,6 +99,18 @@ def _multiplier_note(section: Section, sheets: dict[str, SheetData]) -> str | No
     return "Load multipliers applied: " + ", ".join(factored) + "." if factored else None
 
 
+def _vertical_note(name: str, wall: SheetPileInput, found: list[dict[str, Any]]) -> str | None:
+    """A note when the upload check read the wall's other local axis as the vertical one."""
+    local = next((a.get("local") or {} for a in found if a.get("element") == name), {})
+    read = next((k for k, v in local.items() if v == "Z"), None)
+    if read is None or read == wall.vertical_axis:
+        return None
+    return (
+        f"The upload check reads local {read} as vertical (Sections tab, local axes), but the wall is set to "
+        f"local {wall.vertical_axis}: set Vertical local axis to {read} if the check is right."
+    )
+
+
 def _zone_note(section: Section, trimmed: bool = True) -> str | None:
     cut = []
     if trimmed and section.end_trim > 0:
@@ -389,8 +401,23 @@ def _design(
             fy = SHEET_PILE_GRADES[wall.steel or settings.materials.sheet_pile_steel]
             if geometry is None:
                 geometry = section_geometry(workbook)
-            entry["design"] = design_spw(name, wall, fy, combos, king_piles(section, geometry))
-            entry["notes"] = [n for n in (_multiplier_note(section, combos), _zone_note(section)) if n]
+            entry["design"] = design_spw(
+                name,
+                wall,
+                fy,
+                combos,
+                king_piles(section, geometry),
+                vertical=wall.vertical_axis,
+            )
+            entry["notes"] = [
+                n
+                for n in (
+                    _multiplier_note(section, combos),
+                    _zone_note(section),
+                    _vertical_note(name, wall, getattr(workbook, "axes", None) or []),
+                )
+                if n
+            ]
         spws.append(entry)
     for name, element in section.elements.items():
         if isinstance(element, SheetPileInput) and name not in sheets and take(name):
